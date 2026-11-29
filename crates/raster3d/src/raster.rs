@@ -538,17 +538,15 @@ impl Band<'_> {
     fn fallback(&self, opaque: Pass, vis: &Visibility, discarded: &[bool]) -> Result<Vec<Option<Survivor>>, RenderError> {
         let (s, w, y0, rows) = (self.s, self.w, self.y0, self.rows);
         let mut best: Vec<Option<Survivor>> = filled(rows * w, None)?;
+        let mut eligible = [(0usize, 0i32, 0i32); 256];
         for &tj in opaque.bins {
             let t2 = &opaque.tris[tj as usize];
-            let mut tests = 0u64;
-            for y in t2.bbox[1].max(y0)..t2.bbox[3].min(y0 + rows as i32) {
-                let r = (y - y0) as usize * w;
-                for x in t2.bbox[0]..t2.bbox[2] {
-                    let i = r + x as usize;
-                    if !discarded[i] || vis[i].0 == tj {
-                        continue;
-                    }
-                    tests += 1;
+            let mut flush = |entries: &[(usize, i32, i32)]| -> Result<(), RenderError> {
+                let tests = entries.len() as u64;
+                if self.spent.fetch_add(tests, Ordering::Relaxed).saturating_add(tests) > self.limit {
+                    return Err(RenderError::TooMuchWork { needed: self.limit.saturating_add(1), limit: self.limit });
+                }
+                for &(i, x, y) in entries {
                     if let Some((z, l2)) = cover(t2, x as f64 + 0.5, y as f64 + 0.5)
                         && nearer(z, best[i].map_or(EMPTY, |b| b.z))
                     {
@@ -558,8 +556,28 @@ impl Band<'_> {
                         }
                     }
                 }
+                Ok(())
+            };
+            let mut len = 0;
+            for y in t2.bbox[1].max(y0)..t2.bbox[3].min(y0 + rows as i32) {
+                let r = (y - y0) as usize * w;
+                for x in t2.bbox[0]..t2.bbox[2] {
+                    let i = r + x as usize;
+                    if !discarded[i] || vis[i].0 == tj {
+                        continue;
+                    }
+                    eligible[len] = (i, x, y);
+                    len += 1;
+                    if len == eligible.len() {
+                        flush(&eligible)?;
+                        len = 0;
+                    }
+                }
             }
-            if self.spent.fetch_add(tests, Ordering::Relaxed).saturating_add(tests) > self.limit {
+            if len != 0 {
+                flush(&eligible[..len])?;
+            }
+            if self.spent.load(Ordering::Relaxed) > self.limit {
                 return Err(RenderError::TooMuchWork { needed: self.limit.saturating_add(1), limit: self.limit });
             }
         }
