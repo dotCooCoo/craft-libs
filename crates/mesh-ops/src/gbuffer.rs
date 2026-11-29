@@ -258,12 +258,15 @@ impl UvGBuffer {
                                 // sides is written by both and is not an overlap.
                                 if *slot != NO_TRI {
                                     if writers.len() == writers.capacity() {
-                                        writers.try_reserve(writers.len().max(64)).map_err(|e| GeomError::Invalid(format!("G-buffer overlap scratch: {e}")))?;
+                                        writers
+                                            .try_reserve(writers.len().max(64))
+                                            .map_err(|e| GeomError::Invalid(format!("G-buffer overlap scratch: {e}")))?;
                                     }
                                     let previous = *slot;
                                     let earlier = writers.entry(i as u32).or_insert_with(|| TexelWriters::new(previous));
                                     let on = [(w0, ub, uc, ua), (w1, uc, ua, ub), (w2, ua, ub, uc)];
-                                    let shares = |p: u32| on.iter().any(|&(wk, e0, e1, opp)| wk <= -eps && shares_edge_opposite(mesh, p, e0, e1, opp));
+                                    let shares =
+                                        |p: u32| on.iter().any(|&(wk, e0, e1, opp)| wk <= -eps && shares_edge_opposite(mesh, p, e0, e1, opp));
                                     earlier.add(t, key, |p| uv_key(mesh, p), shares);
                                 }
                                 *slot = t;

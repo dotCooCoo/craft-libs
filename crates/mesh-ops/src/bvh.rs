@@ -367,16 +367,7 @@ impl Bvh {
     /// The f64 answer of [`Self::hit_tri_wide`], or `None` when its forward error bound leaves an
     /// edge test, the sign of the distance or the f32 rounding of a result in doubt.
     #[allow(clippy::too_many_arguments)]
-    fn hit_tri_wide_fast(
-        a: DVec3,
-        o: DVec3,
-        d: DVec3,
-        e1: DVec3,
-        e2: DVec3,
-        p: DVec3,
-        det: f64,
-        products: f64,
-    ) -> Option<Option<(f32, f32, f32)>> {
+    fn hit_tri_wide_fast(a: DVec3, o: DVec3, d: DVec3, e1: DVec3, e2: DVec3, p: DVec3, det: f64, products: f64) -> Option<Option<(f32, f32, f32)>> {
         const EDGE: f64 = 1e-9;
         let eps = f64::EPSILON;
         let s = o - a;
@@ -761,11 +752,7 @@ fn plane_distance_settled(p: DVec3, t: [DVec3; 3], (estimate, low, high): (f64, 
     let (low2, high2) = (low * low * (1.0 - 2.0 * eps), high * high * (1.0 + 2.0 * eps));
     // f32 rounding is monotonic, so equal ends mean every distance between them, the exact one
     // included, gives the same f32 distance.
-    if high.is_finite() && low as f32 == high as f32 {
-        (estimate * estimate, low2, high2)
-    } else {
-        (plane_distance_squared(p, t), low2, high2)
-    }
+    if high.is_finite() && low as f32 == high as f32 { (estimate * estimate, low2, high2) } else { (plane_distance_squared(p, t), low2, high2) }
 }
 
 #[cold]
@@ -906,47 +893,6 @@ fn dd_dot(u: [Dd; 3], v: [Dd; 3]) -> f64 {
 mod tests {
     use super::*;
     use crate::primitives;
-
-    #[test]
-    #[ignore]
-    fn zz_bench_nearest() {
-        let bvh = Bvh::new(&Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: vec![0, 1, 2], ..Mesh::default() });
-        let mut best = f64::INFINITY;
-        for _ in 0..7 {
-            let start = std::time::Instant::now();
-            let mut sum = 0.0f32;
-            for i in 0..1_000_000u32 {
-                let f = (i % 1000) as f32 / 1000.0;
-                let g = (i / 1000) as f32 / 1000.0;
-                let q = Vec3::new(f * 0.5, g * 0.5, 0.01 + f * 0.1);
-                sum += bvh.nearest(q, 10.0, &|_| true).map_or(0.0, |h| h.t);
-            }
-            best = best.min(start.elapsed().as_secs_f64());
-            std::hint::black_box(sum);
-        }
-        println!("BENCH nearest {:.1} ms", best * 1e3);
-        let corners = [DVec3::ZERO, DVec3::X, DVec3::Y];
-        let parts: [(&str, &dyn Fn(DVec3) -> f64); 3] = [
-            ("fast", &|q| closest_on_triangle_fast(q, corners).map_or(0.0, |h| h.1)),
-            ("plane", &|q| plane_distance(q, corners).0),
-            ("full", &|q| closest_on_triangle_distance(q, corners).1),
-        ];
-        for (name, f) in parts {
-            let mut best = f64::INFINITY;
-            for _ in 0..7 {
-                let start = std::time::Instant::now();
-                let mut sum = 0.0;
-                for i in 0..1_000_000u32 {
-                    let fx = (i % 1000) as f32 / 1000.0;
-                    let g = (i / 1000) as f32 / 1000.0;
-                    sum += f(Vec3::new(fx * 0.5, g * 0.5, 0.01 + fx * 0.1).as_dvec3());
-                }
-                best = best.min(start.elapsed().as_secs_f64());
-                std::hint::black_box(sum);
-            }
-            println!("BENCH {name} {:.1} ms", best * 1e3);
-        }
-    }
 
     fn review_triangle(points: [Vec3; 3]) -> Bvh {
         Bvh::new(&Mesh { positions: points.to_vec(), indices: vec![0, 1, 2], ..Mesh::default() })
