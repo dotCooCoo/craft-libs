@@ -497,49 +497,168 @@ impl Bvh {
     }
 }
 
-/// The point of triangle `t` nearest to `p` and its barycentrics (weights of vertices 1 and 2),
-/// by Voronoi region (Ericson, Real-Time Collision Detection, 5.1.5). Degenerate triangles give
-/// a non-finite distance and are never nearest. The region tests multiply four coordinates,
-/// which overflows f32 for finite inputs past about 1e9, so the test runs in f64. The signed
-/// areas `va`, `vb` and `vc` are computed as `n.dot(x.cross(y))` with `n = ab.cross(ac)`, which equals
-/// Ericson's dot-product differences (Binet-Cauchy) but does not cancel two nearly equal
-/// products on long, thin triangles.
+/// Returns the nearest point and weights of vertices 1 and 2, using double-double arithmetic when f64 signs are uncertain.
+/// A triangle with zero area gives a non-finite point and is never nearest.
 fn closest_on_triangle(p: DVec3, t: [DVec3; 3]) -> (DVec3, f64, f64) {
+    // The exact check runs only when the f64 normal is zero, as it is for a repeated vertex or exactly collinear corners.
+    if (t[1] - t[0]).cross(t[2] - t[0]) == DVec3::ZERO && dd_cross(dd_sub(t[1], t[0]), dd_sub(t[2], t[0])).iter().all(|c| c.0 == 0.0 && c.1 == 0.0) {
+        return (DVec3::NAN, f64::NAN, f64::NAN);
+    }
+    if let Some(hit) = closest_on_triangle_fast(p, t) {
+        return hit;
+    }
     let [a, b, c] = t;
-    let (ab, ac, ap) = (b - a, c - a, p - a);
-    let n = ab.cross(ac);
-    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    let (ab, ac) = (b - a, c - a);
+    let (ab_exact, ac_exact, ap_exact) = (dd_sub(b, a), dd_sub(c, a), dd_sub(p, a));
+    let n = dd_cross(ab_exact, ac_exact);
+    let area = |x: [Dd; 3], y: [Dd; 3]| dd_dot(n, dd_cross(x, y));
+    let (d1, d2) = (dd_dot(ab_exact, ap_exact), dd_dot(ac_exact, ap_exact));
     if d1 <= 0.0 && d2 <= 0.0 {
         return (a, 0.0, 0.0);
     }
-    let bp = p - b;
-    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
-    if d3 >= 0.0 && d4 <= d3 {
+    let bp_exact = dd_sub(p, b);
+    let d3 = dd_dot(ab_exact, bp_exact);
+    let d4_minus_d3 = dd_dot(dd_sub(c, b), bp_exact);
+    if d3 >= 0.0 && d4_minus_d3 <= 0.0 {
         return (b, 1.0, 0.0);
     }
-    let vc = n.dot(ap.cross(bp));
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+    let vc = area(ap_exact, bp_exact);
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 && d1 - d3 > 0.0 {
         let v = d1 / (d1 - d3);
         return (a + ab * v, v, 0.0);
     }
-    let cp = p - c;
-    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
-    if d6 >= 0.0 && d5 <= d6 {
+    let cp_exact = dd_sub(p, c);
+    let d6 = dd_dot(ac_exact, cp_exact);
+    let d5_minus_d6 = dd_dot(dd_sub(b, c), cp_exact);
+    if d6 >= 0.0 && d5_minus_d6 <= 0.0 {
         return (c, 0.0, 1.0);
     }
-    let vb = n.dot(cp.cross(ap));
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+    let vb = area(cp_exact, ap_exact);
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 && d2 - d6 > 0.0 {
         let w = d2 / (d2 - d6);
         return (a + ac * w, 0.0, w);
     }
-    let va = n.dot(bp.cross(cp));
-    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    let va = area(bp_exact, cp_exact);
+    if va <= 0.0 && d4_minus_d3 >= 0.0 && d5_minus_d6 >= 0.0 && d4_minus_d3 + d5_minus_d6 > 0.0 {
+        let w = d4_minus_d3 / (d4_minus_d3 + d5_minus_d6);
         return (b + (c - b) * w, 1.0 - w, w);
     }
+    let sum = va + vb + vc;
+    let (v, w) = (vb / sum, vc / sum);
+    (a + ab * v + ac * w, v, w)
+}
+
+fn closest_on_triangle_fast(p: DVec3, t: [DVec3; 3]) -> Option<(DVec3, f64, f64)> {
+    let [a, b, c] = t;
+    let (ab, ac, ap, bp, cp) = (b - a, c - a, p - a, p - b, p - c);
+    let (ab_scale, ac_scale) = (b.abs() + a.abs(), c.abs() + a.abs());
+    let (ap_scale, bp_scale, cp_scale) = (p.abs() + a.abs(), p.abs() + b.abs(), p.abs() + c.abs());
+    let dot = |x: DVec3, y: DVec3, xs: DVec3, ys: DVec3| {
+        // The bound includes both offset subtractions, products, and summation for finite f32 inputs.
+        (x.dot(y), 8.0 * f64::EPSILON * xs.dot(ys))
+    };
+    let d1 = dot(ab, ap, ab_scale, ap_scale);
+    let d2 = dot(ac, ap, ac_scale, ap_scale);
+    let (v1, v2) = (certain_sign(d1)?, certain_sign(d2)?);
+    if v1 <= 0.0 && v2 <= 0.0 {
+        return Some((a, 0.0, 0.0));
+    }
+    let d3 = dot(ab, bp, ab_scale, bp_scale);
+    let d4 = dot(ac, bp, ac_scale, bp_scale);
+    let v3 = certain_sign(d3)?;
+    let bc = dot(c - b, bp, c.abs() + b.abs(), bp_scale);
+    let bc_value = certain_sign(bc)?;
+    if v3 >= 0.0 && bc_value <= 0.0 {
+        return Some((b, 1.0, 0.0));
+    }
+    let vc = certain_sign(bounded_determinant(d1, d4, d3, d2))?;
+    if vc <= 0.0 && v1 >= 0.0 && v3 <= 0.0 {
+        let v = v1 / (v1 - v3);
+        return Some((a + ab * v, v, 0.0));
+    }
+    let d5 = dot(ab, cp, ab_scale, cp_scale);
+    let d6 = dot(ac, cp, ac_scale, cp_scale);
+    let v6 = certain_sign(d6)?;
+    let cb = dot(b - c, cp, b.abs() + c.abs(), cp_scale);
+    let cb_value = certain_sign(cb)?;
+    if v6 >= 0.0 && cb_value <= 0.0 {
+        return Some((c, 0.0, 1.0));
+    }
+    let vb = certain_sign(bounded_determinant(d5, d2, d1, d6))?;
+    if vb <= 0.0 && v2 >= 0.0 && v6 <= 0.0 {
+        let w = v2 / (v2 - v6);
+        return Some((a + ac * w, 0.0, w));
+    }
+    let va = certain_sign(bounded_determinant(d3, d6, d5, d4))?;
+    if va <= 0.0 && bc_value >= 0.0 && cb_value >= 0.0 {
+        let w = bc_value / (bc_value + cb_value);
+        return Some((b + (c - b) * w, 1.0 - w, w));
+    }
+    // The determinants above only pick the region; the face weights use the cross-product areas,
+    // which do not cancel on long, thin triangles.
+    let n = ab.cross(ac);
+    let (va, vb, vc) = (n.dot(bp.cross(cp)), n.dot(cp.cross(ap)), n.dot(ap.cross(bp)));
     let denom = 1.0 / (va + vb + vc);
     let (v, w) = (vb * denom, vc * denom);
-    (a + ab * v + ac * w, v, w)
+    Some((a + ab * v + ac * w, v, w))
+}
+
+fn certain_sign((value, error): (f64, f64)) -> Option<f64> {
+    (value.is_finite() && value.abs() > error).then_some(value)
+}
+
+fn bounded_determinant(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> (f64, f64) {
+    let (ab, cd) = (a.0 * b.0, c.0 * d.0);
+    let error = a.0.abs() * b.1 + b.0.abs() * a.1 + a.1 * b.1 + c.0.abs() * d.1 + d.0.abs() * c.1 + c.1 * d.1;
+    (ab - cd, 2.0 * error + 8.0 * f64::EPSILON * (ab.abs() + cd.abs()))
+}
+
+/// A double-double value `hi + lo` with `|lo| <= ulp(hi) / 2`.
+type Dd = (f64, f64);
+
+fn two_sum(a: f64, b: f64) -> Dd {
+    let s = a + b;
+    let bb = s - a;
+    (s, (a - (s - bb)) + (b - bb))
+}
+
+fn two_prod(a: f64, b: f64) -> Dd {
+    let p = a * b;
+    (p, a.mul_add(b, -p))
+}
+
+fn dd_add(x: Dd, y: Dd) -> Dd {
+    let (s, e) = two_sum(x.0, y.0);
+    two_sum(s, e + x.1 + y.1)
+}
+
+fn dd_mul(x: Dd, y: Dd) -> Dd {
+    let (p, e) = two_prod(x.0, y.0);
+    two_sum(p, e + x.0 * y.1 + x.1 * y.0)
+}
+
+fn dd_sub(u: DVec3, v: DVec3) -> [Dd; 3] {
+    [two_sum(u.x, -v.x), two_sum(u.y, -v.y), two_sum(u.z, -v.z)]
+}
+
+/// The cross product of two double-double vectors.
+fn dd_cross(u: [Dd; 3], v: [Dd; 3]) -> [Dd; 3] {
+    let diff = |a: Dd, b: Dd, c: Dd, d: Dd| {
+        let products = |a: f64, b: f64, c: f64, d: f64| {
+            let (q, r) = two_prod(c, d);
+            dd_add(two_prod(a, b), (-q, -r))
+        };
+        let hi = products(a.0, b.0, c.0, d.0);
+        let mixed = dd_add(products(a.0, b.1, c.0, d.1), products(a.1, b.0, c.1, d.0));
+        dd_add(dd_add(hi, mixed), products(a.1, b.1, c.1, d.1))
+    };
+    [diff(u[1], v[2], u[2], v[1]), diff(u[2], v[0], u[0], v[2]), diff(u[0], v[1], u[1], v[0])]
+}
+
+/// The dot product of two double-double vectors, rounded to f64.
+fn dd_dot(u: [Dd; 3], v: [Dd; 3]) -> f64 {
+    let s = dd_add(dd_add(dd_mul(u[0], v[0]), dd_mul(u[1], v[1])), dd_mul(u[2], v[2]));
+    s.0 + s.1
 }
 
 #[cfg(test)]
@@ -583,6 +702,68 @@ mod tests {
         let hit = bvh.nearest(Vec3::new(s / 2.0, 0.25, 0.0), 0.125, &|_| true).unwrap();
         assert!(hit.t.abs() < 1e-6, "t = {}", hit.t);
         assert!((hit.u - 0.25).abs() < 1e-6 && (hit.v - 0.25).abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+    }
+
+    #[test]
+    fn nearest_point_far_off_the_plane_keeps_its_barycentrics() {
+        // In plain f64 the signed areas come out as (4, 2, 4) instead of (2, 2, 4).
+        let big = 2.0_f32.powi(52);
+        let bvh = review_triangle([Vec3::new(0.0, -1.0, -1.0), Vec3::new(1.0, -1.0, -1.0), Vec3::new(0.0, 1.0, 1.0)]);
+        let hit = bvh.nearest(Vec3::new(0.25, big, -big), 2.0 * big, &|_| true).unwrap();
+        assert!((hit.u - 0.25).abs() < 1e-6 && (hit.v - 0.5).abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+        assert!((f64::from(hit.t) / (f64::from(big) * 2.0_f64.sqrt()) - 1.0).abs() < 1e-6, "t = {}", hit.t);
+    }
+
+    #[test]
+    fn nearest_point_on_a_large_thin_triangle_is_found_within_a_tight_distance() {
+        let s = 2.0_f32.powi(30);
+        let bvh = review_triangle([Vec3::ZERO, Vec3::new(512.0, 0.1, 0.0) * s, Vec3::new(512.0, 1.0, 0.0) * s]);
+        let hit = bvh.nearest(Vec3::new(256.0, 0.2, 0.0) * s, 1.0, &|_| true).unwrap();
+        assert!(hit.t < 1.0, "t = {}", hit.t);
+    }
+
+    #[test]
+    fn nearest_point_exactly_on_a_large_thin_triangle_has_zero_distance() {
+        let (x, y, z) = (2.0_f32.powi(42), 2.0_f32.powi(14), 2.0_f32.powi(-9));
+        let bvh = review_triangle([Vec3::new(3.0 * x, y, z), Vec3::new(0.0, -3.0 * y, 0.0), Vec3::new(-3.0 * x, -2.0 * y, 2.0 * z)]);
+        let hit = bvh.nearest(Vec3::new(-0.75 * x, -1.5 * y, 1.25 * z), 0.001, &|_| true).unwrap();
+        assert!((hit.u - 0.25).abs() < 1e-6 && (hit.v - 0.5).abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+    }
+
+    #[test]
+    fn nearest_point_on_a_large_face_reconstructs_the_query() {
+        let s = 2.0_f32.powi(52);
+        let bvh = review_triangle([Vec3::ZERO, Vec3::new(1.0, 5.0, 0.0) * s, Vec3::new(4.0, 3.0, 0.0) * s]);
+        assert!(bvh.nearest(Vec3::new(1.0, 4.0, 0.0) * s, 1.0, &|_| true).is_some());
+    }
+
+    #[test]
+    fn nearest_point_skips_a_triangle_with_a_repeated_vertex() {
+        let bvh = review_triangle([Vec3::ZERO, Vec3::ZERO, Vec3::X]);
+        assert!(bvh.nearest(Vec3::X * 0.5, 1.0, &|_| true).is_none());
+    }
+
+    #[test]
+    fn nearest_point_far_off_the_plane_stays_at_its_vertex() {
+        let bvh = review_triangle([Vec3::new(8.0, 8.0, 10.0), Vec3::new(3.0, -3.0, 7.0), Vec3::new(10.0, -3.0, 4.0)]);
+        let hit = bvh.nearest(Vec3::new(33.0, -36.0, 77.0) * 2.0_f32.powi(48), f32::MAX, &|_| true).unwrap();
+        assert!((hit.u - 1.0).abs() < 1e-6 && hit.v.abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+        assert!(hit.u >= 0.0 && hit.v >= 0.0 && hit.u + hit.v <= 1.0, "u = {}, v = {}", hit.u, hit.v);
+    }
+
+    #[test]
+    fn nearest_point_far_off_the_plane_stays_on_its_edge() {
+        let big = 2.0_f32.powi(50);
+        let bvh = review_triangle([Vec3::new(0.0, -3.0, 3.0), Vec3::new(0.0, 3.0, -3.0), Vec3::new(-1.0, -3.0, 1.0)]);
+        let hit = bvh.nearest(Vec3::new(12.0, -6.0, -6.0) * big, f32::MAX, &|_| true).unwrap();
+        assert!((hit.u - 0.5).abs() < 1e-6 && hit.v.abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+        let bvh = review_triangle([Vec3::new(0.0, 3.0, -3.0), Vec3::new(2.0, 3.0, -2.0), Vec3::new(-2.0, -3.0, 2.0)]);
+        let hit = bvh.nearest(Vec3::new(-6.0, 12.0, 12.0) * big, f32::MAX, &|_| true).unwrap();
+        assert!((hit.u - 0.5).abs() < 1e-6 && (hit.v - 0.5).abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+        let big = 2.0_f32.powi(52);
+        let bvh = review_triangle([Vec3::new(0.0, 2.0, -1.0), Vec3::new(-1.0, 1.0, 1.0), Vec3::new(0.0, -2.0, 1.0)]);
+        let hit = bvh.nearest(Vec3::new(6.0, 2.0, 4.0) * big, f32::MAX, &|_| true).unwrap();
+        assert!(hit.u.abs() < 1e-6 && (hit.v - 0.5).abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
     }
 
     #[test]
