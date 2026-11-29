@@ -9,7 +9,7 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
 
 - **Rendering.** `try_render(&scene, &limits)` returns a `Target` at the scene's raster size:
   premultiplied linear RGBA and the camera-space depth of the nearest opaque surface, infinity where
-  nothing is drawn. `Scene::clip` maps world to clip space with reversed depth (a larger
+  no opaque surface is drawn. `Scene::clip` maps world to clip space with reversed depth (a larger
   normalized device z is nearer); `Scene::view` maps world to camera space, and its third row gives
   the depth. Rows are rasterized one band of 16 rows at a time, or on several threads with the
   `parallel` feature.
@@ -31,6 +31,8 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   Each is shaded per fragment, depth-tested against the opaque surfaces and blended over them. A
   triangle whose material is shadows-only belongs in the transparent range; `try_render` returns an
   error for one in the opaque range unless its material's `visible` is false.
+  Other visible materials for which `Material::transparent()` is true also belong in the
+  transparent range; `try_render` returns `BadMaterial` for one in the opaque range.
 - **Facing.** A triangle whose screen-space winding is negative with y down
   (counterclockwise on the screen) faces the camera. A material with `double_sided` false does not
   draw back faces; a double-sided material shades a back face with its normal reversed.
@@ -93,8 +95,9 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   resolves by `Scene::ssaa`, and rejects a factor that does not divide the raster size before it
   renders.
 - **Limits.** `Limits` caps the raster pixels (2^24), the triangles of a scene (2^22), its vertices, used or not (3 × 2^22), the lights
-  (1024) and the coverage tests of the visibility and transparent passes (2^31: the pixels of every
-  clipped triangle's bounding box, plus one per triangle). `try_render`, `try_render_cpu` and
+  (1024) and the coverage tests of the visibility, transparent and fallback passes (2^31). Preparation
+  counts every clipped triangle's bounding-box pixels plus one per triangle; fallback tests count
+  during rendering. `try_render`, `try_render_cpu` and
   `try_shadow_maps` check the scene first and return a `RenderError` before they allocate a target
   or a map: a zero side, a size over the limits, a side over 2^30, a buffer over `isize::MAX` bytes, a light whose shadow map does not
   exist (`try_render`; a mark of −1 means no shadow), an index list that is not whole triangles, an index, material
@@ -104,10 +107,10 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   strength, a shadow darkness or an environment
   light's key outside 0 to 1, a negative shadow diffusion or shadow-map radius, a parallel or spot light direction or an environment light direction
   (other than zero) whose length differs from 1 by more than 0.001, a spot light whose inner cone
-  cosine is below its outer one, a light kind, falloff mode or alpha mode other than 0 to 2,
-  or a clip-space position past `f32`. `try_render` also returns
+  cosine is below its outer one, a light kind or falloff mode
+  or alpha mode other than 0 to 2, or a clip-space position past `f32`. `try_render` also returns
   `ShadowsOnlyOpaque` for a triangle in the opaque range whose material is shadows-only and
-  visible, `TransparentOpaque` for any other visible transparent material in the opaque range, and
+  visible, `BadMaterial` for any other visible transparent material in the opaque range, and
   `BadPixel` when a rendered color or depth overflows `f32` (finite inputs near the top of its
   range). `try_shadow_maps` also returns an error when a map's view or a caster's
   light-space corners would not fit `f32` (vertices far from the origin).
@@ -226,7 +229,8 @@ Changes from those files:
   the filter runs. EffectCraft's tap jitter scaled the map coordinate by 8, which overflowed past
   `f32::MAX / 8` and made the pixel NaN.
 - A masked fragment that passes its cutoff is drawn with the layer's opacity alone and writes its
-  depth, and the cutoff tests the material's alpha without the opacity. EffectCraft at
+  depth in the opaque pass, and the cutoff tests the material's alpha without the opacity. In the
+  transparent pass such a fragment changes the color only and does not write camera depth. EffectCraft at
   `2f16feb12f` kept the fragment's alpha below 1, so the clear color showed through a masked
   surface in the opaque pass; storytold/effectcraft#4075 makes the same change there, and the copy
   in `tests/it/reference/` carries it.

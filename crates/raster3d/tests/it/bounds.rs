@@ -77,18 +77,31 @@ fn a_shadows_only_triangle_in_the_opaque_range_is_rejected() {
 }
 
 #[test]
-fn visible_transparent_triangles_in_the_opaque_range_are_rejected() {
-    for (opacity, alpha_mode) in [(0.5, 0), (1.0, 2)] {
+fn visible_transparent_materials_in_the_opaque_range_are_rejected() {
+    for material in [Material { alpha_mode: 2, ..Material::default() }, Material { opacity: 0.5, ..Material::default() }] {
         let mut s = quad_scene(8, 8, &[([1.0, 1.0, 7.0, 7.0], 100.0, WHITE), ([0.0, 0.0, 8.0, 8.0], 50.0, WHITE)]);
-        s.materials[1].opacity = opacity;
-        s.materials[1].alpha_mode = alpha_mode;
-        assert_eq!(try_render(&s, &Limits::default()), Err(RenderError::TransparentOpaque(2)));
-        assert!(matches!(try_render_cpu(&s, &Limits::default()), Err(RenderError::TransparentOpaque(2))));
-        let mut hidden = s.clone();
-        hidden.materials[1].visible = false;
-        assert!(try_render(&hidden, &Limits::default()).is_ok());
+        s.materials[1] = material;
+        assert_eq!(try_render(&s, &Limits::default()), Err(RenderError::BadMaterial(1)));
+        assert!(matches!(try_render_cpu(&s, &Limits::default()), Err(RenderError::BadMaterial(1))));
+        s.materials[1].visible = false;
+        assert!(try_render(&s, &Limits::default()).is_ok());
+        s.materials[1].visible = true;
         s.opaque_count = 6;
         assert!(try_render(&s, &Limits::default()).is_ok());
+    }
+}
+
+#[test]
+fn unknown_light_falloff_modes_are_rejected() {
+    for kind in 0..=2 {
+        for falloff in [3, u32::MAX] {
+            let mut s = one_quad();
+            s.lights = vec![Light { falloff, shadow: -1, ..shadow_light(kind) }];
+            assert_eq!(try_render(&s, &Limits::default()), Err(RenderError::BadLight(0)));
+            assert_eq!(try_shadow_maps(&mut s, false, &Limits::default()), Err(RenderError::BadLight(0)));
+            assert!(matches!(try_render_cpu(&s, &Limits::default()), Err(RenderError::BadLight(0))));
+            assert!(RenderError::BadLight(0).to_string().contains("unknown kind or falloff mode"));
+        }
     }
 }
 
@@ -370,7 +383,7 @@ fn sampling_a_texture_with_huge_sides_reads_missing_texels_as_transparent() {
 }
 
 #[test]
-fn unknown_light_falloff_modes_are_rejected() {
+fn unknown_light_falloff_modes_are_rejected_in_a_lit_scene() {
     for falloff in [3, u32::MAX] {
         let mut s = lit_scene((16, 12), 1, false);
         s.lights[1].falloff = falloff;
@@ -968,6 +981,72 @@ fn a_triangle_on_the_near_plane_stays_in_the_depth_range_over_a_discarded_fragme
 }
 
 #[test]
+fn a_discarded_pixel_gives_way_only_to_fragments_inside_the_depth_range() {
+    // A white triangle on the near plane (ndc z 1) over a blue background. At pixel (6, 5) its
+    // depth is interpolated from three corners at 1 and stays 1, so the pixel shows white. A
+    // masked, fully transparent triangle at z 0.9 lies behind it and leaves the pixel white.
+    let mut plain = clip_space_triangle([[0.795, -0.932, 1.0], [0.436, 0.251, 1.0], [-0.323, 0.723, 1.0]]);
+    let blue = Material { base: [0.0, 0.0, 1.0, 1.0], unlit: true, double_sided: true, ..Material::default() };
+    let hole = Material { alpha_mode: 1, base: [1.0, 1.0, 1.0, 0.0], double_sided: true, ..Material::default() };
+    plain.materials.extend([blue, hole]);
+    let cover_all = |z: f32, material: u32| {
+        [[-1.0, -1.0, z], [3.0, -1.0, z], [-1.0, 3.0, z]].map(|pos| Vertex {
+            pos,
+            normal: [0.0, 0.0, -1.0],
+            tangent: [1.0, 0.0, 0.0, 1.0],
+            material,
+            ..Vertex::default()
+        })
+    };
+    plain.vertices.extend(cover_all(0.5, 1));
+    plain.indices.extend([3, 4, 5]);
+    let mut covered = plain.clone();
+    covered.vertices.extend(cover_all(0.9, 2));
+    covered.indices.extend([6, 7, 8]);
+    for s in [&mut plain, &mut covered] {
+        s.opaque_count = s.indices.len() as u32;
+    }
+    let (a, b) = (try_render(&plain, &Limits::default()).unwrap(), try_render(&covered, &Limits::default()).unwrap());
+    assert_eq!(a.color[5 * 8 + 6], WHITE);
+    assert_eq!(bits4(&b.color), bits4(&a.color));
+    // Without the white triangle, the discarded fragment at 0.9 lies in front of the blue one
+    // at 0.5, and the pixel falls back to blue.
+    let keep = |s: &Scene| {
+        let mut s = s.clone();
+        s.indices.drain(0..3);
+        s.opaque_count = s.indices.len() as u32;
+        s
+    };
+    let (a, b) = (try_render(&keep(&plain), &Limits::default()).unwrap(), try_render(&keep(&covered), &Limits::default()).unwrap());
+    assert_eq!(a.color[5 * 8 + 6], [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(bits4(&b.color), bits4(&a.color));
+
+    // The near-plane intersections round to w = 8796093022208, with ndc x about 1.000444
+    // and depth about 1.250555. At pixel (7, 4), ndc x is 0.875 and depth is about 1.09375:
+    // clip z / clip x stays 1.25 across the triangle. Fallback must reject this white fragment.
+    let mut outside = clip_space_triangle([[8.8e12, 0.0, -1e20], [8.8e12, -1e20, 1e20], [8.8e12, 1e20, 1e20]]);
+    outside.clip[2] = [0.0, 0.0, 0.0, 1.1e13];
+    outside.clip[3] = [0.0, 0.0, 1.0, 0.0];
+    outside.materials.extend([blue, hole]);
+    for (depth, material) in [(0.5, 1), (0.9, 2)] {
+        let w = 1.1e13 / depth;
+        outside.vertices.extend(cover_all(w, material).map(|mut v| {
+            v.pos[0] *= w;
+            v.pos[1] *= w;
+            v
+        }));
+    }
+    outside.indices.extend([3, 4, 5]);
+    outside.opaque_count = outside.indices.len() as u32;
+    let a = try_render(&outside, &Limits::default()).unwrap();
+    outside.indices.extend([6, 7, 8]);
+    outside.opaque_count = outside.indices.len() as u32;
+    let b = try_render(&outside, &Limits::default()).unwrap();
+    assert_eq!(a.color[4 * 8 + 7], [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(b.color[4 * 8 + 7], a.color[4 * 8 + 7]);
+}
+
+#[test]
 fn negative_shadow_diffusion_is_rejected() {
     for v in [-0.5, -100.0] {
         let mut s = lit_scene((16, 12), 1, false);
@@ -1072,6 +1151,42 @@ fn receivers_far_off_a_shadow_map_with_a_huge_focal_are_unshadowed() {
         s.shadows[0].focal = focal;
         let r = try_render(&s, &Limits::default());
         assert_eq!(r.map(|img| bits4(&img.color)), Ok(unshadowed.clone()), "focal {focal}");
+    }
+}
+
+#[test]
+fn overflowing_footprints_leave_empty_shadow_maps_unshadowed() {
+    let mut s = quad_scene(16, 16, &[([4.0, 4.0, 12.0, 12.0], 100.0, WHITE), ([0.0, 0.0, 16.0, 16.0], 500.0, WHITE)]);
+    s.materials[0] = Material { casts_shadows: true, visible: false, ..Material::default() };
+    s.materials[1] = Material { double_sided: true, ..Material::default() };
+    s.opaque_count = 0;
+    s.lights = vec![shadow_light(0)];
+    try_shadow_maps(&mut s, false, &Limits::default()).unwrap();
+    let mut unshadowed = s.clone();
+    unshadowed.materials[1].receives_shadows = false;
+    let unshadowed = bits4(&try_render(&unshadowed, &Limits::default()).unwrap().color);
+    s.shadow_texels.fill(f32::INFINITY);
+    s.shadows[0].focal = f32::from_bits(1 << 19);
+    assert!(s.shadows[0].focal > 0.0 && s.shadows[0].focal.recip().is_infinite());
+    assert!(s.shadows[0].ortho);
+    assert_eq!(bits4(&try_render(&s, &Limits::default()).unwrap().color), unshadowed);
+}
+
+#[test]
+fn overflowing_coverage_work_in_the_fallback_is_refused() {
+    eprintln!("Rayon workers: {}", rayon::current_num_threads());
+    for height in [32, 4] {
+        let rect = [0.0, 0.0, 4.0, height as f32];
+        let mut s = quad_scene(4, height, &[(rect, 100.0, WHITE), (rect, 50.0, WHITE)]);
+        s.materials[1].alpha_mode = 1;
+        s.materials[1].base[3] = 0.0;
+        let setup = 4 * (4 * u64::from(height) + 1);
+        assert_eq!(try_render(&s, &limits(|l| l.max_work = u64::MAX)).unwrap().color[0], WHITE);
+        assert!(
+            matches!(try_render(&s, &limits(|l| l.max_work = setup)), Err(RenderError::TooMuchWork { limit, needed }) if limit == setup && needed > setup)
+        );
+        s.materials[1].base[3] = 1.0;
+        assert!(try_render(&s, &limits(|l| l.max_work = setup)).is_ok());
     }
 }
 

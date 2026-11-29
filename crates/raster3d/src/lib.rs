@@ -16,7 +16,8 @@
 //! - **Passes.** The first [`Scene::opaque_count`] indices are opaque triangles: visibility is
 //!   resolved first and each pixel is shaded once. The rest are transparent triangles, which the
 //!   caller sorts back to front; they are shaded per fragment, depth-tested against the opaque
-//!   surfaces and blended over them.
+//!   surfaces and blended over them. A visible transparent material in the opaque range returns
+//!   [`RenderError::BadMaterial`], or [`RenderError::ShadowsOnlyOpaque`] for a shadows-only material.
 //! - **Facing.** A triangle whose screen-space winding is counterclockwise with y down is front
 //!   facing. A single-sided material does not draw back faces.
 //! - **Textures.** [`Scene::texels`] holds linear straight RGBA, row-major from the top row;
@@ -78,10 +79,6 @@ pub enum RenderError {
     /// it.
     #[error("triangle {0} is in the opaque range but its material draws only shadows")]
     ShadowsOnlyOpaque(usize),
-    /// A triangle (by number) in the first [`Scene::opaque_count`] indices has a visible
-    /// transparent material other than a shadows-only material. [`try_render`] returns it.
-    #[error("triangle {0} is in the opaque range but its material is transparent")]
-    TransparentOpaque(usize),
     /// The triangle count is over [`Limits::max_triangles`].
     #[error("the scene holds {count} triangles, over the limit of {limit}")]
     TooManyTriangles { count: u64, limit: u64 },
@@ -102,7 +99,8 @@ pub enum RenderError {
     BadTransform,
     /// A material value is not finite or out of range (an alpha mode other than 0 to 2, or a
     /// metallic, roughness or occlusion strength outside 0 to 1, for example), or names a texture
-    /// that does not exist.
+    /// that does not exist. [`try_render`] also returns it for a visible transparent material
+    /// in the opaque range, except a shadows-only material returns [`RenderError::ShadowsOnlyOpaque`].
     #[error("material {0} has a value that is not finite or out of range, or names a texture that does not exist")]
     BadMaterial(usize),
     /// A texture has a zero side, or its span runs past [`Scene::texels`].
@@ -174,7 +172,8 @@ pub enum RenderError {
     OutOfMemory,
 }
 
-/// Caps on sizes and work, checked before the target is allocated.
+/// Caps on sizes and work. Scene and size checks precede target allocation; fallback coverage
+/// work is counted while rendering.
 /// `#[non_exhaustive]`: start from [`Limits::default`] and set the fields you change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -187,8 +186,9 @@ pub struct Limits {
     pub max_vertices: u64,
     /// Most lights in a scene. Default 1024.
     pub max_lights: usize,
-    /// Most coverage tests of the visibility and transparent passes: the pixels of every clipped
-    /// triangle's bounding box, plus one per clipped triangle. Default 2^31.
+    /// Most coverage tests of the visibility and transparent passes, plus tests under discarded
+    /// opaque pixels. Preparation counts every clipped triangle's bounding-box pixels plus one
+    /// per clipped triangle. Default 2^31.
     pub max_work: u64,
 }
 

@@ -114,10 +114,12 @@ craft-material-graph = { workspace = true, optional = true }
 craft-materialx = { workspace = true, optional = true }
 craft-math = { workspace = true, optional = true }
 craft-mesh = { workspace = true, optional = true }
+craft-mesh-ops = { workspace = true, optional = true }
 craft-metadata = { workspace = true, optional = true }
 craft-metafile = { workspace = true, optional = true }
 craft-midi = { workspace = true, optional = true }
 craft-mime = { workspace = true, optional = true }
+craft-nightly = { workspace = true, optional = true }
 craft-odf = { workspace = true, optional = true }
 craft-ods = { workspace = true, optional = true }
 craft-offcrypto = { workspace = true, optional = true }
@@ -226,6 +228,7 @@ craft-gpu-device = { workspace = true, optional = true }
 craft-gpu-null = { workspace = true, optional = true }
 craft-gpu-providers = { workspace = true, optional = true }
 craft-gpu-wgpu = { workspace = true, optional = true }
+craft-gpu-yuv = { workspace = true, optional = true }
 craft-ipp = { workspace = true, optional = true }
 craft-ppt-binary = { workspace = true, optional = true }
 craft-sqlite = { workspace = true, optional = true }
@@ -553,6 +556,8 @@ gpu-wgpu-native-gles = ["gpu-wgpu", "craft-gpu-wgpu/native-gles"]
 gpu-wgpu-native-metal = ["gpu-wgpu", "craft-gpu-wgpu/native-metal"]
 gpu-wgpu-native-vulkan = ["gpu-wgpu", "craft-gpu-wgpu/native-vulkan"]
 
+gpu-yuv = ["dep:craft-gpu-yuv"]
+
 gridcraft-format = ["dep:craft-gridcraft-format"]
 
 gzip = ["dep:craft-gzip"]
@@ -618,6 +623,7 @@ jxl-encode = ["jxl", "craft-jxl/encode"]
 
 keymap = ["dep:craft-keymap"]
 keymap-egui = ["keymap", "craft-keymap/egui"]
+keymap-global = ["keymap", "craft-keymap/global"]
 
 kiwi = ["dep:craft-kiwi"]
 
@@ -673,6 +679,8 @@ mesh-ply = ["mesh", "craft-mesh/ply"]
 mesh-stl = ["mesh", "craft-mesh/stl"]
 mesh-threemf = ["mesh", "craft-mesh/threemf"]
 
+mesh-ops = ["dep:craft-mesh-ops"]
+
 metadata = ["dep:craft-metadata"]
 
 metafile = ["dep:craft-metafile"]
@@ -683,6 +691,8 @@ midi-serde = ["midi", "craft-midi/serde"]
 
 mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
+
+nightly = ["dep:craft-nightly"]
 
 odf = ["dep:craft-odf"]
 odf-text = ["odf", "craft-odf/text"]
@@ -704,6 +714,8 @@ pages = ["dep:craft-pages", "keymap", "text"]
 palette = ["dep:craft-palette"]
 
 pbr = ["dep:craft-pbr"]
+pbr-materialx = ["pbr", "craft-pbr/materialx"]
+pbr-mesh = ["pbr", "craft-pbr/mesh"]
 pbr-parallel = ["pbr", "craft-pbr/parallel"]
 
 pcap = ["dep:craft-pcap"]
@@ -946,7 +958,12 @@ text-ukrainian = ["text", "craft-text/ukrainian"]
 
 texture = ["dep:craft-texture"]
 texture-dds = ["texture", "craft-texture/dds"]
+texture-decode = ["texture", "craft-texture/decode"]
+texture-exr = ["texture", "craft-texture/exr"]
+texture-hdr = ["texture", "craft-texture/hdr"]
 texture-parallel = ["texture", "craft-texture/parallel"]
+texture-png = ["texture", "craft-texture/png"]
+texture-tiff = ["texture", "craft-texture/tiff"]
 
 tga = ["dep:craft-tga"]
 

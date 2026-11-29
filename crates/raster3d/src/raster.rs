@@ -164,10 +164,14 @@ fn clip_poly(poly: Vec<Corner>) -> Vec<Corner> {
                 for k in 0..4 {
                     c[k] = p.0[k] + (q.0[k] - p.0[k]) * t;
                 }
-                // The crossing lies on the plane; its depth is set to it, since rounding can leave
-                // z just off it. A depth that overflowed is kept, so the polygon is clipped again in f64.
-                if c[2].is_finite() {
-                    c[2] = if plane == 0 { 0.0 } else { c[3] };
+                // The crossing lies on the plane. When rounding leaves its depth a few ulps off it,
+                // the depth is set to the plane. A crossing whose w rounded further keeps its depth,
+                // which can lie outside the range, and the depth test rejects its fragments. A
+                // depth that overflowed is kept, so the polygon is clipped again in f64.
+                const ROUNDING: f32 = 4.0 * f32::EPSILON;
+                let on_plane = if plane == 0 { 0.0 } else { c[3] };
+                if c[2].is_finite() && (c[2] - on_plane).abs() <= ROUNDING * c[3].abs() {
+                    c[2] = on_plane;
                 }
                 for k in 0..3 {
                     w[k] = p.1[k] + (q.1[k] - p.1[k]) * t;
@@ -181,10 +185,19 @@ fn clip_poly(poly: Vec<Corner>) -> Vec<Corner> {
 }
 
 /// The ndc depth z / w of a clipped corner, divided once in f64 so z = w gives exactly 1 on both
-/// paths of [`project`], also when 1/w is subnormal in f32. The depth is clamped to 0..=1
-/// to guard rounding elsewhere in clipping and projection.
+/// paths of [`project`], also when 1/w is subnormal in f32. A depth a few ulps past 0..=1 from
+/// rounding elsewhere in clipping is moved back to the end of the range. A depth further out is
+/// kept, and the depth test rejects it.
 fn ndc_depth(c: &[f32; 4]) -> f32 {
-    ((f64::from(c[2]) / f64::from(c[3])) as f32).clamp(0.0, 1.0)
+    const ROUNDING: f32 = 4.0 * f32::EPSILON;
+    let z = (f64::from(c[2]) / f64::from(c[3])) as f32;
+    if (1.0..=1.0 + ROUNDING).contains(&z) {
+        1.0
+    } else if (-ROUNDING..0.0).contains(&z) {
+        0.0
+    } else {
+        z
+    }
 }
 
 /// The clipped polygon of triangle `t` (the index of its first index) projected to the screen,
@@ -354,7 +367,7 @@ fn cover(t: &STri, px: f64, py: f64) -> Option<(f32, [f32; 3])> {
     }
     let q = [l[0] * t.inv_w[0], l[1] * t.inv_w[1], l[2] * t.inv_w[2]];
     let sum = q[0] + q[1] + q[2];
-    if sum <= 0.0 {
+    if sum.is_nan() || sum <= 0.0 {
         return None;
     }
     Some((z, [q[0] / sum, q[1] / sum, q[2] / sum]))
@@ -649,7 +662,26 @@ pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::f32_crossing;
+    use super::{cover, f32_crossing, fan, project};
+    use crate::scene::Scene;
+
+    #[test]
+    fn wide_projection_preserves_subnormal_weights_on_an_included_edge() {
+        let s = Scene { width: 8, height: 8, indices: vec![0, 1, 2], ..Scene::default() };
+        for (small, large) in [(1.0, 1.0), (f32::from_bits(1 << 21), 2097152.0)] {
+            let clip = [
+                [-0.875 * small, -0.125 * small, 0.5 * small, small],
+                [-0.875 * large, 0.875 * large, 0.5 * large, large],
+                [0.125 * large, 0.875 * large, 0.5 * large, large],
+            ];
+            let scr = project(&s, &clip, 0).unwrap();
+            let mut tris = Vec::new();
+            fan(&s, &scr, 0, &mut tris);
+            assert_eq!(tris.len(), 1);
+            let (_, weights) = cover(&tris[0], 1.5, 0.5).unwrap();
+            assert_eq!(weights, [0.0, 0.75, 0.25]);
+        }
+    }
 
     #[test]
     fn a_crossing_whose_distance_difference_overflows_is_taken_in_f64() {

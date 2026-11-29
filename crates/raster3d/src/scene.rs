@@ -122,7 +122,7 @@ pub struct Light {
     pub cos_inner: f32,
     /// Cosine of a spot light's cone half angle, −1 to 1.
     pub cos_outer: f32,
-    /// 0 none, 1 smooth, 2 inverse square clamped.
+    /// 0 none, 1 smooth, 2 inverse square clamped. Other values return [`RenderError::BadLight`].
     pub falloff: u32,
     pub radius: f32,
     pub falloff_distance: f32,
@@ -203,7 +203,9 @@ pub struct Scene {
     pub ortho: bool,
     pub vertices: Vec<Vertex>,
     /// Triangles: the first `opaque_count` indices are opaque, the rest transparent, sorted
-    /// back to front.
+    /// back to front. A visible material for which [`Material::transparent`] is true in the
+    /// opaque range returns [`RenderError::BadMaterial`], or [`RenderError::ShadowsOnlyOpaque`]
+    /// for a shadows-only material.
     pub indices: Vec<u32>,
     pub opaque_count: u32,
     pub materials: Vec<Material>,
@@ -360,9 +362,12 @@ fn validate_lights(s: &Scene, limits: &Limits) -> Result<(), RenderError> {
 /// after [`validate`].
 pub(crate) fn validate_passes(s: &Scene) -> Result<(), RenderError> {
     for (t, ids) in s.indices.get(..s.opaque_count as usize).unwrap_or_default().chunks(3).enumerate() {
-        let Some(m) = s.vertices.get(ids[0] as usize).and_then(|v| s.materials.get(v.material as usize)) else { continue };
-        if m.visible && m.transparent() {
-            return Err(if m.shadows_only { RenderError::ShadowsOnlyOpaque(t) } else { RenderError::TransparentOpaque(t) });
+        if let Some(v) = s.vertices.get(ids[0] as usize)
+            && let Some(m) = s.materials.get(v.material as usize)
+            && m.visible
+            && m.transparent()
+        {
+            return Err(if m.shadows_only { RenderError::ShadowsOnlyOpaque(t) } else { RenderError::BadMaterial(v.material as usize) });
         }
     }
     Ok(())
