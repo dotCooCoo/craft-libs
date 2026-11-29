@@ -920,6 +920,20 @@ mod tests {
     }
 
     #[test]
+    fn holes_bridged_along_one_line_extrude_watertight() {
+        let l = Limits::default();
+        let outer = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let h0 = vec![[5.0, 3.0], [7.0, 3.0], [7.0, 4.0], [5.0, 4.0]];
+        let h1 = vec![[2.0, 3.0], [1.0, 3.0], [1.0, 1.0], [2.0, 1.0]];
+        let outlines = group_contours(&[outer, h0, h1], &l).unwrap();
+        assert_eq!(outlines.len(), 1);
+        let m = extrude(&outlines, &ExtrudeParams { bevel: BevelStyle::None, bevel_depth: 0.0, hole_bevel: 1.0, depth: 10.0 }, &l).unwrap();
+        assert_watertight(&m);
+        assert_normals_outward(&m);
+        assert!((volume(&m) - 960.0).abs() < 1e-3, "{}", volume(&m));
+    }
+
+    #[test]
     fn bevels_shrink_the_caps() {
         let l = Limits::default();
         let sq = square(100.0);

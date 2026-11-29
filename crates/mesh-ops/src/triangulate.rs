@@ -424,8 +424,18 @@ fn is_ear(pts: &[P], ring: &[usize], [a, b, c]: [usize; 3]) -> bool {
     }
     !ring.iter().any(|&v| {
         let q = pts[v];
-        // Bridged duplicates share positions with the ear's corners.
-        v != a && v != b && v != c && q != pa && q != pb && q != pc && in_triangle(q, pa, pb, pc)
+        // Bridged duplicates share positions with the ear's corners. A vertex on one of the
+        // ear's two ring edges (a bridge along a contour edge) does not block it; a vertex on
+        // the diagonal `a`-`c` or inside does.
+        v != a
+            && v != b
+            && v != c
+            && q != pa
+            && q != pb
+            && q != pc
+            && in_triangle(q, pa, pb, pc)
+            && cross(pa, pb, q) != 0.0
+            && cross(pb, pc, q) != 0.0
     })
 }
 
@@ -521,6 +531,20 @@ mod tests {
         assert!((area_of(&pts, &tris) - 37.0).abs() < 1e-9);
         assert!(tris.iter().all(|t| signed_area(&[pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]]) >= 0.0));
         assert_edges_covered(&pts, &[&u, &h0, &h1, &h2], &tris);
+    }
+
+    #[test]
+    fn holes_bridged_along_one_line_are_covered_exactly() {
+        // The bridges of both holes run along y = 3, so the ring goes straight on at the copies
+        // of their bridge vertices.
+        let outer = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let h0 = vec![[5.0, 3.0], [7.0, 3.0], [7.0, 4.0], [5.0, 4.0]];
+        let h1 = vec![[2.0, 3.0], [1.0, 3.0], [1.0, 1.0], [2.0, 1.0]];
+        let tris = triangulate(&outer, &[&h0, &h1], &Limits::default()).unwrap();
+        let pts: Vec<P> = [&outer, &h0, &h1].iter().flat_map(|c| c.iter().copied()).collect();
+        assert!((area_of(&pts, &tris) - 96.0).abs() < 1e-9, "{}", area_of(&pts, &tris));
+        assert!(tris.iter().all(|t| signed_area(&[pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]]) >= 0.0));
+        assert_edges_covered(&pts, &[&outer, &h0, &h1], &tris);
     }
 
     #[test]
