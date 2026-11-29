@@ -78,6 +78,10 @@ pub enum RenderError {
     /// it.
     #[error("triangle {0} is in the opaque range but its material draws only shadows")]
     ShadowsOnlyOpaque(usize),
+    /// A triangle (by number) in the first [`Scene::opaque_count`] indices has a visible
+    /// transparent material other than a shadows-only material. [`try_render`] returns it.
+    #[error("triangle {0} is in the opaque range but its material is transparent")]
+    TransparentOpaque(usize),
     /// The triangle count is over [`Limits::max_triangles`].
     #[error("the scene holds {count} triangles, over the limit of {limit}")]
     TooManyTriangles { count: u64, limit: u64 },
@@ -107,12 +111,12 @@ pub enum RenderError {
     /// A texel is not finite, or its alpha is outside 0 to 1.
     #[error("texel {0} is not finite or has an alpha outside 0 to 1")]
     BadTexel(usize),
-    /// A light has a kind other than 0 to 2, a value that is not finite, a cone cosine outside −1
-    /// to 1, (a spot light) an inner cone cosine below the outer one, a shadow darkness outside 0
-    /// to 1, or (a parallel or spot light) a direction whose length differs from 1 by more than
-    /// 0.001.
+    /// A light has a kind or falloff mode other than 0 to 2, a value that is not finite, a cone
+    /// cosine outside −1 to 1, (a spot light) an inner cone cosine below the outer one, a shadow
+    /// darkness outside 0 to 1, or (a parallel or spot light) a direction whose length differs
+    /// from 1 by more than 0.001.
     #[error(
-        "light {0} has an unknown kind, a value that is not finite, a cone cosine outside -1 to 1 or out of order, a shadow darkness outside 0 to 1 or a direction that is not unit length"
+        "light {0} has an unknown kind or falloff mode, a value that is not finite, a cone cosine outside -1 to 1 or out of order, a shadow darkness outside 0 to 1 or a direction that is not unit length"
     )]
     BadLight(usize),
     /// The light count is over [`Limits::max_lights`].
@@ -268,6 +272,33 @@ where
     items.par_iter().for_each(f);
     #[cfg(not(feature = "parallel"))]
     items.iter().for_each(f);
+}
+
+/// The index of the first item for which `f` is true, searched on several threads with the
+/// `parallel` feature.
+fn position_first<T, F>(items: &[T], f: F) -> Option<usize>
+where
+    T: Sync,
+    F: Fn(&T) -> bool + Sync + Send,
+{
+    #[cfg(feature = "parallel")]
+    let first = items.par_iter().position_first(f);
+    #[cfg(not(feature = "parallel"))]
+    let first = items.iter().position(f);
+    first
+}
+
+/// Runs `f` on each item in place, on several threads with the `parallel` feature, otherwise in
+/// the order of `items`.
+fn for_each_item_mut<T, F>(items: &mut [T], f: F)
+where
+    T: Send,
+    F: Fn(&mut T) + Sync + Send,
+{
+    #[cfg(feature = "parallel")]
+    items.par_iter_mut().for_each(f);
+    #[cfg(not(feature = "parallel"))]
+    items.iter_mut().for_each(f);
 }
 
 /// `f` of each item, in the order of `items`, on several threads. The output is reserved

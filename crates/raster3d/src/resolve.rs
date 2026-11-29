@@ -3,7 +3,7 @@
 use crate::raster::{Target, try_render};
 use crate::scene::Scene;
 use crate::shade::linear_to_srgb;
-use crate::{Limits, RenderError, filled, for_each_chunk_pair, map_collect};
+use crate::{Limits, RenderError, filled, for_each_chunk_pair, for_each_item_mut, position_first};
 
 /// An image of premultiplied RGBA pixels, row-major from the top row.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,25 +121,17 @@ pub fn try_encode(img: &mut Image) -> Result<(), RenderError> {
     let bad = |p: &[f32; 4]| {
         !p.iter().all(|c| c.is_finite()) || p[3] < 0.0 || p[3] > 1.0 + ALPHA_SLACK || (p[3] > 1e-6 && !p[..3].iter().all(|c| (c / p[3]).is_finite()))
     };
-    // A pixel that fails the checks above is written as NaN, so the first invalid pixel is
-    // reported.
-    let encoded: Vec<[f32; 4]> = map_collect(&img.data, |&p| {
-        if bad(&p) {
-            return [f32::NAN; 4];
-        }
-        let mut p = p;
+    if let Some(i) = position_first(&img.data, bad) {
+        return Err(RenderError::BadPixel(i));
+    }
+    for_each_item_mut(&mut img.data, |p| {
         let a = p[3];
         if a > 1e-6 {
             for c in &mut p[..3] {
                 *c = linear_to_srgb(*c / a) * a;
             }
         }
-        p
-    })?;
-    if let Some(i) = encoded.iter().position(|p| !p.iter().all(|c| c.is_finite())) {
-        return Err(RenderError::BadPixel(i));
-    }
-    img.data = encoded;
+    });
     Ok(())
 }
 

@@ -77,6 +77,22 @@ fn a_shadows_only_triangle_in_the_opaque_range_is_rejected() {
 }
 
 #[test]
+fn visible_transparent_triangles_in_the_opaque_range_are_rejected() {
+    for (opacity, alpha_mode) in [(0.5, 0), (1.0, 2)] {
+        let mut s = quad_scene(8, 8, &[([1.0, 1.0, 7.0, 7.0], 100.0, WHITE), ([0.0, 0.0, 8.0, 8.0], 50.0, WHITE)]);
+        s.materials[1].opacity = opacity;
+        s.materials[1].alpha_mode = alpha_mode;
+        assert_eq!(try_render(&s, &Limits::default()), Err(RenderError::TransparentOpaque(2)));
+        assert!(matches!(try_render_cpu(&s, &Limits::default()), Err(RenderError::TransparentOpaque(2))));
+        let mut hidden = s.clone();
+        hidden.materials[1].visible = false;
+        assert!(try_render(&hidden, &Limits::default()).is_ok());
+        s.opaque_count = 6;
+        assert!(try_render(&s, &Limits::default()).is_ok());
+    }
+}
+
+#[test]
 fn vertices_naming_missing_materials_are_rejected() {
     let mut s = one_quad();
     s.vertices[2].material = 7;
@@ -351,6 +367,16 @@ fn casters_crossing_a_perspective_light_plane_far_from_it_are_drawn() {
 fn sampling_a_texture_with_huge_sides_reads_missing_texels_as_transparent() {
     let t = TexInfo { offset: 0, width: 4_000_000_000, height: 4_000_000_000, wrap_u: 1, wrap_v: 1 };
     assert_eq!(sample(&t, &[WHITE], 0.999_999, 0.999_999), [0.0; 4]);
+}
+
+#[test]
+fn unknown_light_falloff_modes_are_rejected() {
+    for falloff in [3, u32::MAX] {
+        let mut s = lit_scene((16, 12), 1, false);
+        s.lights[1].falloff = falloff;
+        assert_eq!(try_render(&s, &Limits::default()), Err(RenderError::BadLight(1)));
+        assert_eq!(try_shadow_maps(&mut s, false, &Limits::default()), Err(RenderError::BadLight(1)));
+    }
 }
 
 #[test]

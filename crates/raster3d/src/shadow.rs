@@ -200,7 +200,7 @@ impl AlphaTest<'_> {
 }
 
 /// A map triangle's signed area and the texels of `m` inside its bounding box (`x0..x1`,
-/// `y0..y1`), or `None` when its area is too small to rasterize.
+/// `y0..y1`), or `None` when its area is too small to rasterize or its bounds contain no map texels.
 fn texel_bounds(m: &ShadowMap, tri: &[MapCorner; 3]) -> Option<(f64, [usize; 4])> {
     let n = m.size as usize;
     let (a, b, cc) = (tri[0].0, tri[1].0, tri[2].0);
@@ -212,6 +212,9 @@ fn texel_bounds(m: &ShadowMap, tri: &[MapCorner; 3]) -> Option<(f64, [usize; 4])
     let x1 = (a[0].max(b[0]).max(cc[0]).ceil().max(0.0) as usize).min(n);
     let y0 = a[1].min(b[1]).min(cc[1]).floor().max(0.0) as usize;
     let y1 = (a[1].max(b[1]).max(cc[1]).ceil().max(0.0) as usize).min(n);
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
     Some((area, [x0, x1, y0, y1]))
 }
 
@@ -622,12 +625,26 @@ fn shadow_maps_checked(s: &mut Scene, draft: bool, limits: &Limits) -> Result<()
 
 #[cfg(test)]
 mod tests {
-    use super::{LightCorner, MapCorner, light_poly, light_space, raster_triangle};
+    use super::{LightCorner, MapCorner, light_poly, light_space, raster_triangle, texel_bounds, triangle_texels};
     use crate::scene::{Scene, ShadowMap, Vertex};
 
     fn map(size: u32) -> ShadowMap {
         let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
         ShadowMap { view, focal: 1.0, ortho: false, size, offset: 0, bias: 0.0, radius: 0.0 }
+    }
+
+    #[test]
+    fn a_triangle_outside_the_map_in_x_has_no_texel_bounds() {
+        let m = map(8);
+        for x in [-4.0, 9.0] {
+            let corner = |x, y| -> MapCorner { ([x, y], 1.0, 1.0, [0.0; 2]) };
+            let tri = [corner(x, -2.0), corner(x + 1.0, 4.0), corner(x, 10.0)];
+            assert_eq!(texel_bounds(&m, &tri), None);
+            assert_eq!(triangle_texels(&m, tri), 0);
+            let mut d = vec![f32::INFINITY; 64];
+            raster_triangle(&Scene::default(), &m, tri, None, &mut d);
+            assert!(d.iter().all(|z| z.is_infinite()));
+        }
     }
 
     #[test]

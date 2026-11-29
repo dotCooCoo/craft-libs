@@ -323,6 +323,7 @@ fn validate_lights(s: &Scene, limits: &Limits) -> Result<(), RenderError> {
     }
     let ok = |l: &Light| {
         l.kind <= 2
+            && l.falloff <= 2
             && finite(&l.pos)
             && finite(&l.dir)
             && finite(&l.color)
@@ -354,21 +355,22 @@ fn validate_lights(s: &Scene, limits: &Limits) -> Result<(), RenderError> {
     Ok(())
 }
 
-/// Every light and the environment light either has no shadow (a negative mark) or refers to
-/// maps in [`Scene::shadows`]: six from its mark for a point light or a spot light whose cone
-/// one map does not cover, one otherwise.
-/// Checks that no drawn triangle of the opaque range has a shadows-only material (its first
+/// Checks that no drawn triangle of the opaque range has a transparent material (its first
 /// vertex's material, as the raster reads it; a material with `visible` false is not drawn). Run
 /// after [`validate`].
 pub(crate) fn validate_passes(s: &Scene) -> Result<(), RenderError> {
-    let shadows_only =
-        |t: &[u32]| s.vertices.get(t[0] as usize).and_then(|v| s.materials.get(v.material as usize)).is_some_and(|m| m.shadows_only && m.visible);
-    match s.indices.get(..s.opaque_count as usize).unwrap_or_default().chunks(3).position(shadows_only) {
-        Some(t) => Err(RenderError::ShadowsOnlyOpaque(t)),
-        None => Ok(()),
+    for (t, ids) in s.indices.get(..s.opaque_count as usize).unwrap_or_default().chunks(3).enumerate() {
+        let Some(m) = s.vertices.get(ids[0] as usize).and_then(|v| s.materials.get(v.material as usize)) else { continue };
+        if m.visible && m.transparent() {
+            return Err(if m.shadows_only { RenderError::ShadowsOnlyOpaque(t) } else { RenderError::TransparentOpaque(t) });
+        }
     }
+    Ok(())
 }
 
+/// Every light and the environment light either has no shadow (a negative mark) or refers to
+/// maps in [`Scene::shadows`]: six from its mark for a point light or a spot light whose cone
+/// one map does not cover, one otherwise.
 pub(crate) fn validate_shadow_refs(s: &Scene) -> Result<(), RenderError> {
     let exists = |first: i32, count: usize| first < 0 || (first as usize).checked_add(count).is_some_and(|end| end <= s.shadows.len());
     if let Some(i) = s.lights.iter().position(|l| !exists(l.shadow, if cube_maps(l) { 6 } else { 1 })) {
