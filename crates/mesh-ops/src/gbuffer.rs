@@ -774,4 +774,57 @@ mod tests {
         let r = UvGBuffer::try_new(&repeated, 0, 8, 8, &few);
         assert!(matches!(r, Err(MeshOpsError::TooLarge { what: "triangle count", .. })), "{r:?}");
     }
+
+    #[test]
+    fn sizes_outside_the_limits_are_rejected() {
+        let side = 16_384;
+        let l = Limits { max_gbuffer_side: side, ..Limits::default() };
+        let max = l.max_gbuffer_texels as usize;
+        // Sides the limits admit, whose product overflows u32: 2^27 + 1 texels wide and 32 rows,
+        // and u32::MAX on both sides.
+        let wide = Limits { max_gbuffer_side: u32::MAX, ..l };
+        assert!(matches!(texels((1 << 27) + 1, 32, &wide), Err(MeshOpsError::TooLarge { what: "G-buffer texel count", .. })));
+        assert!(matches!(texels(u32::MAX, u32::MAX, &wide), Err(MeshOpsError::TooLarge { what: "G-buffer texel count", .. })));
+        assert!(texels(0, 8, &l).is_err());
+        assert!(texels(8, 0, &l).is_err());
+        assert!(texels(side + 1, 1, &l).is_err());
+        assert!(texels(1, side + 1, &l).is_err());
+        // Both sides in range, but more than max_gbuffer_texels texels.
+        assert!(texels(side, side, &l).is_err());
+        assert!(texels(side, 4_097, &l).is_err());
+        assert_eq!(texels(side, 4_096, &l).ok(), Some(max));
+        assert_eq!(texels(side, 1, &l).ok(), Some(side as usize));
+
+        let m = primitives::sphere(1.0, 8, 4);
+        let d = Limits::default();
+        assert!(UvGBuffer::try_new(&m, 0, d.max_gbuffer_side + 1, 1, &d).is_err());
+        assert!(UvGBuffer::try_new(&m, 0, 0, 1, &d).is_err());
+        let g = UvGBuffer::try_new(&m, 0, 64, 32, &d).unwrap();
+        assert_eq!((g.width, g.height, g.tri.len(), g.bary.len()), (64, 32, 2_048, 2_048));
+    }
+
+    #[test]
+    fn too_many_band_entries_are_rejected() {
+        // A cap of 4 × 512 band entries and 5 triangles, each spanning all 512 bands of a
+        // 1 × 16,384 buffer.
+        let side = 16_384;
+        let entries = 4 * 512;
+        let l = Limits { max_gbuffer_side: side, max_gbuffer_bin_entries: entries, ..Limits::default() };
+        let tall = (entries / 512 + 1) as u32;
+        let mut m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 3],
+            uvs: vec![Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)],
+            ..Mesh::default()
+        };
+        m.indices = (0..tall).flat_map(|_| [0, 1, 2]).collect();
+        m.submeshes = vec![crate::SubMesh { name: "m".into(), material: 0, start: 0, count: tall * 3 }];
+        assert_eq!(too_large(UvGBuffer::try_new(&m, 0, 1, side, &l)), Some(("G-buffer band entries", u64::from(tall) * 512, entries)));
+        m.indices.truncate(3);
+        m.submeshes[0].count = 3;
+        let g = UvGBuffer::try_new(&m, 0, 1, side, &l).unwrap();
+        // The texel centers at u = 0.5 lie inside the triangle down to v = 0.5.
+        assert_eq!(g.covered_count(), side as usize / 2);
+    }
 }
