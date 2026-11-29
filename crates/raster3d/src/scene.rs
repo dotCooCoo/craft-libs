@@ -392,6 +392,7 @@ fn validate_lights(s: &Scene, limits: &Limits) -> Result<(), RenderError> {
     }
     let ok = |l: &Light| {
         l.kind <= 2
+            && (l.kind == 0 || l.falloff <= 2)
             && finite(&l.pos)
             && finite(&l.dir)
             && finite(&l.color)
@@ -471,8 +472,38 @@ fn validate_shadows(s: &Scene) -> Result<(), RenderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Scene, det_sign3, validate_aux};
-    use crate::RenderError;
+    use super::{Light, Scene, det_sign3, validate_aux, validate_lights};
+    use crate::{Limits, RenderError};
+
+    #[test]
+    fn point_and_spot_lights_reject_unknown_falloff() {
+        let light = Light {
+            kind: 0,
+            pos: [0.0; 3],
+            dir: [0.0, 0.0, -1.0],
+            color: [1.0; 3],
+            cos_inner: 1.0,
+            cos_outer: 0.0,
+            falloff: 3,
+            radius: 0.0,
+            falloff_distance: 0.0,
+            shadow: -1,
+            shadow_darkness: 0.0,
+            shadow_diffusion: 0.0,
+        };
+        let mut s = Scene { lights: vec![light], ..Scene::default() };
+        let limits = Limits::default();
+        assert!(validate_lights(&s, &limits).is_ok());
+        for kind in [1, 2] {
+            s.lights[0].kind = kind;
+            assert!(matches!(validate_lights(&s, &limits), Err(RenderError::BadLight(0))));
+            for falloff in 0..=2 {
+                s.lights[0].falloff = falloff;
+                assert!(validate_lights(&s, &limits).is_ok());
+            }
+            s.lights[0].falloff = 3;
+        }
+    }
 
     fn with_view(rows: [[f32; 3]; 3]) -> Scene {
         let [a, b, c] = rows.map(|r| [r[0], r[1], r[2], 0.0]);

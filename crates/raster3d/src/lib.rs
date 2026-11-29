@@ -113,9 +113,9 @@ pub enum RenderError {
     /// A light has a kind other than 0 to 2, a value that is not finite, a cone cosine outside −1
     /// to 1, (a spot light) an inner cone cosine below the outer one, a shadow darkness outside 0
     /// to 1, or (a parallel or spot light) a direction whose length differs from 1 by more than
-    /// 0.001.
+    /// 0.001, or (a point or spot light) an unknown falloff mode.
     #[error(
-        "light {0} has an unknown kind, a value that is not finite, a cone cosine outside -1 to 1 or out of order, a shadow darkness outside 0 to 1 or a direction that is not unit length"
+        "light {0} has an unknown kind, a value that is not finite, a cone cosine outside -1 to 1 or out of order, a shadow darkness outside 0 to 1, a direction that is not unit length or an unknown falloff mode for a point or spot light"
     )]
     BadLight(usize),
     /// The light count is over [`Limits::max_lights`].

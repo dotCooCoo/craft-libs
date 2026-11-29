@@ -239,7 +239,9 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<Vec<ScreenCorner>> 
         .map(|(c, wt)| {
             let iw = 1.0 / c[3];
             let (nx, ny) = (c[0] * iw, c[1] * iw);
-            ([(nx as f64 + 1.0) * 0.5 * w, (1.0 - ny as f64) * 0.5 * h], c[2] * iw, iw, *wt)
+            let z = if c[2] == c[3] { 1.0 } else { c[2] * iw };
+            let z = if (0.0..=1.0).contains(&z) { z } else { c[2] / c[3] };
+            ([(nx as f64 + 1.0) * 0.5 * w, (1.0 - ny as f64) * 0.5 * h], z, iw, *wt)
         })
         .collect();
     let ok = |s: &ScreenCorner| s.0.iter().all(|v| v.is_finite()) && s.1.is_finite() && s.2.is_finite();
@@ -803,8 +805,23 @@ pub fn try_render_with_aux(s: &Scene, limits: &Limits) -> Result<AuxTarget, Rend
 
 #[cfg(test)]
 mod tests {
-    use super::{AtomicU64, Band, STri, cover, f32_crossing};
+    use super::{AtomicU64, Band, STri, cover, f32_crossing, project};
     use crate::scene::{Scene, Vertex};
+
+    #[test]
+    fn equal_large_clip_depth_and_w_project_to_one() {
+        let s = Scene { width: 1, height: 1, indices: vec![0, 1, 2], ..Scene::default() };
+        let rounded_below_one = (1..=100).map(|w| w as f32).find(|&w| w * (1.0 / w) < 1.0);
+        assert!(rounded_below_one.is_some());
+        for scale in [1.000005e38, rounded_below_one.unwrap_or_default()] {
+            let clip = [[-0.5 * scale, -0.5 * scale, scale, scale], [0.5 * scale, -0.5 * scale, scale, scale], [0.0, 0.5 * scale, scale, scale]];
+            let scr = project(&s, &clip, 0).unwrap_or_default();
+            assert_eq!(scr.len(), 3);
+            for (_, z, _, _) in scr {
+                assert_eq!(z.to_bits(), 1.0f32.to_bits());
+            }
+        }
+    }
 
     #[test]
     fn a_covered_fragment_on_the_near_plane_keeps_a_depth_of_one() {
