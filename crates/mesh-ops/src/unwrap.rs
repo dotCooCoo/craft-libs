@@ -277,8 +277,8 @@ fn interiors_overlap(a: &Flat, b: &Flat) -> bool {
 /// An initial resolution above 65,536 texels per side is an error before the mesh changes.
 /// Vertices are split at chart borders; tangents are recomputed.
 /// Returns the number of charts. A mesh that fails the checks (indices, submesh ranges and
-/// materials, no triangle in submeshes of two materials, finite positions, finite normals and
-/// colors when it has them, at least one
+/// materials, every triangle in a submesh, no triangle in submeshes of two materials, finite
+/// positions, finite normals and colors when it has them, at least one
 /// triangle that is not degenerate, and the default [`Limits`]) is
 /// left unchanged, as is one whose layout runs out of memory or gives a face with area no area
 /// in the stored UVs; running out of memory for the tangents comes after the new layout is in
@@ -333,8 +333,8 @@ pub(crate) fn unwrap_core(mesh: &mut Mesh, padding_texels: f32, resolution: u32,
         normal.push(cr.try_normalize().map(|n| n.as_vec3()));
     }
     // Each material is packed into its own 0..1 square, so a triangle that submeshes of two
-    // materials list would be laid out over another chart of one of them. Triangles no submesh
-    // lists get material 0.
+    // materials list would be laid out over another chart of one of them. Every triangle must be
+    // listed by a submesh.
     let mut material = try_filled(n, usize::MAX, "unwrap faces")?;
     for s in &mesh.submeshes {
         // Checked by validate_indices: whole triangles inside the index buffer.
@@ -348,10 +348,12 @@ pub(crate) fn unwrap_core(mesh: &mut Mesh, padding_texels: f32, resolution: u32,
             }
         }
     }
-    for m in &mut material {
-        if *m == usize::MAX {
-            *m = 0;
-        }
+    if material.contains(&usize::MAX) {
+        return Err(MeshOpsError::Invalid("submeshes do not cover every triangle".into()));
+    }
+    // Exact signs: a mesh whose triangles are all collinear has no face to project a chart onto.
+    if n > 0 && normal.iter().all(Option::is_none) {
+        return Err(MeshOpsError::Invalid("every triangle of the mesh is degenerate".into()));
     }
 
     // Manifold edge adjacency over welded vertices: edge → (face, face, count). There are at
@@ -625,10 +627,21 @@ fn pack(sizes: &[DVec2], res: f32, pad: f32) -> Result<(f64, f32, Vec<DVec2>)> {
         if largest <= 0.0 {
             return Ok((0.0, res, out));
         }
-        let (mut lo, mut hi) = (0.0f64, (f64::from(res) - 2.0 * pad).max(0.0) / largest);
-        if hi > 0.0 && place(hi, res, &mut out) {
-            lo = hi;
+        // A scale at which the largest chart still adds to its padding: below it, every chart's
+        // size rounds away next to the padding and the charts fit only as if at scale 0.
+        let grows = |s: f64| 2.0 * pad + largest * s > 2.0 * pad;
+        let first = (f64::from(res) - 2.0 * pad).max(0.0) / largest;
+        let (mut lo, mut hi) = (0.0f64, first);
+        // Halve the upper bound until a positive scale fits, so the refinement below starts
+        // from a scale that fits however far below the first guess the answer lies.
+        while hi > 0.0 && grows(hi) {
+            if place(hi, res, &mut out) {
+                lo = hi;
+                break;
+            }
+            hi *= 0.5;
         }
+        hi = if lo > 0.0 { (2.0 * lo).min(first) } else { hi };
         for _ in 0..40 {
             if hi - lo <= lo * 1e-4 {
                 break;
@@ -636,7 +649,7 @@ fn pack(sizes: &[DVec2], res: f32, pad: f32) -> Result<(f64, f32, Vec<DVec2>)> {
             let mid = 0.5 * (lo + hi);
             if place(mid, res, &mut out) { lo = mid } else { hi = mid }
         }
-        if lo > 0.0 && place(lo, res, &mut out) {
+        if lo > 0.0 && grows(lo) && place(lo, res, &mut out) {
             return Ok((lo, res, out));
         }
     }
@@ -676,6 +689,7 @@ impl Mesh {
 mod tests {
     use super::*;
     use crate::{UvGBuffer, primitives};
+    use glam::Vec4;
 
     #[test]
     fn oversized_initial_resolution_is_rejected_without_changing_the_mesh() {
@@ -816,7 +830,12 @@ mod tests {
         assert!(wrong.is_empty(), "accepted or changed: {wrong:?}");
         // Padding no resolution can hold fails after the charts are made: the mesh still has no
         // normals.
-        let mut bare = Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: vec![0, 1, 2], ..Mesh::default() };
+        let mut bare = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            indices: vec![0, 1, 2],
+            submeshes: vec![crate::SubMesh { name: "m".into(), material: 0, start: 0, count: 3 }],
+            ..Mesh::default()
+        };
         let before = bare.clone();
         assert!(auto_unwrap(&mut bare, 65_536.0, 256).is_err());
         assert_eq!(bare, before);
@@ -1131,5 +1150,171 @@ mod tests {
             let scaled = crate::unwrap_uvs(&at(2f32.powi(exponent)), &cube.indices, 4.0, 256, &l).unwrap();
             assert_eq!(scaled, unit, "scale 2^{exponent}");
         }
+    }
+
+    fn quad() -> Mesh {
+        let p = vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y];
+        Mesh::from_parts(p, None, Vec::new(), vec![0, 1, 2, 0, 2, 3], "m").unwrap()
+    }
+
+    fn submesh(material: usize, start: u32, count: u32) -> crate::SubMesh {
+        crate::SubMesh { name: "s".into(), material, start, count }
+    }
+
+    #[test]
+    fn tiny_quads_keep_their_shared_chart_edge() {
+        let mut mesh = quad();
+        for position in &mut mesh.positions {
+            *position *= 2.0_f32.powi(-42);
+        }
+        assert_eq!(auto_unwrap(&mut mesh, 4.0, 16).unwrap(), 1);
+        assert_eq!(weld_ids(&[Vec3::ONE; 4]).unwrap(), vec![0; 4]);
+    }
+
+    #[test]
+    fn nonempty_all_collinear_meshes_are_rejected_unchanged() {
+        for positions in [vec![Vec3::ZERO, Vec3::X, Vec3::X * 2.0], {
+            let d = Vec3::new(1.0, 17.0, 0.0);
+            vec![Vec3::ZERO, d * (3.0 * 2.0_f32.powi(-49)), d]
+        }] {
+            let mut mesh = Mesh::from_parts(positions, Some(vec![Vec3::Z; 3]), Vec::new(), vec![0, 1, 2], "m").unwrap();
+            let before = mesh.clone();
+            assert!(auto_unwrap(&mut mesh, 4.0, 256).is_err());
+            assert_eq!(mesh, before);
+        }
+    }
+
+    #[test]
+    fn missing_normals_keep_tiny_and_large_face_directions() {
+        for scale in [1e-25, 1e25] {
+            let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::Y * scale, Vec3::Z * scale], indices: vec![0, 1, 2], ..Mesh::default() };
+            assert_eq!(mesh.smooth_normals().unwrap(), vec![Vec3::X; 3], "scale={scale}");
+        }
+    }
+
+    #[test]
+    fn incomplete_or_unaligned_submeshes_leave_the_layout_unchanged() {
+        let original = primitives::try_cube(1.0, &Limits::default()).unwrap();
+        for variant in 0..3 {
+            let mut mesh = original.clone();
+            match variant {
+                0 => mesh.submeshes.clear(),
+                1 => mesh.submeshes[0].count -= 3,
+                _ => {
+                    mesh.submeshes[0].start = 1;
+                    mesh.submeshes[0].count = 3;
+                }
+            }
+            let before = mesh.clone();
+            assert!(auto_unwrap(&mut mesh, 4.0, 256).is_err(), "variant {variant}");
+            assert_eq!(mesh, before);
+        }
+    }
+
+    #[test]
+    fn packing_finds_a_small_scale_far_below_the_first_guess() {
+        let pad = 1.0 + 262_657.0 / 8_388_608.0;
+        let (scale, _, _) = pack(&vec![DVec2::ONE; 511 * 511], 1054.0, pad as f32).unwrap();
+        assert!(scale > 0.0);
+        assert!(pack(&vec![DVec2::ONE; 600 * 600], 1054.0, pad as f32).is_err());
+        // The padding alone fills the square: a scale whose charts round away next to it is no fit.
+        assert!(pack(&vec![DVec2::ONE; 1024 * 1024], 2048.0, 1.0).is_err());
+        // A chart too small to add to its padding does not stop a larger one from packing.
+        assert!(pack(&[DVec2::ONE, DVec2::new(2f64.powi(-64), 0.0)], 256.0, 4.0).is_ok());
+    }
+
+    #[test]
+    fn weld_grid_keeps_distinct_extreme_positions() {
+        let positions = [Vec3::splat(-f32::MAX), Vec3::ZERO, Vec3::splat(f32::MAX)];
+        assert_eq!(weld_ids(&positions).unwrap(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn packing_preserves_the_requested_resolution_and_border() {
+        assert!(pack(&[DVec2::ONE; 2000], 128.0, 4.0).is_err());
+        assert!(pack(&[DVec2::ONE], 16.0, 8.0).is_err());
+        let (_, resolution, offsets) = pack(&[DVec2::ONE; 2], 128.0, 4.0).unwrap();
+        assert_eq!(resolution, 128.0);
+        assert_eq!((offsets[0].x + 4.0) / f64::from(resolution) * 128.0, 4.0);
+    }
+
+    #[test]
+    fn many_tiny_charts_require_room_at_the_requested_resolution() {
+        let mut p = Vec::new();
+        let mut idx = Vec::new();
+        for i in 0..2000u32 {
+            let o = Vec3::new(i as f32 * 3.0, 0.0, 0.0);
+            p.extend([o, o + Vec3::X, o + Vec3::Y]);
+            idx.extend([i * 3, i * 3 + 1, i * 3 + 2]);
+        }
+        let mut m = Mesh::from_parts(p, None, Vec::new(), idx, "m").unwrap();
+        let before = m.clone();
+        assert!(auto_unwrap(&mut m, 4.0, 128).is_err());
+        assert_eq!(m, before);
+        auto_unwrap(&mut m, 4.0, 512).unwrap();
+        assert!(m.uvs.iter().all(|uv| (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y)));
+    }
+
+    #[test]
+    fn rejected_meshes_are_left_unchanged() {
+        let mut two_materials = quad();
+        two_materials.materials = vec!["a".into(), "b".into()];
+        two_materials.submeshes = vec![submesh(0, 0, 6), submesh(1, 3, 3)];
+        let mut nan_normal = quad();
+        nan_normal.normals = vec![Vec3::INFINITY; 4];
+        let mut short_colors = quad();
+        short_colors.colors = vec![Vec4::ONE; 2];
+        let mut range = quad();
+        range.submeshes = vec![submesh(0, 6, 3)];
+        let mut nan_position = quad();
+        nan_position.positions[2] = Vec3::INFINITY;
+        for (name, mut m) in [
+            ("two materials", two_materials),
+            ("infinite normal", nan_normal),
+            ("short colors", short_colors),
+            ("range", range),
+            ("infinite position", nan_position),
+        ] {
+            m.uvs.clear();
+            let before = m.clone();
+            assert!(auto_unwrap(&mut m, 4.0, 256).is_err(), "{name}");
+            assert_eq!(m, before, "{name}");
+        }
+    }
+
+    #[test]
+    fn size_limits_are_checked_before_anything_else() {
+        // Indices out of range as well: the limit is the error reported.
+        let mut m = quad();
+        m.indices = vec![0, 1, 9];
+        m.submeshes = vec![submesh(0, 0, u32::MAX)];
+        let before = m.clone();
+        let r = auto_unwrap(&mut m, 4.0, 256);
+        assert!(matches!(r, Err(MeshOpsError::TooLarge { .. })), "{r:?}");
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn small_charts_far_from_the_origin_keep_their_shape() {
+        // A right triangle with 16-unit legs at 1e8, where an f32 position is 8 units apart.
+        let o = Vec3::splat(1e8);
+        let p = vec![o, o + Vec3::X * 16.0, o + Vec3::Y * 16.0];
+        let mut m = Mesh::from_parts(p, None, Vec::new(), vec![0, 1, 2], "m").unwrap();
+        auto_unwrap(&mut m, 4.0, 256).unwrap();
+        let (a, b, c) = (m.uvs[m.indices[0] as usize], m.uvs[m.indices[1] as usize], m.uvs[m.indices[2] as usize]);
+        let (e1, e2) = (b - a, c - a);
+        assert!(e1.length() > 0.1 && (e1.length() - e2.length()).abs() < 1e-3, "legs {e1} and {e2}");
+        assert!(e1.dot(e2).abs() < 1e-3, "legs {e1} and {e2} are not at a right angle");
+    }
+
+    #[test]
+    fn padding_that_fills_the_square_does_not_replace_the_mesh() {
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, Vec::new(), vec![0, 1, 2], "m").unwrap();
+        let before = m.clone();
+        assert!(auto_unwrap(&mut m, 128.0, 256).is_err());
+        assert_eq!(m, before);
+        auto_unwrap(&mut m, 128.0, 512).unwrap();
+        let (a, b, c) = (m.uvs[m.indices[0] as usize], m.uvs[m.indices[1] as usize], m.uvs[m.indices[2] as usize]);
+        assert!((b - a).length() > 1e-4 && (c - a).length() > 1e-4, "uvs {a} {b} {c}");
     }
 }
