@@ -389,7 +389,8 @@ fn each_band(tri: &mut [u32], bary: &mut [[f32; 2]], len: usize, band: impl Fn((
 /// Interpolate triangle `t` at barycentrics (weights of vertices 1 and 2). The tangent keeps the
 /// direction of the interpolated vertex tangents and is not made perpendicular to the
 /// interpolated normal: MikkTSpace bakers and shaders use the interpolated vectors as they are.
-/// The bitangent sign is the one of the triangle's first vertex.
+/// The bitangent sign is the sign of the interpolated `w`, so a triangle whose corners carry
+/// different signs takes the sign of the corners that weigh most at that point.
 pub fn surface_at(mesh: &Mesh, t: u32, b1: f32, b2: f32) -> Option<Surface> {
     let [a, b, c] = mesh.tri(t as usize)?;
     let b0 = 1.0 - b1 - b2;
@@ -404,7 +405,7 @@ pub fn surface_at(mesh: &Mesh, t: u32, b1: f32, b2: f32) -> Option<Surface> {
     let tan = *mesh.tangents.get(a)? * b0 + *mesh.tangents.get(b)? * b1 + *mesh.tangents.get(c)? * b2;
     let uv = *mesh.uvs.get(a)? * b0 + *mesh.uvs.get(b)? * b1 + *mesh.uvs.get(c)? * b2;
     let tdir = unit(tan.truncate()).unwrap_or_else(|| nrm.any_orthonormal_vector());
-    let w = mesh.tangents.get(a).map(|t| if t.w < 0.0 { -1.0 } else { 1.0 }).unwrap_or(1.0);
+    let w = if tan.w < 0.0 { -1.0 } else { 1.0 };
     Some(Surface { pos, nrm, geo_nrm, tangent: tdir.extend(w), uv, tri: t })
 }
 
@@ -412,6 +413,46 @@ pub fn surface_at(mesh: &Mesh, t: u32, b1: f32, b2: f32) -> Option<Surface> {
 mod tests {
     use super::*;
     use crate::primitives;
+
+    #[test]
+    fn sphere_pole_texels_keep_the_adjacent_surfaces_tangent_sign() {
+        let limits = Limits::default();
+        let sphere = primitives::try_sphere(1.0, 8, 8, &limits).unwrap();
+        for checked in [false, true] {
+            let mut mesh = sphere.clone();
+            mesh.tangents.clear();
+            if checked {
+                mesh.try_compute_tangents().unwrap();
+            } else {
+                mesh.compute_tangents();
+            }
+            let g = UvGBuffer::try_new(&mesh, 0, 64, 64, &limits).unwrap();
+            let adjacent_sign = g.surface(&mesh, 32 * 64 + 32).unwrap().tangent.w;
+            assert_eq!(adjacent_sign, 1.0);
+            for y in 0..64 {
+                for x in 0..64 {
+                    let surface = g.surface(&mesh, y * 64 + x).unwrap();
+                    assert_eq!(surface.tangent.w, adjacent_sign, "texel ({x}, {y}), checked {checked}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn surface_sign_follows_the_corners_that_weigh_most() {
+        let mut m = Mesh::from_parts(
+            vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            None,
+            vec![Vec2::new(0.0, 0.0), Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0)],
+            vec![0, 1, 2],
+            "m",
+        )
+        .unwrap();
+        // The fallback tangents can give a corner whose normal faces the other way its own sign.
+        m.tangents = vec![Vec4::new(1.0, 0.0, 0.0, 1.0), Vec4::new(1.0, 0.0, 0.0, 1.0), Vec4::new(1.0, 0.0, 0.0, -1.0)];
+        assert_eq!(surface_at(&m, 0, 0.05, 0.05).unwrap().tangent.w, 1.0);
+        assert_eq!(surface_at(&m, 0, 0.05, 0.9).unwrap().tangent.w, -1.0);
+    }
 
     #[test]
     fn half_triangle_covers_texels_with_centers_inside() {

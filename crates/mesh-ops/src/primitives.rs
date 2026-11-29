@@ -82,20 +82,11 @@ impl Builder {
     }
 
     /// A grid of (rows+1)×(cols+1) vertices from `f(row, col)`, rows going "down" the texture.
-    fn grid(&mut self, rows: usize, cols: usize, f: impl FnMut(usize, usize) -> (Vec3, Vec3, Vec2)) {
-        self.grid_cells(rows, cols, false, f);
-    }
-
-    /// [`Builder::grid`] for a surface whose first and last rows of vertices each lie at one
-    /// point (the poles of a sphere), with two rows or more: the cells at the poles get one
-    /// triangle each instead of two, the second of which would have no area.
-    fn grid_poles(&mut self, rows: usize, cols: usize, f: impl FnMut(usize, usize) -> (Vec3, Vec3, Vec2)) {
-        self.grid_cells(rows, cols, rows >= 2, f);
-    }
-
-    fn grid_cells(&mut self, rows: usize, cols: usize, poles: bool, mut f: impl FnMut(usize, usize) -> (Vec3, Vec3, Vec2)) {
+    /// Each cell is two triangles, also where a row of vertices lies at one point (the poles of a
+    /// sphere): the triangle without area there keeps the cell's other half in UV space.
+    fn grid(&mut self, rows: usize, cols: usize, mut f: impl FnMut(usize, usize) -> (Vec3, Vec3, Vec2)) {
         let vertices = rows.checked_add(1).zip(cols.checked_add(1)).and_then(|(r, c)| r.checked_mul(c));
-        let cells = if poles { rows.checked_mul(2).and_then(|r| r.checked_sub(2)) } else { rows.checked_mul(2) };
+        let cells = rows.checked_mul(2);
         if !self.room(vertices, cells.and_then(|q| q.checked_mul(cols))) {
             return;
         }
@@ -111,17 +102,16 @@ impl Builder {
             for j in 0..cols as u32 {
                 let a = base + i * w + j;
                 let (b, c, d) = (a + 1, a + w, a + w + 1);
-                if poles && i == 0 {
-                    // a and b lie on the top pole.
-                    self.idx.extend_from_slice(&[a, c, d]);
-                    self.diag.push(0);
-                } else if poles && i + 1 == rows as u32 {
-                    // c and d lie on the bottom pole.
-                    self.idx.extend_from_slice(&[a, d, b]);
-                    self.diag.push(0);
+                let has_area = |tri: [u32; 3]| {
+                    let [a, b, c] = tri.map(|v| self.p[v as usize].as_dvec3());
+                    crate::mesh::face_cross(a, b, c) != glam::DVec3::ZERO
+                };
+                // A triangle without area precedes the cell's face with area.
+                if !has_area([a, d, b]) && has_area([a, c, d]) {
+                    self.idx.extend_from_slice(&[a, d, b, a, c, d]);
+                    self.diag.extend_from_slice(&[0b001, 0b100]);
                 } else {
                     self.idx.extend_from_slice(&[a, c, d, a, d, b]);
-                    // Edge d-a of the first triangle and a-d of the second split the quad.
                     self.diag.extend_from_slice(&[0b100, 0b001]);
                 }
             }
@@ -207,9 +197,9 @@ pub fn try_sphere(radius: f32, segs: usize, rings: usize, limits: &Limits) -> Re
     b.finish("Sphere")
 }
 
-/// A UV sphere whose poles are exact, with one triangle per cell in the rows at the poles.
+/// A UV sphere whose poles are exact.
 fn sphere_into(b: &mut Builder, center: Vec3, radius: f32, segs: usize, rings: usize, r: UvRect) {
-    b.grid_poles(rings, segs, |i, j| {
+    b.grid(rings, segs, |i, j| {
         let (u, v) = (j as f32 / segs as f32, i as f32 / rings as f32);
         let (st, ct) = if i == 0 {
             (0.0, 1.0)
@@ -1072,6 +1062,32 @@ mod tests {
     }
 
     #[test]
+    fn sphere_uvs_cover_the_whole_square_at_the_poles() {
+        for rings in [2, 3, 8] {
+            let mesh = try_sphere(1.0, 8, rings, &Limits::default()).unwrap();
+            let g = crate::UvGBuffer::new(&mesh, 0, 64, 64).unwrap();
+            assert_eq!(g.covered_count(), 64 * 64, "{rings} rings");
+        }
+    }
+
+    #[test]
+    fn sphere_pole_uv_diagonals_use_the_face_with_area() {
+        let mesh = try_sphere(1.0, 8, 8, &Limits::default()).unwrap();
+        let g = crate::UvGBuffer::new(&mesh, 0, 64, 64).unwrap();
+        for segment in 0..8 {
+            for offset in 0..8 {
+                for y in [offset, 56 + offset] {
+                    let x = segment * 8 + offset;
+                    let surface = g.surface(&mesh, y * 64 + x).unwrap();
+                    let [a, b, c] = mesh.tri(surface.tri as usize).unwrap().map(|v| mesh.positions[v].as_dvec3());
+                    let flat = crate::mesh::face_cross(a, b, c).try_normalize().expect("the shared diagonal uses the face with area");
+                    assert!((surface.geo_nrm - flat.as_vec3()).length() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sphere_poles_use_identical_endpoint_positions() {
         for segments in [3, 7, 32] {
             let rings = 8;
@@ -1609,13 +1625,17 @@ mod tests {
     }
 
     #[test]
-    fn sphere_poles_have_one_triangle_per_cell() {
+    fn sphere_pole_cells_keep_both_triangles() {
         let m = try_sphere(1.0, 16, 8, &Limits::default()).unwrap();
-        assert_eq!(m.triangle_count(), 16 * 8 * 2 - 2 * 16);
-        for t in 0..m.triangle_count() {
-            let [a, b, c] = m.tri(t).unwrap().map(|i| m.positions[i]);
-            assert!(a != b && b != c && a != c, "triangle {t} repeats a corner: {a} {b} {c}");
-        }
+        assert_eq!(m.triangle_count(), 16 * 8 * 2);
+        // At each pole, one triangle per cell has its two corners on the pole and no area.
+        let collapsed = (0..m.triangle_count())
+            .filter(|&t| {
+                let [a, b, c] = m.tri(t).unwrap().map(|i| m.positions[i]);
+                a == b || b == c || a == c
+            })
+            .count();
+        assert_eq!(collapsed, 2 * 16);
         assert_watertight(&m);
     }
 

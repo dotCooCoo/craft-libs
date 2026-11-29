@@ -36,9 +36,12 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   (<https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html>): `w` holds the bitangent sign, and
   UVs have `(0, 0)` at the upper-left corner with `v` increasing downward. A mesh MikkTSpace
   cannot handle (every triangle degenerate, no UV area, more than
-  `mesh::MAX_MIKKTSPACE_VALENCE` (2,048) triangles around one vertex, or so many corners at one
-  position that welding them would take more than `mesh::MAX_MIKKTSPACE_WELD_WORK` (2^27)
-  comparisons) gets per-vertex tangents, with `w` set as MikkTSpace sets it.
+  `mesh::MAX_MIKKTSPACE_VALENCE` (2,048) triangles around one vertex, or corners whose welding
+  and degenerate-triangle repair would together take more than
+  `mesh::MAX_MIKKTSPACE_WELD_WORK` (2^27) comparisons) gets per-vertex tangents, with `w` set as
+  MikkTSpace sets it. The repair bound is the degenerate corner count times the nondegenerate
+  corner count. A triangle is degenerate for this check when two of its scaled positions are
+  equal.
   MikkTSpace gives each triangle corner its own frame: `Mesh::compute_tangents` splits a vertex
   whose corners get different frames (UVs mirrored across it), and `tangents` returns an
   `Invalid` error for such a vertex, since it returns one tangent per input vertex. When the
@@ -233,7 +236,6 @@ For both apps:
 | `Bvh::nearest` rounds the projected point and the squared distance to `f32`, and picks an edge for a point inside a very thin triangle | both stay in `f64`; the region of an inside point comes from cross products |
 | A tree with every triangle left out keeps the memory reserved for them | the memory is released |
 | The cylinder's caps start at +X while its side starts at +Z, leaving gaps at the rim | the caps use the side's rim points, and the cylinder is closed |
-| The sphere and the material ball emit a triangle without area in each cell at a pole | one triangle per pole cell |
 | `try_cylinder` accepts a height whose half is 0 in `f32` | an `Invalid` error |
 | `try_torus` builds a tube so thin that its cross-section rounds flat in `f32` | an `Invalid` error; `try_shape` checks its torus the same way |
 | The rounded box overflows `f32` while stepping across a face with a half size above about 1.4e37 | the steps are taken in `f64`; the box builds while its doubled half size fits `f32` |

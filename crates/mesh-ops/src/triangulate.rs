@@ -394,7 +394,19 @@ fn bridge(pts: &[P], ring: &mut Vec<usize>, h: &[usize], work: &mut Work) -> Res
             }
         }
     }
-    let (k, _) = cand;
+    // When the ring visits P more than once (another bridge ends there), splice the hole in at
+    // the visit whose interior angle holds M.
+    let at = |k: usize| (pts[ring[(k + n - 1) % n]], pts[ring[k]], pts[ring[(k + 1) % n]]);
+    let holds = |k: usize| {
+        let (a, b, c) = at(k);
+        if cross(a, b, c) >= 0.0 { cross(a, b, mp) > 0.0 && cross(b, c, mp) > 0.0 } else { cross(a, b, mp) > 0.0 || cross(b, c, mp) > 0.0 }
+    };
+    let k = if holds(cand.0) {
+        cand.0
+    } else {
+        work.add(n as u64)?;
+        (0..n).find(|&k| ring[k] == cand.1 && holds(k)).unwrap_or(cand.0)
+    };
     // ring[..=k], hole from M around back to M, ring[k] again, rest. The ring was reserved for
     // every hole and its two bridge points.
     let mut out = try_vec(ring.len() + h.len() + 2, "outline ring")?;
@@ -531,6 +543,19 @@ mod tests {
         assert!((area_of(&pts, &tris) - 37.0).abs() < 1e-9);
         assert!(tris.iter().all(|t| signed_area(&[pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]]) >= 0.0));
         assert_edges_covered(&pts, &[&u, &h0, &h1, &h2], &tris);
+    }
+
+    #[test]
+    fn holes_bridged_to_one_vertex_are_covered_exactly() {
+        // Two of the bridges reach the same outer vertex.
+        let outer = vec![[16.0, 0.0], [16.0, 16.0], [0.0, 16.0], [0.0, 0.0]];
+        let rect = |x0: f64, x1: f64, y0: f64, y1: f64| vec![[x0, y0], [x0, y1], [x1, y1], [x1, y0]];
+        let (h0, h1, h2) = (rect(2.0, 4.0, 13.0, 14.0), rect(13.0, 14.0, 9.0, 13.0), rect(7.0, 10.0, 11.0, 12.0));
+        let tris = triangulate(&outer, &[&h0, &h1, &h2], &Limits::default()).unwrap();
+        let pts: Vec<P> = [&outer, &h0, &h1, &h2].iter().flat_map(|c| c.iter().copied()).collect();
+        assert!((area_of(&pts, &tris) - (256.0 - 2.0 - 4.0 - 3.0)).abs() < 1e-9, "{}", area_of(&pts, &tris));
+        assert!(tris.iter().all(|t| signed_area(&[pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]]) >= 0.0));
+        assert_edges_covered(&pts, &[&outer, &h0, &h1, &h2], &tris);
     }
 
     #[test]

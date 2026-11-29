@@ -281,10 +281,12 @@ fn interiors_overlap(a: &Flat, b: &Flat) -> bool {
 /// positions, finite normals and colors when it has them, at least one
 /// triangle that is not degenerate, and the default [`Limits`]) is
 /// left unchanged, as is one whose layout runs out of memory or gives a face with area no area
-/// in the stored UVs; running out of memory for the tangents comes after the new layout is in
-/// place.
+/// in the stored UVs. Running out of memory for the tangents comes after the new layout is in
+/// place, and leaves the mesh with the new layout and no tangents.
 pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Result<usize> {
     let (charts, _) = unwrap_core(mesh, padding_texels, resolution, &Limits::default())?;
+    // The old tangents belong to the old vertices.
+    mesh.tangents = Vec::new();
     mesh.try_compute_tangents()?;
     mesh.validate()?;
     Ok(charts)
@@ -368,7 +370,9 @@ pub(crate) fn unwrap_core(mesh: &mut Mesh, padding_texels: f32, resolution: u32,
         };
         [key(a, b), key(b, c), key(c, a)]
     };
-    for t in 0..n {
+    // A triangle without area (such as one at a sphere's pole) joins a neighbor's chart later,
+    // without counting against the edges its neighbors share.
+    for (t, _) in normal.iter().enumerate().filter(|(_, nn)| nn.is_some()) {
         for e in tri_edges(t) {
             if e.0 == e.1 {
                 continue;
@@ -446,8 +450,9 @@ pub(crate) fn unwrap_core(mesh: &mut Mesh, padding_texels: f32, resolution: u32,
         scale.insert(m, (s, res));
     }
 
-    // Rebuild vertices: one per (vertex, chart). Each triangle reserves room for its three
-    // corners before adding them.
+    let chart_uses = chart_uses_of_degenerate_corners(mesh, &chart_of, &normal)?;
+    // Rebuild one vertex per (vertex, chart). Only corners unused by other faces in the chart
+    // get private UVs when a zero-area face's projected UVs have area.
     let mut remap = vertex_remap(mesh.positions.len(), mesh.indices.len())?;
     let (mut positions, mut normals, mut uvs, mut colors, mut source) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut indices = try_vec(mesh.indices.len(), "indices")?;
@@ -461,20 +466,42 @@ pub(crate) fn unwrap_core(mesh: &mut Mesh, padding_texels: f32, resolution: u32,
         reserve(uvs.try_reserve(3))?;
         reserve(if mesh.colors.is_empty() { Ok(()) } else { colors.try_reserve(3) })?;
         reserve(source.try_reserve(3))?;
-        for v in mesh.tri(t).unwrap_or([0; 3]) {
-            let idx = *remap.entry((v as u32, c)).or_insert_with(|| {
-                let q = ch.local(original(v));
-                // Chart y points up; UV v points down the image.
-                let texel = ch.offset + DVec2::splat(f64::from(pad)) + DVec2::new(q.x - ch.lo.x, ch.hi.y - q.y) * s;
+        let tri = mesh.tri(t).unwrap_or([0; 3]);
+        let projected = tri.map(|v| {
+            let q = ch.local(original(v));
+            // Chart y points up; UV v points down the image.
+            let texel = ch.offset + DVec2::splat(f64::from(pad)) + DVec2::new(q.x - ch.lo.x, ch.hi.y - q.y) * s;
+            (texel / f64::from(res)).as_vec2().clamp(Vec2::ZERO, Vec2::ONE)
+        });
+        let [a, b, d] = projected.map(|uv| uv.as_dvec2());
+        let collapse = normal[t].is_none() && (b - a).perp_dot(d - a) != 0.0;
+        let unused = |corner: usize| chart_uses.get(&(tri[corner], c)) == Some(&1);
+        let private = if collapse {
+            tri_edges(t)
+                .into_iter()
+                .enumerate()
+                .find_map(|(edge, key)| {
+                    let &(f0, f1, _) = edges.get(&key)?;
+                    let corner = (edge + 2) % 3;
+                    (unused(corner) && [f0, f1].into_iter().any(|f| chart_of.get(f as usize) == Some(&c))).then_some(corner)
+                })
+                .or_else(|| (0..3).rev().find(|&corner| unused(corner)))
+        } else {
+            None
+        };
+        for (corner, (v, uv)) in tri.into_iter().zip(projected).enumerate() {
+            let private = private == Some(corner);
+            let mut add_vertex = || {
                 positions.push(original(v));
                 normals.push(old_normals.get(v).copied().unwrap_or(Vec3::Y));
                 if let Some(c) = mesh.colors.get(v) {
                     colors.push(*c);
                 }
-                uvs.push((texel / f64::from(res)).as_vec2().clamp(Vec2::ZERO, Vec2::ONE));
+                uvs.push(if private { projected[(corner + 1) % 3] } else { uv });
                 source.push(v as u32);
                 (positions.len() - 1) as u32
-            });
+            };
+            let idx = if private { add_vertex() } else { *remap.entry((v as u32, c)).or_insert_with(add_vertex) };
             indices.push(idx);
         }
         check_limit("vertex count", positions.len(), limits.max_vertices)?;
@@ -501,6 +528,33 @@ pub(crate) fn unwrap_core(mesh: &mut Mesh, padding_texels: f32, resolution: u32,
 
 /// (material, chart id) for every chart, sorted by material and in chart order within each
 /// material, so each material's charts are one run.
+/// Count, for each vertex of a face without area, the faces of its chart that use it.
+fn chart_uses_of_degenerate_corners(mesh: &Mesh, chart_of: &[u32], normal: &[Option<Vec3>]) -> Result<HashMap<(usize, u32), usize>> {
+    let mut chart_uses = HashMap::new();
+    for (t, &c) in chart_of.iter().enumerate() {
+        if normal[t].is_some() {
+            continue;
+        }
+        for v in mesh.tri(t).unwrap_or([0; 3]) {
+            reserved(chart_uses.try_reserve(1), "unwrap vertices")?;
+            chart_uses.entry((v, c)).or_insert(0usize);
+        }
+    }
+    if !chart_uses.is_empty() {
+        for (t, &c) in chart_of.iter().enumerate() {
+            let tri = mesh.tri(t).unwrap_or([0; 3]);
+            for (corner, v) in tri.into_iter().enumerate() {
+                if !tri[..corner].contains(&v)
+                    && let Some(count) = chart_uses.get_mut(&(v, c))
+                {
+                    *count += 1;
+                }
+            }
+        }
+    }
+    Ok(chart_uses)
+}
+
 fn charts_by_material(charts: &[Chart]) -> Result<Vec<(usize, usize)>> {
     let mut ids = try_vec(charts.len(), "unwrap charts")?;
     ids.extend(charts.iter().enumerate().map(|(id, chart)| (chart.material, id)));
@@ -522,7 +576,9 @@ struct Faces<'a> {
 /// Group the faces into charts by flood fill from the largest unassigned face, across the
 /// welded edges `tri_edges` gives, while each face normal stays within 60° of the seed's and the
 /// face's projection onto the seed plane overlaps no face already in the chart. `corners` gives
-/// a face's positions. Returns each face's chart and the charts.
+/// a face's positions. A face without area joins the chart of a face that shares one of its
+/// edges when all its corners lie on the neighboring face's edge segments. Returns each
+/// face's chart and the charts.
 fn grow_charts(faces: &Faces, tri_edges: impl Fn(usize) -> [(u32, u32); 3], corners: impl Fn(usize) -> [Vec3; 3]) -> Result<(Vec<u32>, Vec<Chart>)> {
     let n = faces.area.len();
     let mut order: Vec<usize> = try_vec(n, "UV charts")?;
@@ -537,6 +593,35 @@ fn grow_charts(faces: &Faces, tri_edges: impl Fn(usize) -> [(u32, u32); 3], corn
     for &seed in &order {
         if chart_of[seed] != u32::MAX {
             continue;
+        }
+        // Faces without area come last in `order`. Each joins a neighboring chart of the same
+        // material only when its corners lie on the neighboring face's edge segments.
+        if faces.normal[seed].is_none() {
+            let material = faces.material[seed];
+            let joined = tri_edges(seed).into_iter().find_map(|e| {
+                let &(f0, f1, _) = faces.edges.get(&e)?;
+                [f0, f1].into_iter().find_map(|g| {
+                    let c = *chart_of.get(g as usize)?;
+                    if c == u32::MAX || faces.material.get(g as usize) != Some(&material) {
+                        return None;
+                    }
+                    let neighbor = corners(g as usize);
+                    let contains = |p: &Vec3| {
+                        neighbor.contains(p)
+                            || (0..3).any(|i| {
+                                let a = neighbor[i].as_dvec3();
+                                let edge = neighbor[(i + 1) % 3].as_dvec3() - a;
+                                let offset = p.as_dvec3() - a;
+                                edge != DVec3::ZERO && edge.cross(offset) == DVec3::ZERO && (0.0..=edge.length_squared()).contains(&offset.dot(edge))
+                            })
+                    };
+                    corners(seed).iter().all(contains).then_some(c)
+                })
+            });
+            if let Some(c) = joined {
+                chart_of[seed] = c;
+                continue;
+            }
         }
         let id = charts.len() as u32;
         let sn = faces.normal[seed].unwrap_or(Vec3::Z);
@@ -690,6 +775,115 @@ mod tests {
     use super::*;
     use crate::{UvGBuffer, primitives};
     use glam::Vec4;
+
+    #[test]
+    fn triangles_without_area_join_a_neighboring_chart() {
+        // Each pole cell of the sphere has a triangle without area. Given a chart of its own
+        // each, the 256 of them would take every 8 × 8 slot of a 128 × 128 square at a padding
+        // of 4 texels.
+        let mut m = primitives::try_sphere(1.0, 128, 64, &Limits::default()).unwrap();
+        let charts = auto_unwrap(&mut m, 4.0, 128).unwrap();
+        assert!(charts < 64, "{charts} charts");
+    }
+
+    #[test]
+    fn a_collinear_face_with_an_edge_midpoint_joins_its_neighbors_chart() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::new(2.0, 2.0, 0.0), Vec3::new(0.0, 2.0, 0.0), Vec3::new(1.0, 1.0, 0.0)],
+            indices: vec![0, 1, 2, 1, 0, 3],
+            submeshes: vec![crate::SubMesh { name: "mesh".into(), material: 0, start: 0, count: 6 }],
+            ..Mesh::default()
+        };
+        let charts = auto_unwrap(&mut mesh, 5.0, 16).unwrap();
+        assert_eq!(charts, 1);
+        let [a, b, midpoint] = mesh.tri(1).unwrap().map(|v| mesh.uvs[v]);
+        assert!((midpoint - (a + b) * 0.5).length() < 1e-6);
+        let [a, b, c] = mesh.tri(0).unwrap().map(|v| mesh.uvs[v].as_dvec2());
+        assert!((b - a).perp_dot(c - a).abs() > 0.0);
+    }
+
+    #[test]
+    fn a_joined_collinear_face_adds_no_gbuffer_work() {
+        let positions = vec![Vec3::ZERO, Vec3::new(6.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
+        let mut mesh = Mesh::from_parts(positions, None, Vec::new(), vec![0, 1, 2, 1, 0, 3], "mesh").unwrap();
+        assert_eq!(auto_unwrap(&mut mesh, 4.0, 1024).unwrap(), 1);
+        assert!(mesh.vertex_count() <= 5, "{} vertices", mesh.vertex_count());
+        assert!(mesh.uv_seam_edges(&Limits::default()).unwrap().iter().all(Vec::is_empty));
+        let [a, b, c] = mesh.tri(1).unwrap().map(|v| mesh.uvs[v].as_dvec2());
+        assert_eq!((b - a).perp_dot(c - a), 0.0);
+        let limits = Limits { max_gbuffer_work: 600_000, ..Limits::default() };
+        let g = UvGBuffer::try_new(&mesh, 0, 1024, 1024, &limits).unwrap();
+        assert!(g.covered_count() > 0);
+        let mut surface_only = mesh.clone();
+        surface_only.indices.truncate(3);
+        surface_only.submeshes[0].count = 3;
+        let original = UvGBuffer::try_new(&surface_only, 0, 1024, 1024, &limits).unwrap();
+        assert_eq!(g.covered_count(), original.covered_count());
+        assert_eq!(g.overlaps, original.overlaps);
+    }
+
+    #[test]
+    fn a_joined_collinear_face_keeps_shared_vertices_in_either_face_order() {
+        let positions = [[0.0, 0.0, 0.0], [6.0, 0.0, 0.0], [4.0, 3.0, 0.0], [2.0, 0.0, 0.0]];
+        let limits = Limits { max_vertices: 4, ..Limits::default() };
+        for collapsed in [[1, 0, 3], [0, 3, 1], [3, 1, 0]] {
+            for collapsed_first in [false, true] {
+                let faces = if collapsed_first { [collapsed, [0, 1, 2]] } else { [[0, 1, 2], collapsed] };
+                let indices: Vec<u32> = faces.into_iter().flatten().collect();
+                let result = crate::unwrap_uvs(&positions, &indices, 4.0, 1024, &limits).unwrap();
+                assert_eq!(result.source.len(), 4);
+                let mut mesh =
+                    Mesh::from_parts(positions.iter().copied().map(Vec3::from_array).collect(), None, Vec::new(), indices, "mesh").unwrap();
+                unwrap_core(&mut mesh, 4.0, 1024, &limits).unwrap();
+                assert_eq!(mesh.vertex_count(), 4);
+                assert!(mesh.uv_seam_edges(&limits).unwrap().iter().all(Vec::is_empty));
+                let collapsed_face = usize::from(!collapsed_first);
+                let [a, b, c] = mesh.tri(collapsed_face).unwrap().map(|v| mesh.uvs[v].as_dvec2());
+                assert_eq!((b - a).perp_dot(c - a), 0.0);
+                let shared = |face| mesh.tri(face).unwrap().into_iter().filter(|&v| mesh.positions[v].y == 0.0).collect::<Vec<_>>();
+                let surface_edge = shared(1 - collapsed_face);
+                assert!(surface_edge.iter().all(|v| shared(collapsed_face).contains(v)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_collinear_face_keeps_a_corner_used_elsewhere_in_its_chart() {
+        let positions = [[0.0, 0.0, 0.0], [6.0, 0.0, 0.0], [4.0, 3.0, 0.0], [2.0, 0.0, 0.0], [-4.0, -2.0, 0.0]];
+        let limits = Limits { max_vertices: positions.len(), ..Limits::default() };
+        for collapsed in [[1, 0, 3], [0, 3, 1], [3, 1, 0]] {
+            for collapsed_first in [false, true] {
+                let mut faces = vec![[0, 1, 2], [0, 2, 4], [0, 4, 3]];
+                faces.insert(if collapsed_first { 0 } else { faces.len() }, collapsed);
+                let indices: Vec<u32> = faces.into_iter().flatten().collect();
+                let result = crate::unwrap_uvs(&positions, &indices, 4.0, 1024, &limits).unwrap();
+                assert_eq!(result.source.len(), positions.len());
+                let mut mesh =
+                    Mesh::from_parts(positions.iter().copied().map(Vec3::from_array).collect(), None, Vec::new(), indices, "mesh").unwrap();
+                assert_eq!(unwrap_core(&mut mesh, 4.0, 1024, &limits).unwrap().0, 1);
+                assert_eq!(mesh.vertex_count(), positions.len());
+                assert!(mesh.uv_seam_edges(&limits).unwrap().iter().all(Vec::is_empty));
+            }
+        }
+    }
+
+    #[test]
+    fn a_collinear_face_extending_past_its_neighbors_keeps_a_separate_chart() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::Z, Vec3::new(0.0001, 0.0, 0.5), Vec3::new(-0.0001, 0.0, 0.5), Vec3::Z * 1_000_000.0],
+            indices: vec![0, 1, 2, 1, 0, 3, 0, 1, 4],
+            submeshes: vec![crate::SubMesh { name: "mesh".into(), material: 0, start: 0, count: 9 }],
+            ..Mesh::default()
+        };
+        unwrap_core(&mut mesh, 1.0, 128, &Limits::default()).unwrap();
+        for t in 0..2 {
+            let [a, b, c] = mesh.tri(t).unwrap().map(|v| mesh.uvs[v].as_dvec2());
+            assert!((b - a).perp_dot(c - a).abs() > 0.0, "triangle {t} lost its UV area");
+        }
+        let [a, b, c] = mesh.tri(2).unwrap().map(|v| mesh.uvs[v]);
+        assert_eq!(a, b);
+        assert_eq!(b, c);
+    }
 
     #[test]
     fn oversized_initial_resolution_is_rejected_without_changing_the_mesh() {
