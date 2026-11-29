@@ -30,8 +30,10 @@ pub struct UvGBuffer {
     pub tri: Vec<u32>,
     /// Barycentric weights of the triangle's second and third vertices.
     pub bary: Vec<[f32; 2]>,
-    /// Writes to an already covered texel by a triangle that does not share an edge with every
-    /// earlier writer from the other side (overlapping UVs).
+    /// Overlapping writes (overlapping UVs). At each texel, writers joined by edges they share from
+    /// opposite sides count as one surface; every surface after the first, every repeat of a UV
+    /// triangle and every distinct writer past the eighth counts once. The count does not depend
+    /// on triangle order while a texel has at most eight distinct writers.
     pub overlaps: u32,
 }
 
@@ -99,6 +101,67 @@ fn uv_key(mesh: &Mesh, t: u32) -> Option<UvKey> {
     Some(key)
 }
 
+/// Most distinct UV triangles tracked at one texel. Each further distinct writer counts as an overlap.
+const WRITER_SLOTS: usize = 8;
+
+/// The writers of one texel that has more than one: up to [`WRITER_SLOTS`] distinct UV triangles,
+/// each with the group of writers it joins across shared edges, plus counts for the rest.
+#[derive(Clone, Copy, Debug, Default)]
+struct TexelWriters {
+    tris: [u32; WRITER_SLOTS],
+    group: [u8; WRITER_SLOTS],
+    len: u8,
+    /// Writes with the UV key of a tracked writer, and distinct writers past the slots.
+    extra: u32,
+}
+
+impl TexelWriters {
+    fn new(first: u32) -> TexelWriters {
+        let mut w = TexelWriters::default();
+        w.tris[0] = first;
+        w.len = 1;
+        w
+    }
+
+    /// Adds writer `t` with UV key `key`. `key_of(p)` gives a tracked writer's key, and
+    /// `shares(p)` tells whether `t` meets tracked writer `p` across a shared edge.
+    fn add(&mut self, t: u32, key: Option<UvKey>, key_of: impl Fn(u32) -> Option<UvKey>, shares: impl Fn(u32) -> bool) {
+        let len = self.len as usize;
+        if key.is_some() && self.tris[..len].iter().any(|&p| key_of(p) == key) {
+            self.extra += 1;
+            return;
+        }
+        if len == WRITER_SLOTS {
+            self.extra += 1;
+            return;
+        }
+        let mut group = len as u8;
+        for i in 0..len {
+            if shares(self.tris[i]) {
+                // Merge the writer's group into the new one, keeping the smaller id.
+                let (from, to) = (self.group[i].max(group), self.group[i].min(group));
+                for g in &mut self.group[..len] {
+                    if *g == from {
+                        *g = to;
+                    }
+                }
+                group = to;
+            }
+        }
+        self.tris[len] = t;
+        self.group[len] = group;
+        self.len += 1;
+    }
+
+    /// Overlapping writes: the repeated and untracked writes, plus one for each group of writers
+    /// joined by shared edges beyond the first.
+    fn overlaps(&self) -> u32 {
+        let len = self.len as usize;
+        let groups = (0..len).filter(|&i| self.group[..i].iter().all(|&g| g != self.group[i])).count() as u32;
+        self.extra + groups.saturating_sub(1)
+    }
+}
+
 impl UvGBuffer {
     /// Rasterize the triangles of material `material` at `width × height`.
     ///
@@ -130,10 +193,9 @@ impl UvGBuffer {
             .par_chunks_mut(band_len)
             .zip(bary.par_chunks_mut(band_len))
             .enumerate()
-            .map(|(bi, (tri, bary))| {
-                let mut overlaps = 0u32;
-                // Earlier writers of each texel, one entry per distinct UV triangle.
-                let mut writers: HashMap<usize, Vec<(u32, Option<UvKey>)>> = HashMap::new();
+            .map(|(bi, (tri, bary))| -> Result<u32> {
+                // The writers of each texel written more than once, in fixed-size entries.
+                let mut writers: HashMap<u32, TexelWriters> = HashMap::new();
                 let row0 = bi as u32 * BAND;
                 let rows = (tri.len() as u32) / w;
                 for &t in bins.get(bi).map(Vec::as_slice).unwrap_or(&[]) {
@@ -162,17 +224,14 @@ impl UvGBuffer {
                                 // A center on an edge that two triangles share from opposite
                                 // sides is written by both and is not an overlap.
                                 if *slot != NO_TRI {
-                                    let earlier = writers.entry(i).or_insert_with(|| vec![(*slot, uv_key(mesh, *slot))]);
+                                    if writers.len() == writers.capacity() {
+                                        writers.try_reserve(writers.len().max(64)).map_err(|e| GeomError::Invalid(format!("G-buffer overlap scratch: {e}")))?;
+                                    }
+                                    let previous = *slot;
+                                    let earlier = writers.entry(i as u32).or_insert_with(|| TexelWriters::new(previous));
                                     let on = [(w0, ub, uc, ua), (w1, uc, ua, ub), (w2, ua, ub, uc)];
-                                    let shared = earlier.iter().all(|&(previous, _)| {
-                                        on.iter().any(|&(wk, e0, e1, opp)| wk <= -eps && shares_edge_opposite(mesh, previous, e0, e1, opp))
-                                    });
-                                    if !shared {
-                                        overlaps += 1;
-                                    }
-                                    if key.is_none() || !earlier.iter().any(|&(_, k)| k == key) {
-                                        earlier.push((t, key));
-                                    }
+                                    let shares = |p: u32| on.iter().any(|&(wk, e0, e1, opp)| wk <= -eps && shares_edge_opposite(mesh, p, e0, e1, opp));
+                                    earlier.add(t, key, |p| uv_key(mesh, p), shares);
                                 }
                                 *slot = t;
                                 let inv = 1.0 / area.abs();
@@ -181,9 +240,9 @@ impl UvGBuffer {
                         }
                     }
                 }
-                overlaps
+                Ok(writers.values().map(TexelWriters::overlaps).sum())
             })
-            .sum();
+            .try_reduce(|| 0, |a, b| Ok(a.saturating_add(b)))?;
         Ok(UvGBuffer { width: w, height: h, tri, bary, overlaps })
     }
 
@@ -294,6 +353,52 @@ mod tests {
         let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)];
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::Y], None, uv, indices, "m").unwrap();
         assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 2 * (copies as u32 - 1));
+    }
+
+    #[test]
+    fn overlap_count_does_not_depend_on_triangle_order() {
+        // A and B split a UV square along its diagonal; C covers the 1×1 texel center inside it.
+        let uv = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(0.0, 1.0),
+            Vec2::new(0.2, 0.3),
+            Vec2::new(0.9, 0.4),
+            Vec2::new(0.5, 0.9),
+        ];
+        let (a, b, c) = ([0, 1, 2], [0, 2, 3], [4, 5, 6]);
+        for order in [[a, b, c], [c, a, b], [a, c, b], [b, c, a]] {
+            let positions = vec![Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::Y, Vec3::Z, Vec3::X, Vec3::Y];
+            let m = Mesh::from_parts(positions, None, uv.clone(), order.concat(), "m").unwrap();
+            assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1, "{order:?}");
+        }
+    }
+
+    #[test]
+    fn texel_writers_stay_in_fixed_slots() {
+        let mut w = TexelWriters::new(0);
+        for t in 1..10_000 {
+            w.add(t, Some([[t, 0]; 3]), |p| Some([[p, 0]; 3]), |_| false);
+        }
+        assert_eq!(w.len as usize, WRITER_SLOTS);
+        assert_eq!(w.overlaps(), 9_999);
+        assert!(std::mem::size_of::<TexelWriters>() <= 64);
+    }
+
+    #[test]
+    fn texel_writers_check_a_bounded_number_of_earlier_writers() {
+        let calls = std::cell::Cell::new(0u32);
+        let mut w = TexelWriters::new(0);
+        for t in 1..10_000 {
+            let key_of = |p: u32| {
+                calls.set(calls.get() + 1);
+                Some([[p, 0]; 3])
+            };
+            w.add(t, Some([[t, 0]; 3]), key_of, |_| false);
+        }
+        // Each write compares against at most the tracked writers.
+        assert!(calls.get() <= 10_000 * WRITER_SLOTS as u32, "{}", calls.get());
     }
 
     #[test]

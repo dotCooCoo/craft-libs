@@ -342,17 +342,88 @@ impl Bvh {
         if det == 0.0 || det.abs() <= 8.0 * f64::EPSILON * products {
             return None;
         }
-        let inv = 1.0 / det;
-        let s = o - a;
-        let u = s.dot(p) * inv;
-        let q = s.cross(e1);
-        let v = d.dot(q) * inv;
+        if let Some(hit) = Self::hit_tri_wide_fast(a, o, d, e1, e2, p, det, products) {
+            return hit;
+        }
+        let (e1, e2, s) = (exact_sub(b, a), exact_sub(c, a), exact_sub(o, a));
+        let d = [vec![d.x], vec![d.y], vec![d.z]];
+        let p = exact_cross(&d, &e2);
+        let inv = 1.0 / expansion_value(&exact_dot(&e1, &p));
+        let u = expansion_value(&exact_dot(&s, &p)) * inv;
+        let q = exact_cross(&s, &e1);
+        let v = expansion_value(&exact_dot(&d, &q)) * inv;
         if u < -EDGE || v < -EDGE || u + v > 1.0 + EDGE {
             return None;
         }
-        let tt = e2.dot(q) * inv;
+        let numerator = expansion_value(&exact_dot(&e2, &q));
+        if numerator == 0.0 || numerator.is_sign_positive() != inv.is_sign_positive() {
+            return None;
+        }
+        let tt = numerator * inv;
         let distance = tt as f32;
         (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32))
+    }
+
+    /// The f64 answer of [`Self::hit_tri_wide`], or `None` when its forward error bound leaves an
+    /// edge test, the sign of the distance or the f32 rounding of a result in doubt.
+    #[allow(clippy::too_many_arguments)]
+    fn hit_tri_wide_fast(
+        a: DVec3,
+        o: DVec3,
+        d: DVec3,
+        e1: DVec3,
+        e2: DVec3,
+        p: DVec3,
+        det: f64,
+        products: f64,
+    ) -> Option<Option<(f32, f32, f32)>> {
+        const EDGE: f64 = 1e-9;
+        let eps = f64::EPSILON;
+        let s = o - a;
+        let q = s.cross(e1);
+        // Magnitudes of the rounded differences and of each cross-product component's terms.
+        let (sm, e1m, e2m, dm) = (o.abs() + a.abs(), e1.abs() + eps * e1.abs(), e2.abs() + eps * e2.abs(), d.abs());
+        let cross_m = |x: DVec3, y: DVec3| DVec3::new(x.y * y.z + x.z * y.y, x.z * y.x + x.x * y.z, x.x * y.y + x.y * y.x);
+        let (pm, qm) = (cross_m(dm, e2m), cross_m(sm, e1m));
+        let det_err = 8.0 * eps * products;
+        let err = |m: f64| 16.0 * eps * m;
+        let (nu, nv, nt) = (s.dot(p), d.dot(q), e2.dot(q));
+        let (eu, ev, et) = (err(sm.dot(pm)), err(dm.dot(qm)), err(e2m.dot(qm)));
+        let adet = det.abs() - det_err;
+        if adet.is_nan() || adet <= 0.0 {
+            return None;
+        }
+        let (u, v) = (nu / det, nv / det);
+        let (bu, bv) = ((eu + u.abs() * det_err) / adet, (ev + v.abs() * det_err) / adet);
+        if !(bu.is_finite() && bv.is_finite()) {
+            return None;
+        }
+        let clear = |value: f64, bound: f64, edge: f64| value - bound > edge || value + bound < edge;
+        if !clear(u, bu, -EDGE) || !clear(v, bv, -EDGE) || !clear(u + v, bu + bv, 1.0 + EDGE) {
+            return None;
+        }
+        if u < -EDGE || v < -EDGE || u + v > 1.0 + EDGE {
+            return Some(None);
+        }
+        if nt.abs() <= et {
+            return None;
+        }
+        if nt.is_sign_positive() != det.is_sign_positive() {
+            return Some(None);
+        }
+        let tt = nt / det;
+        let bt = (et + tt.abs() * det_err) / adet;
+        // Every value inside a bound rounds to the same f32 as the f64 estimate, so the exact
+        // answer does too. The bound is widened by the rounding of the divisions above.
+        let settled = |value: f64, bound: f64| {
+            let bound = bound + 4.0 * eps * value.abs();
+            bound.is_finite() && (value - bound) as f32 == value as f32 && (value + bound) as f32 == value as f32
+        };
+        if !(settled(tt, bt) && settled(u, bu) && settled(v, bv)) {
+            return None;
+        }
+        let distance = tt as f32;
+        Some((distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32)))
     }
 
     fn traverse(&self, o: Vec3, d: Vec3, mut tmax: f32, any: bool, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
@@ -427,11 +498,11 @@ impl Bvh {
         // Squared distances are taken in f64: past about 1.8e19 they overflow f32.
         let pd = p.as_dvec3();
         let box_d2 = |n: &Node| (n.lo.as_dvec3() - pd).max(pd - n.hi.as_dvec3()).max(DVec3::ZERO).length_squared();
-        // The stack keeps f32 box distances, rounded down so no node is skipped early.
+        // The stack keeps f32 squared box distances, rounded down and capped at f32::MAX so no
+        // node is skipped early.
         let down = |d2: f64| {
-            let d = d2.sqrt();
-            let mut t = d as f32;
-            if f64::from(t) > d {
+            let mut t = (d2 as f32).min(f32::MAX);
+            if f64::from(t) > d2 {
                 t = t.next_down();
             }
             t
@@ -440,8 +511,8 @@ impl Bvh {
         let (mut best_d2, mut best) = (max_dist * max_dist, None);
         let mut stack = Stack::default();
         stack.push((0, down(box_d2(root))));
-        while let Some((ni, d)) = stack.pop() {
-            let Some(n) = self.nodes.get(ni as usize).filter(|_| f64::from(d) * f64::from(d) <= best_d2) else { continue };
+        while let Some((ni, d2)) = stack.pop() {
+            let Some(n) = self.nodes.get(ni as usize).filter(|_| f64::from(d2) <= best_d2) else { continue };
             if n.count > 0 {
                 for i in n.first as usize..(n.first as usize + n.count as usize).min(self.tris.len()) {
                     let (Some(tri), Some(&orig)) = (self.tris.get(i), self.order.get(i)) else { continue };
@@ -449,9 +520,16 @@ impl Bvh {
                         continue;
                     }
                     let corners = [tri[0].as_dvec3(), tri[1].as_dvec3(), tri[2].as_dvec3()];
-                    let (q, u, v) = closest_on_triangle(pd, corners);
-                    let dd = (q - pd).length_squared();
-                    if dd < best_d2 {
+                    let (q, u, v, face_d2) = closest_on_triangle_distance(pd, corners);
+                    let (dd, nearer) = match face_d2 {
+                        // The exact comparison runs only when the f64 bounds straddle the limit.
+                        Some((d2, low, high)) => (d2, high < best_d2 || (low < best_d2 && plane_distance_less(pd, corners, best_d2))),
+                        None => {
+                            let d2 = (q - pd).length_squared();
+                            (d2, d2 < best_d2)
+                        }
+                    };
+                    if nearer {
                         best_d2 = dd;
                         best = Some(Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 });
                     }
@@ -499,13 +577,33 @@ impl Bvh {
 
 /// Returns the nearest point and weights of vertices 1 and 2, using double-double arithmetic when f64 signs are uncertain.
 /// A triangle with zero area gives a non-finite point and is never nearest.
+#[cfg(test)]
 fn closest_on_triangle(p: DVec3, t: [DVec3; 3]) -> (DVec3, f64, f64) {
+    let (q, u, v, _) = closest_on_triangle_distance(p, t);
+    (q, u, v)
+}
+
+/// The nearest point, the weights of vertices 1 and 2, and for a point inside the face the
+/// squared plane distance with its bounds from [`plane_distance`].
+type FaceHit = (DVec3, f64, f64, Option<(f64, f64, f64)>);
+
+#[inline]
+fn closest_on_triangle_distance(p: DVec3, t: [DVec3; 3]) -> FaceHit {
+    // The fast path declines every triangle whose f64 normal is zero.
+    match closest_on_triangle_fast(p, t) {
+        Some(hit) => hit,
+        None => closest_on_triangle_exact(p, t),
+    }
+}
+
+/// [`closest_on_triangle_distance`] in double-double arithmetic, for the points and triangles
+/// whose f64 signs are uncertain.
+#[cold]
+#[inline(never)]
+fn closest_on_triangle_exact(p: DVec3, t: [DVec3; 3]) -> FaceHit {
     // The exact check runs only when the f64 normal is zero, as it is for a repeated vertex or exactly collinear corners.
     if (t[1] - t[0]).cross(t[2] - t[0]) == DVec3::ZERO && dd_cross(dd_sub(t[1], t[0]), dd_sub(t[2], t[0])).iter().all(|c| c.0 == 0.0 && c.1 == 0.0) {
-        return (DVec3::NAN, f64::NAN, f64::NAN);
-    }
-    if let Some(hit) = closest_on_triangle_fast(p, t) {
-        return hit;
+        return (DVec3::NAN, f64::NAN, f64::NAN, None);
     }
     let [a, b, c] = t;
     let (ab, ac) = (b - a, c - a);
@@ -514,93 +612,236 @@ fn closest_on_triangle(p: DVec3, t: [DVec3; 3]) -> (DVec3, f64, f64) {
     let area = |x: [Dd; 3], y: [Dd; 3]| dd_dot(n, dd_cross(x, y));
     let (d1, d2) = (dd_dot(ab_exact, ap_exact), dd_dot(ac_exact, ap_exact));
     if d1 <= 0.0 && d2 <= 0.0 {
-        return (a, 0.0, 0.0);
+        return (a, 0.0, 0.0, None);
     }
     let bp_exact = dd_sub(p, b);
     let d3 = dd_dot(ab_exact, bp_exact);
     let d4_minus_d3 = dd_dot(dd_sub(c, b), bp_exact);
     if d3 >= 0.0 && d4_minus_d3 <= 0.0 {
-        return (b, 1.0, 0.0);
+        return (b, 1.0, 0.0, None);
     }
     let vc = area(ap_exact, bp_exact);
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 && d1 - d3 > 0.0 {
         let v = d1 / (d1 - d3);
-        return (a + ab * v, v, 0.0);
+        return (a + ab * v, v, 0.0, None);
     }
     let cp_exact = dd_sub(p, c);
     let d6 = dd_dot(ac_exact, cp_exact);
     let d5_minus_d6 = dd_dot(dd_sub(b, c), cp_exact);
     if d6 >= 0.0 && d5_minus_d6 <= 0.0 {
-        return (c, 0.0, 1.0);
+        return (c, 0.0, 1.0, None);
     }
     let vb = area(cp_exact, ap_exact);
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 && d2 - d6 > 0.0 {
         let w = d2 / (d2 - d6);
-        return (a + ac * w, 0.0, w);
+        return (a + ac * w, 0.0, w, None);
     }
     let va = area(bp_exact, cp_exact);
     if va <= 0.0 && d4_minus_d3 >= 0.0 && d5_minus_d6 >= 0.0 && d4_minus_d3 + d5_minus_d6 > 0.0 {
         let w = d4_minus_d3 / (d4_minus_d3 + d5_minus_d6);
-        return (b + (c - b) * w, 1.0 - w, w);
+        return (b + (c - b) * w, 1.0 - w, w, None);
     }
     let sum = va + vb + vc;
     let (v, w) = (vb / sum, vc / sum);
-    (a + ab * v + ac * w, v, w)
+    (a + ab * v + ac * w, v, w, Some(plane_distance(p, t)))
 }
 
-fn closest_on_triangle_fast(p: DVec3, t: [DVec3; 3]) -> Option<(DVec3, f64, f64)> {
+#[inline]
+fn closest_on_triangle_fast(p: DVec3, t: [DVec3; 3]) -> Option<FaceHit> {
     let [a, b, c] = t;
-    let (ab, ac, ap, bp, cp) = (b - a, c - a, p - a, p - b, p - c);
-    let (ab_scale, ac_scale) = (b.abs() + a.abs(), c.abs() + a.abs());
-    let (ap_scale, bp_scale, cp_scale) = (p.abs() + a.abs(), p.abs() + b.abs(), p.abs() + c.abs());
-    let dot = |x: DVec3, y: DVec3, xs: DVec3, ys: DVec3| {
-        // The bound includes both offset subtractions, products, and summation for finite f32 inputs.
-        (x.dot(y), 8.0 * f64::EPSILON * xs.dot(ys))
+    let (ab, ac, ap, bp, cp, cb) = (b - a, c - a, p - a, p - b, p - c, c - b);
+    // The face weights use the cross-product areas, which do not cancel on long, thin triangles.
+    // When all three are positive beyond their error bounds, the point projects inside the face
+    // and the region tests below are skipped.
+    let n = ab.cross(ac);
+    if n == DVec3::ZERO {
+        return None;
+    }
+    let (va, vb, vc) = (n.dot(bp.cross(cp)), n.dot(cp.cross(ap)), n.dot(ap.cross(bp)));
+    let cross_m = |x: DVec3, y: DVec3| DVec3::new(x.y * y.z + x.z * y.y, x.z * y.x + x.x * y.z, x.x * y.y + x.y * y.x);
+    let nm = cross_m(ab.abs(), ac.abs());
+    // Each difference is within one ulp, each cross-product component within about 4ε of its
+    // magnitude, and the dot product adds 3ε.
+    let area_error = |x: DVec3, y: DVec3| 16.0 * f64::EPSILON * nm.dot(cross_m(x.abs(), y.abs()));
+    let face = |va: f64, vb: f64, vc: f64| {
+        let denom = 1.0 / (va + vb + vc);
+        let (v, w) = (vb * denom, vc * denom);
+        Some((a + ab * v + ac * w, v, w, Some(plane_distance_settled(p, t, plane_distance_bounds_of(ab, ac, ap, n)))))
     };
-    let d1 = dot(ab, ap, ab_scale, ap_scale);
-    let d2 = dot(ac, ap, ac_scale, ap_scale);
+    if va > area_error(bp, cp) && vb > area_error(cp, ap) && vc > area_error(ap, bp) {
+        return face(va, vb, vc);
+    }
+    // One bound serves every dot product of two of these differences: with `l` the largest
+    // component of any of them, `|x|·|y| <= 3·l²`. The bound covers the rounding of both
+    // differences, the products and the summation.
+    let l = ab.abs().max(ac.abs()).max(ap.abs()).max(bp.abs()).max(cp.abs()).max(cb.abs()).max_element();
+    let error = 24.0 * f64::EPSILON * l * l;
+    let dot = |x: DVec3, y: DVec3| (x.dot(y), error);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
     let (v1, v2) = (certain_sign(d1)?, certain_sign(d2)?);
     if v1 <= 0.0 && v2 <= 0.0 {
-        return Some((a, 0.0, 0.0));
+        return Some((a, 0.0, 0.0, None));
     }
-    let d3 = dot(ab, bp, ab_scale, bp_scale);
-    let d4 = dot(ac, bp, ac_scale, bp_scale);
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
     let v3 = certain_sign(d3)?;
-    let bc = dot(c - b, bp, c.abs() + b.abs(), bp_scale);
+    let bc = dot(cb, bp);
     let bc_value = certain_sign(bc)?;
     if v3 >= 0.0 && bc_value <= 0.0 {
-        return Some((b, 1.0, 0.0));
+        return Some((b, 1.0, 0.0, None));
     }
-    let vc = certain_sign(bounded_determinant(d1, d4, d3, d2))?;
-    if vc <= 0.0 && v1 >= 0.0 && v3 <= 0.0 {
+    let region_vc = certain_sign(bounded_determinant(d1, d4, d3, d2))?;
+    if region_vc <= 0.0 && v1 >= 0.0 && v3 <= 0.0 {
         let v = v1 / (v1 - v3);
-        return Some((a + ab * v, v, 0.0));
+        return Some((a + ab * v, v, 0.0, None));
     }
-    let d5 = dot(ab, cp, ab_scale, cp_scale);
-    let d6 = dot(ac, cp, ac_scale, cp_scale);
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
     let v6 = certain_sign(d6)?;
-    let cb = dot(b - c, cp, b.abs() + c.abs(), cp_scale);
-    let cb_value = certain_sign(cb)?;
+    let cb_value = certain_sign(dot(-cb, cp))?;
     if v6 >= 0.0 && cb_value <= 0.0 {
-        return Some((c, 0.0, 1.0));
+        return Some((c, 0.0, 1.0, None));
     }
-    let vb = certain_sign(bounded_determinant(d5, d2, d1, d6))?;
-    if vb <= 0.0 && v2 >= 0.0 && v6 <= 0.0 {
+    let region_vb = certain_sign(bounded_determinant(d5, d2, d1, d6))?;
+    if region_vb <= 0.0 && v2 >= 0.0 && v6 <= 0.0 {
         let w = v2 / (v2 - v6);
-        return Some((a + ac * w, 0.0, w));
+        return Some((a + ac * w, 0.0, w, None));
     }
-    let va = certain_sign(bounded_determinant(d3, d6, d5, d4))?;
-    if va <= 0.0 && bc_value >= 0.0 && cb_value >= 0.0 {
+    let region_va = certain_sign(bounded_determinant(d3, d6, d5, d4))?;
+    if region_va <= 0.0 && bc_value >= 0.0 && cb_value >= 0.0 {
         let w = bc_value / (bc_value + cb_value);
-        return Some((b + (c - b) * w, 1.0 - w, w));
+        return Some((b + cb * w, 1.0 - w, w, None));
     }
-    // The determinants above only pick the region; the face weights use the cross-product areas,
-    // which do not cancel on long, thin triangles.
-    let n = ab.cross(ac);
-    let (va, vb, vc) = (n.dot(bp.cross(cp)), n.dot(cp.cross(ap)), n.dot(ap.cross(bp)));
-    let denom = 1.0 / (va + vb + vc);
-    let (v, w) = (vb * denom, vc * denom);
-    Some((a + ab * v + ac * w, v, w))
+    // The determinants above only pick the region.
+    face(va, vb, vc)
+}
+
+fn plane_distance_terms(p: DVec3, [a, b, c]: [DVec3; 3]) -> (Vec<f64>, Vec<f64>) {
+    let n = exact_cross(&exact_sub(b, a), &exact_sub(c, a));
+    (exact_dot(&n, &exact_sub(p, a)), exact_dot(&n, &n))
+}
+
+/// The f64 distance from `p` to the triangle's plane with bounds `(estimate, low, high)` that
+/// hold the exact distance, from a forward error bound on the f64 normal and offset.
+fn plane_distance_bounds(p: DVec3, [a, b, c]: [DVec3; 3]) -> (f64, f64, f64) {
+    let (e1, e2, ap) = (b - a, c - a, p - a);
+    plane_distance_bounds_of(e1, e2, ap, e1.cross(e2))
+}
+
+/// [`plane_distance_bounds`] from the rounded differences `e1 = b - a`, `e2 = c - a`,
+/// `ap = p - a` and the normal `n = e1 × e2` computed from them. Each rounded difference is
+/// within one ulp of the exact one, so its magnitude grown by `1 + ε` bounds the exact one.
+fn plane_distance_bounds_of(e1: DVec3, e2: DVec3, ap: DVec3, n: DVec3) -> (f64, f64, f64) {
+    let eps = f64::EPSILON;
+    let (e1m, e2m, apm) = (e1.abs() * (1.0 + eps), e2.abs() * (1.0 + eps), ap.abs() * (1.0 + eps));
+    let nm = DVec3::new(e1m.y * e2m.z + e1m.z * e2m.y, e1m.z * e2m.x + e1m.x * e2m.z, e1m.x * e2m.y + e1m.y * e2m.x);
+    let (offset, norm) = (n.dot(ap), n.dot(n));
+    let (offset_err, norm_err) = (16.0 * eps * nm.dot(apm), 32.0 * eps * nm.dot(nm));
+    // With δ the relative error of the norm, the exact length of the normal is within a factor
+    // `1 ± δ` of `√norm` (the square root and the products add a few ε), and for δ ≤ 1/2,
+    // `1 / (1 + δ) >= 1 - δ` and `1 / (1 - δ) <= 1 + 2δ`.
+    let inv = 1.0 / norm.sqrt();
+    let rel = norm_err * inv * inv;
+    let (distance, spread) = (offset.abs() * inv, offset_err * inv);
+    let low = (distance - spread).max(0.0) * (1.0 - rel) * (1.0 - 8.0 * eps);
+    let high = (distance + spread) * (1.0 + 2.0 * rel) * (1.0 + 8.0 * eps);
+    if rel <= 0.5 && distance.is_finite() && high.is_finite() { (distance, low, high) } else { (f64::NAN, 0.0, f64::INFINITY) }
+}
+
+/// The squared plane distance with squared bounds that hold the exact value, computed exactly
+/// when the distances at the two bounds round to different f32 values.
+fn plane_distance(p: DVec3, t: [DVec3; 3]) -> (f64, f64, f64) {
+    plane_distance_settled(p, t, plane_distance_bounds(p, t))
+}
+
+/// [`plane_distance`] from distance bounds already taken.
+fn plane_distance_settled(p: DVec3, t: [DVec3; 3], (estimate, low, high): (f64, f64, f64)) -> (f64, f64, f64) {
+    let eps = f64::EPSILON;
+    let (low2, high2) = (low * low * (1.0 - 2.0 * eps), high * high * (1.0 + 2.0 * eps));
+    // f32 rounding is monotonic, so equal ends mean every distance between them, the exact one
+    // included, gives the same f32 distance.
+    if high.is_finite() && low as f32 == high as f32 {
+        (estimate * estimate, low2, high2)
+    } else {
+        (plane_distance_squared(p, t), low2, high2)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn plane_distance_squared(p: DVec3, t: [DVec3; 3]) -> f64 {
+    let (offset, norm) = plane_distance_terms(p, t);
+    let offset = expansion_value(&offset);
+    offset * offset / expansion_value(&norm)
+}
+
+fn plane_distance_less(p: DVec3, t: [DVec3; 3], limit: f64) -> bool {
+    if limit == f64::INFINITY {
+        return true;
+    }
+    let (offset, norm) = plane_distance_terms(p, t);
+    let mut difference = expansion_product(&offset, &offset);
+    for term in expansion_product(&norm, &[limit]) {
+        expansion_add(&mut difference, -term);
+    }
+    expansion_value(&difference) < 0.0
+}
+
+fn expansion_add(expansion: &mut Vec<f64>, mut term: f64) {
+    let mut next = 0;
+    for i in 0..expansion.len() {
+        let (sum, error) = two_sum(term, expansion[i]);
+        if error != 0.0 {
+            expansion[next] = error;
+            next += 1;
+        }
+        term = sum;
+    }
+    expansion.truncate(next);
+    if term != 0.0 {
+        expansion.push(term);
+    }
+}
+
+fn expansion_product(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let mut result = Vec::new();
+    for &x in a {
+        for &y in b {
+            let (hi, lo) = two_prod(x, y);
+            expansion_add(&mut result, lo);
+            expansion_add(&mut result, hi);
+        }
+    }
+    result
+}
+
+fn expansion_value(expansion: &[f64]) -> f64 {
+    expansion.iter().sum()
+}
+
+fn exact_sub(a: DVec3, b: DVec3) -> [Vec<f64>; 3] {
+    dd_sub(a, b).map(|(hi, lo)| vec![lo, hi])
+}
+
+fn exact_cross(a: &[Vec<f64>; 3], b: &[Vec<f64>; 3]) -> [Vec<f64>; 3] {
+    [(1, 2), (2, 0), (0, 1)].map(|(i, j)| {
+        let mut result = expansion_product(&a[i], &b[j]);
+        for term in expansion_product(&a[j], &b[i]) {
+            expansion_add(&mut result, -term);
+        }
+        result
+    })
+}
+
+fn exact_dot(a: &[Vec<f64>; 3], b: &[Vec<f64>; 3]) -> Vec<f64> {
+    let mut result = Vec::new();
+    for (x, y) in a.iter().zip(b) {
+        for term in expansion_product(x, y) {
+            expansion_add(&mut result, term);
+        }
+    }
+    result
 }
 
 fn certain_sign((value, error): (f64, f64)) -> Option<f64> {
@@ -666,6 +907,47 @@ mod tests {
     use super::*;
     use crate::primitives;
 
+    #[test]
+    #[ignore]
+    fn zz_bench_nearest() {
+        let bvh = Bvh::new(&Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: vec![0, 1, 2], ..Mesh::default() });
+        let mut best = f64::INFINITY;
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            let mut sum = 0.0f32;
+            for i in 0..1_000_000u32 {
+                let f = (i % 1000) as f32 / 1000.0;
+                let g = (i / 1000) as f32 / 1000.0;
+                let q = Vec3::new(f * 0.5, g * 0.5, 0.01 + f * 0.1);
+                sum += bvh.nearest(q, 10.0, &|_| true).map_or(0.0, |h| h.t);
+            }
+            best = best.min(start.elapsed().as_secs_f64());
+            std::hint::black_box(sum);
+        }
+        println!("BENCH nearest {:.1} ms", best * 1e3);
+        let corners = [DVec3::ZERO, DVec3::X, DVec3::Y];
+        let parts: [(&str, &dyn Fn(DVec3) -> f64); 3] = [
+            ("fast", &|q| closest_on_triangle_fast(q, corners).map_or(0.0, |h| h.1)),
+            ("plane", &|q| plane_distance(q, corners).0),
+            ("full", &|q| closest_on_triangle_distance(q, corners).1),
+        ];
+        for (name, f) in parts {
+            let mut best = f64::INFINITY;
+            for _ in 0..7 {
+                let start = std::time::Instant::now();
+                let mut sum = 0.0;
+                for i in 0..1_000_000u32 {
+                    let fx = (i % 1000) as f32 / 1000.0;
+                    let g = (i / 1000) as f32 / 1000.0;
+                    sum += f(Vec3::new(fx * 0.5, g * 0.5, 0.01 + fx * 0.1).as_dvec3());
+                }
+                best = best.min(start.elapsed().as_secs_f64());
+                std::hint::black_box(sum);
+            }
+            println!("BENCH {name} {:.1} ms", best * 1e3);
+        }
+    }
+
     fn review_triangle(points: [Vec3; 3]) -> Bvh {
         Bvh::new(&Mesh { positions: points.to_vec(), indices: vec![0, 1, 2], ..Mesh::default() })
     }
@@ -676,6 +958,55 @@ mod tests {
         let hit = bvh.closest(Vec3::new(-1.0, 0.0, 41.0), Vec3::new(1.0, 0.0, -41.0), 2.0).unwrap();
         assert!((hit.t - 1.0).abs() < 1e-6);
         assert!(bvh.closest(Vec3::new(-1.0, -0.1, 41.0), Vec3::new(1.0, 0.0, -41.0), 2.0).is_none());
+    }
+
+    #[test]
+    fn wide_ray_preserves_a_vertex_offset_beyond_f64_integer_precision() {
+        let bvh = review_triangle([Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, 2.0, 0.0), Vec3::ZERO]);
+        let big = 2.0_f32.powi(53);
+        let origin = Vec3::new(-big, 0.0, 1.0);
+        let direction = Vec3::new(big, 0.0, -1.0);
+        let hit = bvh.closest(origin, direction, 2.0).unwrap();
+        assert_eq!((hit.t, hit.u, hit.v), (1.0, 0.0, 1.0));
+        assert!(bvh.occluded(origin, direction, 2.0));
+    }
+
+    #[test]
+    fn wide_ray_starting_at_a_vertex_has_no_positive_hit() {
+        let k = 2.0_f32.powi(20);
+        let c = Vec3::new(-1.0, -1.0 / k, k);
+        let bvh = review_triangle([Vec3::new(k, 1.0, 1.0 / k), Vec3::new(-1.0 / k, k, 1.0 / k), c]);
+        assert!(bvh.closest(c, Vec3::Z, f32::INFINITY).is_none());
+        assert!(!bvh.occluded(c, Vec3::Z, f32::INFINITY));
+    }
+
+    #[test]
+    fn nearest_face_excludes_the_exact_distance_cutoff() {
+        let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::new(0.0, 7.0, 0.0)]);
+        let distance = 1.9_f32;
+        let query = Vec3::new(0.25, 1.0, distance);
+        assert!(bvh.nearest(query, distance, &|_| true).is_none());
+        assert!(bvh.nearest(query, distance.next_down(), &|_| true).is_none());
+        let hit = bvh.nearest(query, distance.next_up(), &|_| true).unwrap();
+        assert_eq!(hit.t, distance);
+    }
+
+    #[test]
+    fn nearest_face_distance_does_not_depend_on_rounded_thirds() {
+        let s = 2.0_f32.powi(30);
+        let bvh = review_triangle([Vec3::ZERO, Vec3::new(s, 0.0, 0.0), Vec3::new(5.0 * s, 3.0 * s, 0.0)]);
+        for z in [0.0, 5e-8] {
+            let hit = bvh.nearest(Vec3::new(2.0 * s, s, z), 1e-7, &|_| true).unwrap();
+            assert_eq!(hit.t, z);
+            assert!((hit.u - 1.0 / 3.0).abs() < 1e-6 && (hit.v - 1.0 / 3.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn nearest_face_distance_preserves_small_terms_before_cancellation() {
+        let bvh = review_triangle([Vec3::ZERO, Vec3::new(8000001.0, 8000003.0, 6000007.0), Vec3::new(4000009.0, -8000003.0, 8000015.0)]);
+        let query = Vec3::new(3000002.5, 2.0_f32.powi(-90), 3500005.5);
+        assert!(bvh.nearest(query, 2.0_f32.powi(-95), &|_| true).is_none());
     }
 
     #[test]
