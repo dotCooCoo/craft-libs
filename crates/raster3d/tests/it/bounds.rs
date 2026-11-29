@@ -910,11 +910,12 @@ fn a_depth_distance_that_overflows_is_clipped_in_f64() {
 }
 
 #[test]
-fn a_discarded_pixel_gives_way_only_to_fragments_inside_the_depth_range() {
+fn a_near_plane_fragment_whose_f32_depth_rounds_past_1_is_drawn_in_both_passes() {
     // A white triangle on the near plane (ndc z 1) over a blue background. At pixel (6, 5) the
-    // white triangle's interpolated depth rounds to 1 + 2^-23, outside the depth range, and the
-    // pixel shows the background. A masked, fully transparent triangle at z 0.9 is visible there
-    // and discarded, and the pixel still shows the background.
+    // white triangle's depth interpolated with f32 weights rounds to 1 + 2^-23, outside the depth
+    // range; it is taken in f64 there, so the pixel shows the triangle. A masked, fully
+    // transparent triangle is visible there and discarded, and the fallback pass draws the white
+    // triangle under it the same way.
     let mut plain = clip_space_triangle([[0.795, -0.932, 1.0], [0.436, 0.251, 1.0], [-0.323, 0.723, 1.0]]);
     let blue = Material { base: [0.0, 0.0, 1.0, 1.0], unlit: true, double_sided: true, ..Material::default() };
     let hole = Material { alpha_mode: 1, base: [1.0, 1.0, 1.0, 0.0], double_sided: true, ..Material::default() };
@@ -931,13 +932,15 @@ fn a_discarded_pixel_gives_way_only_to_fragments_inside_the_depth_range() {
     plain.vertices.extend(cover_all(0.5, 1));
     plain.indices.extend([3, 4, 5]);
     let mut covered = plain.clone();
-    covered.vertices.extend(cover_all(0.9, 2));
-    covered.indices.extend([6, 7, 8]);
+    // On the near plane and first in order, the masked triangle wins the visibility pass over the
+    // white one at the same depth, so the white triangle is drawn by the fallback pass.
+    covered.vertices.extend(cover_all(1.0, 2));
+    covered.indices.splice(0..0, [6, 7, 8]);
     for s in [&mut plain, &mut covered] {
         s.opaque_count = s.indices.len() as u32;
     }
     let (a, b) = (try_render(&plain, &Limits::default()).unwrap(), try_render(&covered, &Limits::default()).unwrap());
-    assert_eq!(a.color[5 * 8 + 6], [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(a.color[5 * 8 + 6], WHITE);
     assert_eq!(bits4(&b.color), bits4(&a.color));
 }
 
@@ -961,7 +964,12 @@ fn negative_shadow_diffusion_is_rejected() {
     try_shadow_maps(&mut s, false, &Limits::default()).unwrap();
     assert!(try_render(&s, &Limits::default()).is_ok());
     let e = EnvInfo { sun: [0.0, -1.0, 0.0], ..s.env.unwrap() };
-    assert_eq!(try_env_shadow_map(e, [0.0; 3], 100.0, 512).map(|m| m.radius), Ok(8.0));
+    let base = try_env_shadow_map(e, [0.0; 3], 100.0, 512).map(|m| m.radius);
+    assert_eq!(base, Ok(8.0));
+    // A positive diffusion widens the penumbra past that minimum.
+    let wide = EnvInfo { shadow_diffusion: 4.0, ..e };
+    let widened = try_env_shadow_map(wide, [0.0; 3], 100.0, 512).map(|m| m.radius);
+    assert!(widened.as_ref().is_ok_and(|&r| r > 8.0), "{widened:?}");
 }
 
 #[test]

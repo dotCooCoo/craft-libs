@@ -55,8 +55,8 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   `TexInfo` gives a texture's offset, size and wrap modes (repeat, clamp or mirror). `sample` is a
   bilinear lookup with texel centers at +0.5.
 - **Shadow maps.** `try_shadow_maps(&mut scene, draft, &limits)` renders the light-space depth of
-  every triangle whose material casts shadows into one map per parallel or spot light, six per
-  point light and one orthographic map for the environment light's dominant direction, for every
+  every triangle whose material casts shadows into one map per parallel light, one per spot light
+  (six for a wide spot light, below), six per point light and one orthographic map for the environment light's dominant direction, for every
   light whose `shadow` is 0 or more. The shader compares each receiver with the nearest depth in the map
   (<https://developer.nvidia.com/gpugems/gpugems/part-ii-lighting-and-shadows/chapter-11-shadow-map-antialiasing>)
   over a jittered grid of 5 × 5 to 10 × 10 taps, each a bilinear comparison against the receiver's
@@ -84,7 +84,7 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
 - **Resolve and encoding.** `try_resolve(&target, k)` averages each `k × k` block of premultiplied
   pixels with equal weights, and takes the mean depth of the block's covered pixels, infinity where
   none is covered; a pixel whose `f32` sums overflow, and every pixel when a block holds more than
-  2^24 subsamples, is averaged in `f64`. `try_encode(&mut image)` divides each color by alpha, applies the sRGB transfer
+  256 subsamples (`k` over 16), is averaged in `f64`. `try_encode(&mut image)` divides each color by alpha, applies the sRGB transfer
   function of CSS Color 4 (<https://www.w3.org/TR/css-color-4/#color-conversion-code>), a linear
   segment up to a magnitude of 0.0031308 and a 1/2.4 power above it, with a negative color keeping
   its sign, multiplies by alpha again and leaves alpha linear. `srgb_to_linear` decodes a negative
@@ -106,9 +106,11 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   fragments the nearest is kept. `depth` therefore differs from `Target::depth`, which holds opaque surfaces only. The
   resolve copies the depth, normal and part ID of one subsample of each block, the one with the
   smallest depth (the first in row-major order on ties), so it does not average depths across
-  surfaces or mix IDs; a pixel holds one ID, not every surface that covers part of it. These
-  functions need one part ID per triangle, none of them `NO_PART`, and, for a scene with a
-  triangle, a view whose upper-left 3 × 3 is invertible. The other functions do not read
+  surfaces or mix IDs; a pixel holds one ID, not every surface that covers part of it.
+  `try_render_with_aux` and `try_render_cpu_with_aux` need one part ID per triangle, none of them
+  `NO_PART`, and, for a scene with a triangle, a view whose upper-left 3 × 3 is invertible.
+  `try_resolve_aux` takes no scene: it needs a factor that divides both sides, as `try_resolve`
+  does, and planes that each hold width × height values. The other functions do not read
   `Scene::part_ids` and do not allocate the planes.
 - **Limits.** `Limits` caps the raster pixels (2^24), the triangles of a scene (2^22), its vertices, used or not (3 × 2^22), the lights
   (1024) and the coverage tests of the visibility, transparent and fallback passes (2^31). Preparation
@@ -163,8 +165,8 @@ far plane, where depth-range crossings lie within 1/4096 of an edge from its ins
 texture coordinates times the texture's width or height reach 2^23 in magnitude, where normals'
 squared lengths, squared distances from fragments to point and spot lights, or casters'
 light-space coordinates times a map's focal length overflow `f32`, where shadow-casting spot
-lights' outer cones are over 1.40 radians wide, where resolve blocks hold more than 2^24
-subsamples, where shadows-only materials do not receive shadows, where fragments under discarded
+lights' outer cones are over 1.40 radians wide, where resolve blocks hold more than 256
+subsamples, where point and spot lights with inverse-square falloff have a radius below 1, where shadows-only materials do not receive shadows, where fragments under discarded
 opaque pixels leave the depth range, where blended casters have no base texture, where
 opaque-mode and masked casters have an opacity below 0.5, where casters reach within 1 unit of
 light-space depth of a spot or point light, where an encoded color is negative, and where a
@@ -197,7 +199,9 @@ Changes from those files:
   same order over their bounding boxes. EffectCraft searched every triangle of the pixel's band of
   16 rows for each such pixel, which the work limit could not bound. The search takes only
   fragments inside the depth range, as the visibility pass does; EffectCraft also took a fragment
-  whose interpolated depth rounded past 1.
+  whose interpolated depth rounded past 1. In both passes a depth that the `f32` weights round
+  past the range is interpolated again in `f64`, so a fragment on the near plane is drawn.
+  EffectCraft's visibility pass dropped it.
 - A shadows-only material that does not receive shadows draws nothing. EffectCraft drew the
   shadows on it.
 - A triangle in the opaque range whose material is shadows-only and visible is an error.
@@ -214,15 +218,21 @@ Changes from those files:
   sign kept, as CSS Color 4's conversion code does. EffectCraft put every negative value on the
   linear segment, so red −0.25 encoded to −3.23 instead of about −0.537.
 - A normal whose squared length overflows `f32`, and the direction to a point or spot light whose
-  squared distance overflows `f32`, are normalized in `f64`. EffectCraft divided them by an
+  coordinate difference or squared distance overflows `f32`, are normalized in `f64`. EffectCraft divided them by an
   infinite length, so the surface took no direct light.
 - A caster corner or a receiver whose light-space coordinate times the map's focal length overflows
   `f32` is projected in `f64`. EffectCraft's map coordinates for it were infinite.
 - A spot light whose outer cone's half angle plus 0.05 radians is over 1.45 radians gets six maps,
   as a point light does. EffectCraft gave it one map 1.45 radians wide, so receivers in the rest
   of the cone were not shadowed.
-- A resolve block of more than 2^24 subsamples is averaged in `f64`. EffectCraft's `f32` count of
-  covered subsamples stopped at 2^24, which raised the mean depth.
+- A resolve block of more than 256 subsamples is averaged in `f64`. EffectCraft summed every block
+  in `f32`: its sums dropped the low bits of each subsample as they grew (a 4096 × 4096 block of
+  0.75 resolved to about 0.833), and its count of covered subsamples stopped at 2^24, which raised
+  the mean depth.
+- A point or spot light with inverse-square falloff and a radius below 1 is at full intensity out
+  to a distance of 1 and falls off from there. EffectCraft's cutoff used the radius and its
+  numerator used 1, so such a light was brighter than full intensity between the radius and 1
+  (4 times at a distance of 0.5 for a radius of 0.25).
 - A clipped corner whose `1/w` overflows `f32` (a clip transform scaled near `f32`'s smallest
   values) is projected in `f64` instead of dropping its triangle, and a drawn pixel whose camera
   depth overflows is an error.
@@ -286,6 +296,8 @@ Changes from those files:
 EffectCraft replaces `adv::raster::render` with `try_render`, `adv::resolve` with `try_resolve`,
 `adv::encode` with `try_encode`, `adv::render_cpu` with `try_render_cpu`, and
 `raster::shadow_maps` with `try_shadow_maps`, and maps a `RenderError` to a render failure. Its
-scene builder fills `craft_raster3d::Scene`, whose fields are those of its `adv::scene::Scene`.
+scene builder fills `craft_raster3d::Scene`, whose fields are those of its `adv::scene::Scene`
+plus `part_ids`. A struct literal for the baseline renderers sets `part_ids: Vec::new()`; a caller
+of the auxiliary renderers supplies one ID per triangle.
 The BRDF and the environment BRDF stay as they are here until a separate change moves them to
 `craft-pbr`, whose results differ (a roughness floor of 0.032 and a clamped environment BRDF).

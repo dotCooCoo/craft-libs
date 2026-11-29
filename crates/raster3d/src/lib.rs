@@ -22,10 +22,13 @@
 //! - **Textures.** [`Scene::texels`] holds linear straight RGBA, row-major from the top row;
 //!   [`TexInfo`] gives each texture's span and wrap modes.
 //!
-//! Every `try_` function checks the scene against [`Limits`] and returns a [`RenderError`]
-//! before it allocates the target: malformed indices, references and spans, values that are not
-//! finite, sizes, triangle counts, light counts and coverage work over the limits. Rows run on
-//! several threads with rayon.
+//! Every `try_` function that takes a [`Scene`] checks it against [`Limits`] and returns a
+//! [`RenderError`] before it allocates the target: malformed indices, references and spans, values
+//! that are not finite, sizes, triangle counts, light counts and the coverage work of preparation
+//! over the limits. The fallback pass under discarded opaque pixels counts its tests while it runs,
+//! so a render can still return [`RenderError::TooMuchWork`] after the target is allocated.
+//! [`try_resolve`], [`try_resolve_aux`] and [`try_encode`] take no scene and check only their own
+//! inputs. Rows run on several threads with rayon.
 //!
 //! **Auxiliary outputs.** [`try_render_with_aux`], [`try_resolve_aux`] and
 //! [`try_render_cpu_with_aux`] also return, for each pixel, the camera depth, the unit view-space

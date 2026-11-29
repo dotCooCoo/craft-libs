@@ -357,7 +357,16 @@ fn cover(t: &STri, px: f64, py: f64) -> Option<(f32, [f32; 3])> {
     let (l0, l1, l2) = ((e0 / area) as f32, (e1 / area) as f32, (e2 / area) as f32);
     // Back to the stored corner order.
     let l = if swap { [l0, l2, l1] } else { [l0, l1, l2] };
-    let z = l[0] * t.z[0] + l[1] * t.z[1] + l[2] * t.z[2];
+    let mut z = l[0] * t.z[0] + l[1] * t.z[1] + l[2] * t.z[2];
+    // A triangle on the near plane keeps its depth of 1 exactly, so coplanar triangles there tie in
+    // draw order. Rounded f32 weights can carry another depth just past the range; recompute it
+    // in f64.
+    if t.z == [1.0; 3] {
+        z = 1.0;
+    } else if !(0.0..=1.0).contains(&z) {
+        let e = if swap { [e0, e2, e1] } else { [e0, e1, e2] };
+        z = ((e[0] * f64::from(t.z[0]) + e[1] * f64::from(t.z[1]) + e[2] * f64::from(t.z[2])) / area) as f32;
+    }
     let q = [l[0] * t.inv_w[0], l[1] * t.inv_w[1], l[2] * t.inv_w[2]];
     let sum = q[0] + q[1] + q[2];
     if sum <= 0.0 {
@@ -428,6 +437,9 @@ struct Band<'a> {
     w: usize,
     spent: &'a AtomicU64,
     limit: u64,
+    /// The sign of the determinant of the view's upper-left 3 × 3, which keeps an auxiliary
+    /// normal on its side.
+    view_sign: f64,
 }
 
 /// The screen triangles of one pass and the indices of those in the current band.
@@ -457,6 +469,10 @@ struct Survivor {
 /// The visibility depth of a pixel with no opaque surface: below the far plane's 0, so a
 /// fragment on the far plane is drawn.
 const EMPTY: f32 = -1.0;
+
+/// The rounding error, relative to the largest component, below which an auxiliary normal's
+/// component is used without an exact expansion: under half an `f32` step of a unit normal.
+const NORMAL_ERROR: f64 = 1.0 / (1u64 << 26) as f64;
 
 /// Whether ndc depth `z` is inside the depth range and nearer than `than`.
 #[inline]
@@ -499,20 +515,35 @@ impl Band<'_> {
                 sum[i] += f64::from(vn[i]) * f64::from(x);
             }
         }
-        let mut n = unit(sum, 1e-20).unwrap_or([0.0, 0.0, -1.0]);
+        // The interpolated normal is turned as it is and normalized after, so its components keep
+        // their exact ratios through the transform.
+        let mut n = if unit(sum, 1e-20).is_some() { sum } else { [0.0, 0.0, -1.0] };
         if !t.front {
             n = n.map(|x| -x);
         }
-        // A normal turns by the inverse transpose of the view's 3 × 3, which is its cofactor
-        // matrix divided by its determinant. The rows of the cofactor matrix are cross products
-        // of the 3 × 3's rows, and the determinant's sign keeps the normal on its side.
+        // Transform the normal by the cofactor matrix and the determinant's sign.
+        // A row takes an exact expansion when its rounding bound is not negligible next to the
+        // largest row, which sets the normalized result's scale.
         let row = |r: usize| -> [f64; 3] { std::array::from_fn(|c| f64::from(self.s.view[r][c])) };
-        let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-        let dot = |a: &[f64; 3], b: &[f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let (a, b, c) = (row(0), row(1), row(2));
-        let cof = [cross(b, c), cross(c, a), cross(a, b)];
-        let sign = if dot(&a, &cof[0]) < 0.0 { -1.0 } else { 1.0 };
-        let r: [f64; 3] = std::array::from_fn(|i| sign * dot(&cof[i], &n));
+        let pairs = [(b, c), (c, a), (a, b)];
+        let terms: [[(f64, f64); 6]; 3] = std::array::from_fn(|i| {
+            let (p, q) = pairs[i];
+            [(p[1] * q[2], n[0]), (-(p[2] * q[1]), n[0]), (p[2] * q[0], n[1]), (-(p[0] * q[2]), n[1]), (p[0] * q[1], n[2]), (-(p[1] * q[0]), n[2])]
+        });
+        let fast: [(f64, f64); 3] = terms.map(|t| {
+            let (dot, magnitude) = t.iter().fold((0.0f64, 0.0f64), |(dot, magnitude), &(x, y)| {
+                let product = x * y;
+                (dot + product, magnitude + product.abs())
+            });
+            (dot, magnitude * (8.0 * f64::EPSILON))
+        });
+        let big = fast.iter().fold(0.0f64, |m, &(dot, _)| m.max(dot.abs()));
+        let r: [f64; 3] = std::array::from_fn(|i| {
+            let (dot, bound) = fast[i];
+            let dot = if bound <= big * NORMAL_ERROR { dot } else { crate::scene::sum_of_products(terms[i]) };
+            self.view_sign * dot
+        });
         unit(r, 0.0).map_or([f32::NAN; 3], |r| r.map(|x| x as f32))
     }
 
@@ -681,8 +712,9 @@ fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, aux: bool, 
     let mut depth = vec![f32::INFINITY; pixels];
     let spent = AtomicU64::new(work);
     let band_rows = w * BAND as usize;
+    let view_sign = crate::scene::det_sign3(&s.view).unwrap_or(1.0);
     let render = |band: usize, crow: &mut [[f32; 4]], drow: &mut [f32], mut arow: Option<AuxRow>| -> Result<(), RenderError> {
-        let b = Band { s, y0: band as i32 * BAND, rows: crow.len() / w, w, spent: &spent, limit };
+        let b = Band { s, y0: band as i32 * BAND, rows: crow.len() / w, w, spent: &spent, limit, view_sign };
         let (op, tp) = (Pass { tris: opaque, bins: &ob[band] }, Pass { tris: trans, bins: &tb[band] });
         let mut vis = b.visibility(op);
         b.shade_opaque(op, &mut vis, crow, drow, &mut arow)?;
@@ -771,8 +803,25 @@ pub fn try_render_with_aux(s: &Scene, limits: &Limits) -> Result<AuxTarget, Rend
 
 #[cfg(test)]
 mod tests {
-    use super::{AtomicU64, Band, STri, f32_crossing};
+    use super::{AtomicU64, Band, STri, cover, f32_crossing};
     use crate::scene::{Scene, Vertex};
+
+    #[test]
+    fn a_covered_fragment_on_the_near_plane_keeps_a_depth_of_one() {
+        // The rounded f32 weights here sum to just above 1, which put the depth past the range.
+        let d = 17.0 * 2f64.powi(-29);
+        let t = STri {
+            p: [[0.375, 0.5 - d], [0.875, 0.5 - d], [0.655, 1.0]],
+            z: [1.0; 3],
+            inv_w: [1.0; 3],
+            w: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            tri: 0,
+            front: true,
+            bbox: [0, 0, 1, 1],
+        };
+        let (z, _) = cover(&t, 0.5, 0.5).unwrap_or((f32::NAN, [0.0; 3]));
+        assert_eq!(z, 1.0);
+    }
 
     #[test]
     fn a_crossing_whose_distance_difference_overflows_is_taken_in_f64() {
@@ -798,10 +847,40 @@ mod tests {
             bbox: [0; 4],
         };
         let spent = AtomicU64::new(0);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
         let l = [0.5, 0.25, 0.25 + 2f32.powi(-22)];
         assert_eq!(b.view_normal(&t, l), [1.0, 0.0, 0.0]);
         let back = STri { front: false, ..t };
         assert_eq!(b.view_normal(&back, l), [-1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_view_whose_cofactors_nearly_cancel_still_turns_the_normal() {
+        // The view's determinant is −2^-60, and the rounded cofactors give the normal [1, 1, 0] a
+        // dot product of 0 with every row; the exact ones turn it to [1, 0, 0].
+        let e = 2f32.powi(-30);
+        let view = [[1.0, 1.0, 0.0, 0.0], [1.0, 1.0, e, 0.0], [0.0, e, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let v = Vertex { normal: [1.0, 1.0, 0.0], ..Vertex::default() };
+        let s = Scene { vertices: vec![v; 3], indices: vec![0, 1, 2], view, ..Scene::default() };
+        let t = STri {
+            p: [[0.0; 2]; 3],
+            z: [0.0; 3],
+            inv_w: [1.0; 3],
+            w: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            tri: 0,
+            front: true,
+            bbox: [0; 4],
+        };
+        let spent = AtomicU64::new(0);
+        let view_sign = crate::scene::det_sign3(&s.view).unwrap_or(f64::NAN);
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign };
+        assert_eq!(b.view_normal(&t, [1.0 / 3.0; 3]), [1.0, 0.0, 0.0]);
+        // A normal whose normalized components round by different amounts still turns exactly.
+        let view = [[1.0, 3.0, 0.0, 0.0], [1.0, 3.0, e, 0.0], [0.0, e, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let v = Vertex { normal: [1.0, 3.0, 0.0], ..Vertex::default() };
+        let s = Scene { vertices: vec![v; 3], indices: vec![0, 1, 2], view, ..Scene::default() };
+        let view_sign = crate::scene::det_sign3(&s.view).unwrap_or(f64::NAN);
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign };
+        assert_eq!(b.view_normal(&t, [1.0 / 3.0; 3]), [1.0, 0.0, 0.0]);
     }
 }

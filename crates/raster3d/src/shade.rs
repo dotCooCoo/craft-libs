@@ -330,7 +330,9 @@ fn shadow_factor(m: &ShadowMap, texels: &[f32], p: [f32; 3], ng: [f32; 3], n_l: 
     // 1 where texel (xi, yi) does not occlude the receiver plane at the texel's center. The
     // perspective compare runs on 1/depth, which is linear across the map; a plane whose inverse
     // depth reaches 0 is behind the light and cannot be occluded.
-    let (iz, iq) = (1.0 / z, 1.0 / (m.focal * z));
+    // A denominator that overflows makes `iq` 0, so such a receiver takes the f64 compare.
+    let fz = m.focal * z;
+    let (iz, iq) = (1.0 / z, 1.0 / fz);
     let open = |xi: i64, yi: i64| -> f32 {
         let t = at(xi, yi);
         if t == f32::INFINITY {
@@ -342,7 +344,7 @@ fn shadow_factor(m: &ShadowMap, texels: &[f32], p: [f32; 3], ng: [f32; 3], n_l: 
             (s.is_finite() && g.is_finite() && texel.is_finite()).then_some(z - g * texel <= s)
         } else {
             let inv = iz + g * iq;
-            (s.is_finite() && inv.is_finite()).then_some(inv <= 0.0 || inv * s >= 1.0)
+            (s.is_finite() && inv.is_finite() && fz.is_finite()).then_some(inv <= 0.0 || inv * s >= 1.0)
         };
         let lit = fast.unwrap_or_else(|| {
             let (z, focal) = (f64::from(z), f64::from(m.focal));
@@ -448,9 +450,10 @@ fn to_light(l: &Light, p: [f32; 3]) -> ([f32; 3], f32) {
     }
     let d = sub(l.pos, p);
     let len = dot(d, d).sqrt();
-    // The squared distance to a far light overflows f32; such a direction is taken in f64.
-    if len.is_infinite() && d.iter().all(|c| c.is_finite()) {
-        let d = d.map(f64::from);
+    // The difference or the squared distance to a far light can overflow f32; such a direction
+    // is taken in f64 from the original coordinates.
+    if len.is_infinite() && l.pos.iter().chain(p.iter()).all(|c| c.is_finite()) {
+        let d = [0, 1, 2].map(|i| f64::from(l.pos[i]) - f64::from(p[i]));
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         return (d.map(|c| (c / len) as f32), len as f32);
     }
@@ -471,11 +474,8 @@ fn attenuation(l: &Light, p: [f32; 3], to_l: [f32; 3], dist: f32) -> f32 {
             }
         }
         2 if l.kind != 0 => {
-            if dist <= l.radius || (l.radius <= 0.0 && dist <= 1.0) {
-                1.0
-            } else {
-                (l.radius.max(1.0) / dist).powi(2)
-            }
+            let r = l.radius.max(1.0);
+            if dist <= r { 1.0 } else { (r / dist).powi(2) }
         }
         _ => 1.0,
     };
@@ -635,8 +635,59 @@ fn shadow_only(s: &Scene, m: &Material, f: &Frag, alpha: f32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{shadow_coord, shadow_factor};
-    use crate::scene::ShadowMap;
+    use super::{attenuation, shadow_coord, shadow_factor, to_light};
+    use crate::scene::{Light, ShadowMap};
+
+    fn point_light(pos: [f32; 3], falloff: u32, radius: f32) -> Light {
+        Light {
+            kind: 2,
+            pos,
+            dir: [0.0, 0.0, 1.0],
+            color: [1.0; 3],
+            cos_inner: 1.0,
+            cos_outer: 1.0,
+            falloff,
+            radius,
+            falloff_distance: 0.0,
+            shadow: -1,
+            shadow_darkness: 0.0,
+            shadow_diffusion: 0.0,
+        }
+    }
+
+    #[test]
+    fn inverse_square_falloff_never_brightens_a_light_with_a_small_radius() {
+        for radius in [0.0, 0.25, 0.5] {
+            let l = point_light([0.0; 3], 2, radius);
+            for dist in [0.5, 1.0, 2.0] {
+                let k = attenuation(&l, [0.0; 3], [0.0, 0.0, 1.0], dist);
+                let want = if dist <= 1.0 { 1.0 } else { 1.0 / (dist * dist) };
+                assert_eq!(k, want, "radius {radius}, dist {dist}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_light_difference_that_overflows_f32_is_taken_in_f64() {
+        let l = point_light([2e38, 0.0, 0.0], 0, 0.0);
+        let (d, len) = to_light(&l, [-2e38, 0.0, 0.0]);
+        assert_eq!(d, [1.0, 0.0, 0.0]);
+        assert!(len.is_infinite() || len > 3e38, "{len}");
+    }
+
+    #[test]
+    fn an_overflowing_perspective_denominator_compares_like_a_scaled_down_receiver() {
+        // Scaling the receiver, its depth and the texels by 2^126 keeps every ratio, but
+        // focal × z overflows f32 at that scale.
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let m = ShadowMap { view, focal: 4.0, ortho: false, size: 16, offset: 0, bias: 0.0, radius: 0.0 };
+        let ng = [0.6, 0.0, -0.8];
+        let k = f32::from_bits(253 << 23); // 2^126
+        let small = shadow_factor(&m, &vec![0.95; 256], [0.0, 0.0, 1.0], ng, 1.0);
+        let big = shadow_factor(&m, &vec![0.95 * k; 256], [0.0, 0.0, k], ng, 1.0);
+        assert!(small > 0.0 && small < 1.0, "{small}");
+        assert!((big - small).abs() < 1e-6, "{big} vs {small}");
+    }
 
     #[test]
     fn overflowing_footprints_preserve_populated_shadow_comparisons() {

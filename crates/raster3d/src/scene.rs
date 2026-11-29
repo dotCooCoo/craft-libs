@@ -239,13 +239,52 @@ pub(crate) fn validate_aux(s: &Scene) -> Result<(), RenderError> {
     if expected == 0 {
         return Ok(());
     }
-    let m = |r: usize, c: usize| f64::from(s.view[r][c]);
-    let det = m(0, 0) * (m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1)) - m(0, 1) * (m(1, 0) * m(2, 2) - m(1, 2) * m(2, 0))
-        + m(0, 2) * (m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0));
-    if det == 0.0 || !det.is_finite() {
+    if det_sign3(&s.view).is_none() {
         return Err(RenderError::BadTransform);
     }
     Ok(())
+}
+
+/// Sums at most six products using an exact expansion, barring overflow and underflow.
+pub(crate) fn sum_of_products<const N: usize>(terms: [(f64, f64); N]) -> f64 {
+    const { assert!(N <= 6) };
+    let mut storage = [[0.0f64; 2]; N];
+    let e = storage.as_flattened_mut();
+    let mut len = 0;
+    for (x, y) in terms {
+        let hi = x * y;
+        for part in [hi, x.mul_add(y, -hi)] {
+            // Grow the expansion by `part` with exact two-sums, keeping every rounding error.
+            let mut q = part;
+            for c in &mut e[..len] {
+                let sum = q + *c;
+                let bv = sum - q;
+                let err = (q - (sum - bv)) + (*c - bv);
+                (*c, q) = (err, sum);
+            }
+            e[len] = q;
+            len += 1;
+        }
+    }
+    // The components do not overlap and grow in magnitude.
+    e[..len].iter().sum()
+}
+
+/// The sign of the determinant of the upper-left 3 × 3 of `m` (1 or −1), or `None` when the
+/// determinant is 0 or an entry is not finite. The sign is exact: each of the six terms of the
+/// expansion is an `f32` times an exact `f64` product of two `f32`s, summed with
+/// [`sum_of_products`]. Rounded arithmetic can cancel an invertible matrix to 0 or leave a
+/// singular one nonzero.
+pub(crate) fn det_sign3(m: &[[f32; 4]]) -> Option<f64> {
+    let a = |r: usize, c: usize| m.get(r).map_or(f64::NAN, |row| f64::from(row[c]));
+    if !(0..3).all(|r| (0..3).all(|c| a(r, c).is_finite())) {
+        return None;
+    }
+    // Exact: two 24-bit significands fit an f64's 53.
+    let terms = [(0, 1, 2, 1.0), (0, 2, 1, -1.0), (1, 0, 2, -1.0), (1, 2, 0, 1.0), (2, 0, 1, 1.0), (2, 1, 0, -1.0)]
+        .map(|(i, j, k, s)| (s * a(0, i), a(1, j) * a(2, k)));
+    let det = sum_of_products(terms);
+    (det != 0.0 && det.is_finite()).then_some(if det < 0.0 { -1.0 } else { 1.0 })
 }
 
 fn finite<const N: usize>(v: &[f32; N]) -> bool {
@@ -427,5 +466,34 @@ fn validate_shadows(s: &Scene) -> Result<(), RenderError> {
     match s.shadow_texels.iter().position(|t| t.is_nan()) {
         Some(i) => Err(RenderError::BadShadowTexel(i)),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Scene, det_sign3, validate_aux};
+    use crate::RenderError;
+
+    fn with_view(rows: [[f32; 3]; 3]) -> Scene {
+        let [a, b, c] = rows.map(|r| [r[0], r[1], r[2], 0.0]);
+        let view = [a, b, c, [0.0, 0.0, 0.0, 1.0]];
+        Scene { indices: vec![0, 1, 2], part_ids: vec![0], view, ..Scene::default() }
+    }
+
+    #[test]
+    fn a_view_whose_determinant_terms_cancel_is_still_invertible() {
+        let e = 2f32.powi(-30);
+        let cancel = with_view([[1.0, 1.0, 0.0], [1.0, 1.0, e], [0.0, e, 1.0]]);
+        assert!(validate_aux(&cancel).is_ok());
+        // The determinant is −2^-60.
+        assert_eq!(det_sign3(&cancel.view), Some(-1.0));
+        assert!(validate_aux(&with_view([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])).is_ok());
+        let dup = validate_aux(&with_view([[1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [0.0, 0.0, 1.0]]));
+        assert!(matches!(dup, Err(RenderError::BadTransform)), "{dup:?}");
+        // Rounded elimination leaves a nonzero pivot here: 1/49 × 49 rounds below 1.
+        let scaled = validate_aux(&with_view([[49.0, 49.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]]));
+        assert!(matches!(scaled, Err(RenderError::BadTransform)), "{scaled:?}");
+        assert_eq!(det_sign3(&with_view([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]).view), Some(-1.0));
+        assert_eq!(det_sign3(&with_view([[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 0.5]]).view), Some(1.0));
     }
 }
