@@ -11,6 +11,23 @@
 //! bitangent sign in `w`, and triangle indices as `u32`. They check the input against
 //! [`Limits`] and reject a non-finite value or an index past the last vertex before any work.
 //! The [`Mesh`] type holds the same arrays for callers that keep several materials together.
+//!
+//! A square with a square hole, triangulated, and the UV G-buffer of a plane:
+//!
+//! ```
+//! use craft_mesh_ops::{Limits, UvGBuffer, primitives, triangulate::triangulate};
+//!
+//! let outer = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+//! let hole = [[1.0, 1.0], [1.0, 3.0], [3.0, 3.0], [3.0, 1.0]];
+//! let triangles = triangulate(&outer, &[&hole], &Limits::default())?;
+//! assert!(triangles.len() >= 8);
+//!
+//! let plane = primitives::plane(1.0, 1);
+//! let buffer = UvGBuffer::new(&plane, 0, 16, 16)?;
+//! assert_eq!(buffer.covered_count(), 256);
+//! assert!(UvGBuffer::new(&plane, 0, 0, 16).is_err());
+//! # Ok::<(), craft_mesh_ops::MeshOpsError>(())
+//! ```
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
