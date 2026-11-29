@@ -331,8 +331,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   themselves and never panic. Carved from EffectCraft, SolidCraft, TextureCraft and MaterialCraft.
 - [`craft-mesh-ops`](crates/mesh-ops/README.md): operations on triangle meshes: smooth normals,
   MikkTSpace tangents, welding, UV unwrapping, a UV-space G-buffer, primitives with UVs,
-  triangulation of polygons with holes, beveled extrusion of 2D outlines, a BVH for ray casts
-  (feature `bvh`) and an orbit camera, with slice functions checked against `Limits`. From TextureCraft,
+  triangulation of polygons with holes, beveled extrusion of 2D outlines and a BVH for ray casts
+  (feature `bvh`), with slice functions checked against `Limits`. From TextureCraft,
   MaterialCraft and EffectCraft.
 - [`craft-midi`](crates/midi/README.md): Standard MIDI Files: a bounded reader for formats 0, 1 and
   2 and a format-1 writer, over a neutral model of notes and channel events in ticks at 960 per
