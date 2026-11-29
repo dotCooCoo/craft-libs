@@ -964,18 +964,22 @@ mod tests {
     }
 
     #[test]
-    fn flat_normals_check_indices_before_copying_many_positions() {
-        // Many positions and an index buffer that is malformed only at its end: every check fails
-        // on the borrowed slices, so no output is built.
-        let positions = vec![Vec3::ONE; 1 << 20];
-        let mut indices: Vec<u32> = (0..3 * 1000).map(|i| i % (1 << 20)).collect();
+    fn flat_normals_reject_malformed_indices_and_unreferenced_non_finite_positions() {
+        // An index buffer malformed only at its end, and a non-finite position no triangle uses.
+        let positions = vec![Vec3::ONE; 4];
+        let mut indices = vec![0, 1, 2];
         indices.push(0);
         assert!(matches!(crate::flat_normals(&positions, &indices), Err(GeomError::Invalid(m)) if m.contains("multiple of 3")));
-        indices.extend([0, 1 << 20]);
+        indices.extend([0, 4]);
         assert!(matches!(crate::flat_normals(&positions, &indices), Err(GeomError::Invalid(m)) if m.contains("out of range")));
         let mut far = positions.clone();
-        far[(1 << 20) - 1].x = f32::NAN;
-        assert!(matches!(crate::flat_normals(&far, &indices[..3000]), Err(GeomError::Invalid(m)) if m.contains("non-finite")));
+        far[3].x = f32::NAN;
+        assert!(matches!(crate::flat_normals(&far, &indices[..3]), Err(GeomError::Invalid(m)) if m.contains("non-finite")));
+        let mut unreferenced = Mesh { positions: far, indices: indices[..3].to_vec(), ..Mesh::default() };
+        // NaN is not equal to itself, so the mesh is compared by its printed form.
+        let unchanged = format!("{unreferenced:?}");
+        assert!(matches!(unreferenced.try_flat_normals(), Err(GeomError::Invalid(m)) if m.contains("non-finite")));
+        assert_eq!(format!("{unreferenced:?}"), unchanged);
         let mut m = Mesh { positions, indices, ..Mesh::default() };
         let before = m.clone();
         assert!(matches!(m.try_flat_normals(), Err(GeomError::Invalid(_))));
