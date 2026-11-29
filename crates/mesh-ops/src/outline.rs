@@ -128,7 +128,7 @@ pub fn group_largest_contours<C: AsRef<[P]>>(contours: &[C], limits: &Limits) ->
 fn cleaned<C: AsRef<[P]>>(contours: &[C], limits: &Limits) -> Result<Vec<Vec<P>>> {
     let total = contours.iter().try_fold(0usize, |n, c| n.checked_add(c.as_ref().len())).unwrap_or(usize::MAX);
     check_limit("outline vertex count", total, limits.max_outline_vertices)?;
-    let mut cs = try_vec(contours.len(), "contours")?;
+    let mut cs = Vec::new();
     for c in contours {
         let c = c.as_ref();
         if !c.iter().flatten().all(|v| v.is_finite()) {
@@ -149,7 +149,9 @@ fn cleaned<C: AsRef<[P]>>(contours: &[C], limits: &Limits) -> Result<Vec<Vec<P>>
         if extent > MAX_OUTLINE_EXTENT {
             return Err(MeshOpsError::Invalid(format!("the contours span {extent:e}, over {MAX_OUTLINE_EXTENT:e}")));
         }
-        if signed_area(&c).abs() > 1e-9 {
+        // `signed_area` gives twice the area.
+        if signed_area(&c).abs() > 2e-9 {
+            cs.try_reserve(1).map_err(|_| MeshOpsError::OutOfMemory("contours"))?;
             cs.push(c);
         }
     }
@@ -272,7 +274,16 @@ fn holds(outer: &[P], inner: &[P], cuts: &mut Vec<(f64, P)>, work: &mut Work) ->
         cuts.push((f64::NEG_INFINITY, a));
         cuts.extend(outer.iter().filter(|&&v| v != a && v != b && on_edge(a, b, v)).map(|&v| (along(v), v)));
         cuts.push((f64::INFINITY, b));
-        cuts.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
+        // Points that round to one projection keep their order along a-b: on one line, that is
+        // the order of x in the direction of d, then of y in the direction of d.
+        // Adding 0.0 makes -0.0 equal to 0.0 under `total_cmp`.
+        let key = |p: P| [(if d[0] < 0.0 { -p[0] } else { p[0] }) + 0.0, (if d[1] < 0.0 { -p[1] } else { p[1] }) + 0.0];
+        cuts.sort_unstable_by(|x, y| {
+            x.0.total_cmp(&y.0).then_with(|| {
+                let (kx, ky) = (key(x.1), key(y.1));
+                kx[0].total_cmp(&ky[0]).then(kx[1].total_cmp(&ky[1]))
+            })
+        });
         work.add((cuts.len() as u64).saturating_mul(m as u64))?;
         for w in cuts.windows(2) {
             let (p, q) = (w[0].1, w[1].1);
@@ -715,10 +726,16 @@ fn check_f32_walls(rings: &[Vec<(f64, f64)>], ring_pos: &[Vec<Vec<[f64; 3]>>], l
 }
 
 /// The triangles of the caps, from the front ring of every contour rounded to `f32`, the
-/// positions the mesh stores, so every cap triangle faces the way its cap does once stored.
+/// positions the mesh stores, so every cap triangle faces the way its cap does once stored. A
+/// rounded contour that winds the other way from its planned direction (outer counterclockwise,
+/// holes clockwise) is an error: the walls keep the planned order, so the caps would face the
+/// same way as the walls along their shared edges.
 fn cap_triangles(ring_pos: &[Vec<Vec<[f64; 3]>>], limits: &Limits, work: &mut Work) -> Result<Vec<[u32; 3]>> {
     let contours = ring_contours(ring_pos, |_| 0, true)?;
     let Some((outer, holes)) = contours.split_first() else { return Ok(Vec::new()) };
+    if signed_area(outer) <= 0.0 || holes.iter().any(|h| signed_area(h) >= 0.0) {
+        return Err(MeshOpsError::Invalid("a cap contour turns inside out once rounded to f32".into()));
+    }
     let mut refs = try_vec(holes.len(), "cap holes")?;
     refs.extend(holes.iter().map(Vec::as_slice));
     triangulate_counted(outer, &refs, limits, work).map_err(rounded_error)
@@ -896,6 +913,24 @@ mod tests {
             (0..n).map(|i| (i as f64 / n as f64) * std::f64::consts::TAU).map(|a| [r * a.cos(), r * a.sin()]).collect()
         };
         Outline { outer: circle(100.0, 48), holes: vec![circle(50.0, 32)] }
+    }
+
+    #[test]
+    fn contours_with_area_under_1e_9_are_dropped() {
+        // Area 0.75e-9; `signed_area` gives 1.5e-9.
+        let tiny = [[0.0, 0.0], [1e-3, 0.0], [0.0, 1.5e-6]];
+        assert!(group_contours(&[tiny], &Limits::default()).unwrap().is_empty());
+        let kept = [[0.0, 0.0], [1e-3, 0.0], [0.0, 3e-6]];
+        assert_eq!(group_contours(&[kept], &Limits::default()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_cap_that_turns_over_in_f32_is_an_error() {
+        // In f32 the x offsets 0, 11 and 21 store as 0, 8 and 24, which reverses the triangle.
+        let o = Outline { outer: vec![[100_000_000.0, 0.0], [100_000_011.0, 1.0], [100_000_021.0, 2.0]], holes: vec![] };
+        let p = ExtrudeParams { bevel: BevelStyle::None, bevel_depth: 0.0, hole_bevel: 1.0, depth: 10.0 };
+        let e = extrude(std::slice::from_ref(&o), &p, &Limits::default());
+        assert!(matches!(&e, Err(MeshOpsError::Invalid(why)) if why.contains("inside out")), "{e:?}");
     }
 
     #[test]

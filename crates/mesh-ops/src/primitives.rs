@@ -51,24 +51,36 @@ impl Builder {
     /// Whether `vertices` and `triangles` more fit the limits and `u32` indices, with the memory
     /// for them reserved; records the error when they do not.
     fn room(&mut self, vertices: Option<usize>, triangles: Option<usize>) -> bool {
+        if !self.check_room(vertices, triangles) {
+            return false;
+        }
+        let (v, t) = (vertices.unwrap_or(0), triangles.unwrap_or(0));
+        let reserved = self.p.try_reserve(v).is_ok()
+            && self.n.try_reserve(v).is_ok()
+            && self.uv.try_reserve(v).is_ok()
+            && self.idx.try_reserve(t * 3).is_ok()
+            && self.diag.try_reserve(t).is_ok();
+        self.error = (!reserved).then_some(MeshOpsError::OutOfMemory("primitive"));
+        self.error.is_none()
+    }
+
+    /// Whether `vertices` and `triangles` more fit the limits and `u32` indices, without reserving
+    /// memory; records the error when they do not.
+    fn check_room(&mut self, vertices: Option<usize>, triangles: Option<usize>) -> bool {
         if self.error.is_some() {
             return false;
         }
         let total_vertices = vertices.and_then(|v| v.checked_add(self.p.len())).unwrap_or(usize::MAX);
         let total_triangles = triangles.and_then(|t| t.checked_add(self.idx.len() / 3)).unwrap_or(usize::MAX);
-        let error = if total_vertices > self.limits.max_vertices || u32::try_from(total_vertices).is_err() {
-            Some(MeshOpsError::TooLarge { what: "vertex count", got: total_vertices as u64, limit: self.limits.max_vertices as u64 })
-        } else if total_triangles > self.limits.max_triangles || total_triangles.checked_mul(3).and_then(|i| u32::try_from(i).ok()).is_none() {
-            Some(MeshOpsError::TooLarge { what: "triangle count", got: total_triangles as u64, limit: self.limits.max_triangles as u64 })
+        // The limits that apply: the configured ones, or what `u32` indices can address.
+        let max_vertices = self.limits.max_vertices.min(u32::MAX as usize);
+        let max_triangles = self.limits.max_triangles.min(u32::MAX as usize / 3);
+        let error = if total_vertices > max_vertices {
+            Some(MeshOpsError::TooLarge { what: "vertex count", got: total_vertices as u64, limit: max_vertices as u64 })
+        } else if total_triangles > max_triangles {
+            Some(MeshOpsError::TooLarge { what: "triangle count", got: total_triangles as u64, limit: max_triangles as u64 })
         } else {
-            // Both counts fit the limits, so they and three times the triangles are finite.
-            let (v, t) = (vertices.unwrap_or(0), triangles.unwrap_or(0));
-            let reserved = self.p.try_reserve(v).is_ok()
-                && self.n.try_reserve(v).is_ok()
-                && self.uv.try_reserve(v).is_ok()
-                && self.idx.try_reserve(t * 3).is_ok()
-                && self.diag.try_reserve(t).is_ok();
-            (!reserved).then_some(MeshOpsError::OutOfMemory("primitive"))
+            None
         };
         self.error = error;
         self.error.is_none()
@@ -220,7 +232,8 @@ pub fn rounded_box(half: Vec3, bevel: f32) -> Mesh {
 }
 
 /// [`rounded_box`] with its parameters checked: every half size finite and positive with a
-/// finite doubled size, the bevel finite and from 0 to 0.95 of the smallest half size. A face has 12 segments along each axis,
+/// finite doubled size, the bevel finite and from 0 to 0.95 of the smallest half size. A positive
+/// bevel whose steps round to one `f32` coordinate is also `Invalid`. A face has 12 segments along each axis,
 /// or 22 with a bevel, which [`Limits::max_segments`] has to allow.
 pub fn try_rounded_box(half: Vec3, bevel: f32, limits: &Limits) -> Result<Mesh> {
     for v in half.to_array() {
@@ -289,6 +302,7 @@ fn rounded_box_into(b: &mut Builder, center: Vec3, half: Vec3, bevel: f32, r: Uv
         let (hu, hv, hn) = ((*u * half).abs().max_element(), (*v * half).abs().max_element(), (*n * half).abs().max_element());
         let (cu, cv) = (coords(hu), coords(hv));
         let (cols, rows) = (cu.len() - 1, cv.len() - 1);
+        let base = b.p.len();
         b.grid(rows, cols, |i, j| {
             let (a, c) = (cu[j], cv[i]);
             let q = *n * hn + *u * a + *v * c;
@@ -301,6 +315,21 @@ fn rounded_box_into(b: &mut Builder, center: Vec3, half: Vec3, bevel: f32, r: Uv
             let along = |x: f32, h: f32| ((f64::from(x) + f64::from(h)) / (2.0 * f64::from(h))) as f32;
             (center + p, nn, cell.map(along(a, hu), along(c, hv)))
         });
+        if b.error.is_some() {
+            return;
+        }
+        if bevel > 0.0 {
+            let positions = &b.p[base..];
+            let width = cols + 1;
+            if positions
+                .iter()
+                .enumerate()
+                .any(|(k, p)| (!k.is_multiple_of(width) && *p == positions[k - 1]) || (k >= width && *p == positions[k - width]))
+            {
+                b.error.get_or_insert(MeshOpsError::Invalid("the bevel steps round together in f32".into()));
+                return;
+            }
+        }
     }
 }
 
@@ -543,11 +572,21 @@ pub fn plane(size: f32, subdivisions: usize) -> Mesh {
     try_plane(size, clamped(subdivisions, 1), &Limits::default()).unwrap_or_else(|_| empty("Plane"))
 }
 
-/// [`plane`] with its parameters checked: 0 subdivisions is `Invalid`.
+/// [`plane`] with its parameters checked: 0 subdivisions, and a size so small that neighboring
+/// grid lines round to one `f32` coordinate, are `Invalid`.
 pub fn try_plane(size: f32, subdivisions: usize, limits: &Limits) -> Result<Mesh> {
     let size = positive("plane size", size)?;
     let s = segments("plane subdivisions", subdivisions, 1, limits)?;
     let mut b = Builder::new(limits);
+    let vertices = s.checked_add(1).and_then(|w| w.checked_mul(w));
+    let triangles = s.checked_mul(2).and_then(|rows| rows.checked_mul(s));
+    if !b.check_room(vertices, triangles) {
+        return b.finish("Plane");
+    }
+    let line = |j: usize| (j as f32 / s as f32 - 0.5) * size;
+    if (0..s).any(|j| line(j) == line(j + 1)) {
+        return Err(MeshOpsError::Invalid("the plane size rounds its grid lines together in f32".into()));
+    }
     b.grid(s, s, |i, j| {
         let (u, v) = (j as f32 / s as f32, i as f32 / s as f32);
         (Vec3::new((u - 0.5) * size, 0.0, (v - 0.5) * size), Vec3::Y, Vec2::new(u, v))
@@ -1003,6 +1042,21 @@ mod tests {
         let mesh = try_rounded_box(half, 0.0, &limits).unwrap();
         let (lo, hi) = mesh.bounds();
         assert_eq!((lo, hi), (-half, half));
+    }
+
+    #[test]
+    fn steps_that_round_together_in_f32_are_invalid() {
+        let l = Limits::default();
+        let tiny = f32::from_bits(1);
+        assert!(matches!(try_rounded_box(Vec3::ONE, tiny, &l), Err(MeshOpsError::Invalid(_))));
+        assert!(matches!(try_rounded_box(Vec3::ONE, 6.0 * 2f32.powi(-24), &l), Err(MeshOpsError::Invalid(_))));
+        assert!(try_rounded_box(Vec3::ONE, 0.0, &l).is_ok());
+        assert!(try_rounded_box(Vec3::ONE, 0.1, &l).is_ok());
+        assert!(matches!(try_plane(tiny, 2, &l), Err(MeshOpsError::Invalid(_))));
+        assert!(try_plane(1.0, 2, &l).is_ok());
+        for limits in [Limits { max_vertices: 8, ..l }, Limits { max_triangles: 7, ..l }] {
+            assert!(matches!(try_plane(tiny, 2, &limits), Err(MeshOpsError::TooLarge { .. })));
+        }
     }
 
     #[test]

@@ -27,19 +27,112 @@ pub(crate) const MAX_OUTLINE_EXTENT: f64 = 1e150;
 /// run counterclockwise with y up, as for the shoelace formula on MathWorld
 /// (<https://mathworld.wolfram.com/PolygonArea.html>). The terms are the cross products of the
 /// edges seen from the contour's lowest point in x, then y, so the same terms come out wherever the
-/// contour starts and a contour far from the origin keeps its area. Each term has its sign exact
-/// and is rounded about once, and the terms are added with their rounding errors carried along. A
-/// contour with fewer than three points has area 0.
+/// contour starts and a contour far from the origin keeps its area. Ordinary cross products are
+/// summed with a forward error bound. When that bound does not establish the sign and accuracy,
+/// `exact_cross_parts` supplies an exact expansion. The result is within one unit in the last
+/// place of the exact area, its sign is exact, and collinear contours have area 0, except when
+/// intermediate products overflow or underflow. A contour with fewer than three points has area
+/// 0. Products below the normal `f64` range lose their rounding error, so a contour with coordinate
+/// differences under about 1e-154 can lose its area.
 pub fn signed_area(c: &[P]) -> f64 {
     let n = c.len();
-    let Some(o) = c.iter().copied().min_by(|p, q| p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1]))).filter(|_| n >= 3) else { return 0.0 };
-    let (mut sum, mut error) = (0.0, 0.0);
-    for i in 0..n {
-        let (s, e) = two_sum(sum, cross(o, c[i], c[(i + 1) % n]));
-        sum = s;
-        error += e;
+    let Some((start, o)) =
+        c.iter().copied().enumerate().min_by(|(_, p), (_, q)| p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1]))).filter(|_| n >= 3)
+    else {
+        return 0.0;
+    };
+    let (mut sum, mut error) = (0.0f64, 0.0f64);
+    for i in (start..n).chain(0..start) {
+        let (a, b) = (c[i], c[(i + 1) % n]);
+        let ((ax, axe), (ay, aye)) = (two_sum(a[0], -o[0]), two_sum(a[1], -o[1]));
+        let ((bx, bxe), (by, bye)) = (two_sum(b[0], -o[0]), two_sum(b[1], -o[1]));
+        let (l, r) = (ax * by, ay * bx);
+        let (det, de) = two_sum(l, -r);
+        let (next, se) = two_sum(sum, det);
+        sum = next;
+        for t in [
+            ax.mul_add(by, -l).abs(),
+            ay.mul_add(bx, -r).abs(),
+            de.abs(),
+            se.abs(),
+            (ax * bye).abs(),
+            (axe * by).abs(),
+            (axe * bye).abs(),
+            (ay * bxe).abs(),
+            (aye * bx).abs(),
+            (aye * bxe).abs(),
+        ] {
+            if t != 0.0 {
+                error = (error + t.next_up()).next_up();
+            }
+        }
     }
-    sum + error
+    let ulp = (sum.next_up() - sum).min(sum - sum.next_down());
+    if sum.is_finite() && error.is_finite() && (error == 0.0 || (sum.abs() > error && error <= ulp)) {
+        return sum;
+    }
+    let terms = (start..n)
+        .chain(0..start)
+        .flat_map(|i| exact_cross_parts(o, c[i], c[(i + 1) % n]))
+        .flat_map(|part| if part.abs() > f64::MAX / 2.0 { [part * 0.5, part * 0.5] } else { [part, 0.0] });
+    let mut positive = terms.clone().filter(|t| t.is_sign_positive() && *t != 0.0);
+    let mut negative = terms.filter(|t| t.is_sign_negative() && *t != 0.0);
+    let mut exp = Expansion::default();
+    loop {
+        let part = if exp.parts[..exp.len].last().is_some_and(|t| *t > 0.0) {
+            negative.next().or_else(|| positive.next())
+        } else {
+            positive.next().or_else(|| negative.next())
+        };
+        let Some(part) = part else { break };
+        exp.add(part);
+    }
+    exp.value()
+}
+
+/// An exact sum kept as non-overlapping parts (Shewchuk's grow-expansion with zero elimination,
+/// <https://people.eecs.berkeley.edu/~jrs/papers/robustr.pdf>), in a fixed buffer. The parts of
+/// one `f64` sum fit in it unless the terms span nearly the whole exponent range; past the buffer,
+/// the two smallest parts are merged, which rounds them once.
+struct Expansion {
+    parts: [f64; 64],
+    len: usize,
+}
+
+impl Default for Expansion {
+    fn default() -> Expansion {
+        Expansion { parts: [0.0; 64], len: 0 }
+    }
+}
+
+impl Expansion {
+    fn add(&mut self, t: f64) {
+        let mut q = t;
+        let mut out = 0;
+        for k in 0..self.len {
+            let (s, e) = two_sum(q, self.parts[k]);
+            if e != 0.0 {
+                self.parts[out] = e;
+                out += 1;
+            }
+            q = s;
+        }
+        if q != 0.0 {
+            if out == self.parts.len() {
+                self.parts[1] += self.parts[0];
+                self.parts.copy_within(1.., 0);
+                out -= 1;
+            }
+            self.parts[out] = q;
+            out += 1;
+        }
+        self.len = out;
+    }
+
+    /// The sum, added from the smallest part up: its sign is exact.
+    fn value(&self) -> f64 {
+        self.parts[..self.len].iter().sum()
+    }
 }
 
 /// Counts the steps of one outline call against [`Limits::max_outline_work`].
@@ -79,6 +172,11 @@ pub(crate) fn cross(o: P, a: P, b: P) -> f64 {
 /// its rounded value and its rounding error, and the sixteen parts are added exactly
 /// ([`exact_sum`]).
 fn exact_cross(o: P, a: P, b: P) -> f64 {
+    exact_sum(&exact_cross_parts(o, a, b))
+}
+
+/// The sixteen parts whose exact sum is `(a - o) × (b - o)`, as [`exact_cross`] describes them.
+fn exact_cross_parts(o: P, a: P, b: P) -> [f64; 16] {
     let diff = |x: f64, y: f64| two_sum(x, -y);
     let ((ax, axe), (ay, aye)) = (diff(a[0], o[0]), diff(a[1], o[1]));
     let ((bx, bxe), (by, bye)) = (diff(b[0], o[0]), diff(b[1], o[1]));
@@ -89,7 +187,7 @@ fn exact_cross(o: P, a: P, b: P) -> f64 {
         terms[2 * k] = p;
         terms[2 * k + 1] = x.mul_add(y, -p);
     }
-    exact_sum(&terms)
+    terms
 }
 
 fn in_triangle(p: P, a: P, b: P, c: P) -> bool {
@@ -338,7 +436,7 @@ pub(crate) fn triangulate_counted(outer: &[P], holes: &[&[P]], limits: &Limits, 
 /// ray from inside. The two copies of a bridge run opposite ways, so only one of them counts.
 fn ray_hit(pts: &[P], ring: &[usize], mp: P) -> Option<(f64, usize)> {
     let n = ring.len();
-    let mut best: Option<(f64, usize)> = None;
+    let mut best: Option<(f64, usize, f64)> = None;
     for i in 0..n {
         let (a, b) = (pts[ring[i]], pts[ring[(i + 1) % n]]);
         // The edge reaches the ray at or past `mp` when `mp` lies on it or on its left.
@@ -347,11 +445,91 @@ fn ray_hit(pts: &[P], ring: &[usize], mp: P) -> Option<(f64, usize)> {
         }
         let t = (mp[1] - a[1]) / (b[1] - a[1]);
         let x = (a[0] + t * (b[0] - a[0])).max(mp[0]);
-        if best.is_none_or(|(bx, _)| x < bx) {
-            best = Some((x, i));
+        let error = (32.0 * f64::EPSILON * a[0].abs().max(b[0].abs())).max(f64::MIN_POSITIVE);
+        let nearer = match best {
+            None => true,
+            Some((bx, _, bound)) if (x - bx).abs() > error + bound => x < bx,
+            // A sum under the normal range can come from products that lost their rounding
+            // errors, and one that is not finite from products that overflow; the rounded
+            // positions then decide.
+            Some((bx, j, _)) => match ray_hit_side(a, b, pts[ring[j]], pts[ring[(j + 1) % n]], mp[1]) {
+                s if s.abs() >= f64::MIN_POSITIVE && s.is_finite() => s > 0.0,
+                _ => x < bx,
+            },
+        };
+        if nearer {
+            best = Some((x, i, error));
         }
     }
-    best
+    best.map(|(x, i, _)| (x, i))
+}
+
+/// Positive when upward edge `a1`-`b1` reaches the line at height `y` strictly left of where
+/// upward edge `a2`-`b2` does, negative when strictly right and 0 when at the same point: the
+/// sign of the difference between the hit numerators after multiplication by the other
+/// edge's height. Each product of three coordinates is accumulated as an exact integer
+/// multiple of `2^-3222`. The return value is -1, 0 or 1.
+fn ray_hit_side(a1: P, b1: P, a2: P, b2: P, y: f64) -> f64 {
+    fn add_word(sum: &mut [u64; 100], mut index: usize, mut word: u64) {
+        while word != 0 {
+            let (next, carry) = sum[index].overflowing_add(word);
+            sum[index] = next;
+            word = u64::from(carry);
+            index += 1;
+        }
+    }
+
+    fn add_product(sums: &mut [[u64; 100]; 2], factors: [f64; 3]) {
+        let mut negative = false;
+        let mut exponent = 0;
+        let mut mantissas = [0u64; 3];
+        for (mantissa, factor) in mantissas.iter_mut().zip(factors) {
+            let bits = factor.to_bits();
+            let field = ((bits >> 52) & 0x7ff) as usize;
+            *mantissa = bits & ((1u64 << 52) - 1);
+            if field != 0 {
+                *mantissa |= 1u64 << 52;
+                exponent += field - 1;
+            }
+            if *mantissa == 0 {
+                return;
+            }
+            negative ^= factor.is_sign_negative();
+        }
+        let ab = u128::from(mantissas[0]) * u128::from(mantissas[1]);
+        let low = u128::from(ab as u64) * u128::from(mantissas[2]);
+        let high = (ab >> 64) * u128::from(mantissas[2]) + (low >> 64);
+        let words = [low as u64, high as u64, (high >> 64) as u64];
+        let sum = &mut sums[usize::from(negative)];
+        let shift = exponent % 64;
+        for (offset, word) in words.into_iter().enumerate() {
+            let index = exponent / 64 + offset;
+            add_word(sum, index, word << shift);
+            if shift != 0 {
+                add_word(sum, index + 1, word >> (64 - shift));
+            }
+        }
+    }
+
+    // Each finite coordinate is a 53-bit integer times a power of two. The 32 triple
+    // products need at most 6299 bits, including carries, in units of 2^-3222.
+    let mut sums = [[0u64; 100]; 2];
+    for (p, u) in [(a1, [b1[1], -y]), (b1, [y, -a1[1]])] {
+        for (q, v) in [(a2, [b2[1], -y]), (b2, [y, -a2[1]])] {
+            for x in [q[0], -p[0]] {
+                for a in u {
+                    for b in v {
+                        add_product(&mut sums, [x, a, b]);
+                    }
+                }
+            }
+        }
+    }
+    match sums[0].iter().rev().cmp(sums[1].iter().rev()) {
+        std::cmp::Ordering::Less => -1.0,
+        std::cmp::Ordering::Equal => 0.0,
+        std::cmp::Ordering::Greater => 1.0,
+    }
 }
 
 /// Joins hole `h` into `ring` through a bridge from the hole's rightmost vertex.
@@ -361,20 +539,27 @@ fn bridge(pts: &[P], ring: &mut Vec<usize>, h: &[usize], work: &mut Work) -> Res
     let no_bridge = || MeshOpsError::Invalid("an outline hole cannot be joined to the outer contour".into());
     let Some((hk, &m)) = h.iter().enumerate().max_by(|a, b| pts[*a.1][0].total_cmp(&pts[*b.1][0])) else { return Err(no_bridge()) };
     let mp = pts[m];
-    let Some((x, i)) = ray_hit(pts, ring, mp) else { return Err(no_bridge()) };
+    let Some((_, i)) = ray_hit(pts, ring, mp) else { return Err(no_bridge()) };
     let (a, b) = (ring[i], ring[(i + 1) % n]);
     // Candidate: the edge endpoint with the larger x.
     let mut cand = if pts[a][0] > pts[b][0] { (i, a) } else { ((i + 1) % n, b) };
-    let ip = [x, mp[1]];
     // Reflex ring vertices inside triangle (M, I, P) block the view: take the one with the
-    // smallest angle to the ray (closest on ties).
+    // smallest angle to the ray (closest on ties). I lies on the ray and on edge a-b, and P is an
+    // end of that edge, so the triangle is tested from M, P and the edge's line without rounding
+    // I to a coordinate: it lies above the ray when P does (P is then b, and the corners run M, I,
+    // P counterclockwise) and below it otherwise (P is a, and they run M, P, I). The triangle
+    // collapses only when P lies on the ray.
     let pp = pts[cand.1];
-    let side = cross(mp, ip, pp);
-    let (t0, t1, t2) = if side >= 0.0 { (mp, ip, pp) } else { (mp, pp, ip) };
+    let side = pp[1] - mp[1];
+    let (pa, pb) = (pts[a], pts[b]);
+    let in_view = |q: P| {
+        let (ray, back) = if side > 0.0 { (q[1] >= mp[1], cross(pp, mp, q)) } else { (q[1] <= mp[1], cross(mp, pp, q)) };
+        ray && back >= 0.0 && cross(pa, pb, q) >= 0.0
+    };
     let mut best_ang = f64::INFINITY;
-    // When the ray reaches P itself (P on the ray), the triangle collapses to a segment of the
-    // ray and nothing between M and P blocks the view: every point of the line would pass the
-    // three cross-product tests, those behind M included.
+    // When P lies on the ray, the triangle collapses to a segment of the ray and nothing between
+    // M and P blocks the view: every point of the line would pass the three tests, those behind M
+    // included.
     for k in (0..n).filter(|_| side != 0.0) {
         let v = ring[k];
         if v == cand.1 {
@@ -384,7 +569,7 @@ fn bridge(pts: &[P], ring: &mut Vec<usize>, h: &[usize], work: &mut Work) -> Res
         let prev = pts[ring[(k + n - 1) % n]];
         let next = pts[ring[(k + 1) % n]];
         let reflex = cross(prev, q, next) <= 0.0;
-        if reflex && in_triangle(q, t0, t1, t2) {
+        if reflex && in_view(q) {
             let ang = (q[1] - mp[1]).abs().atan2(q[0] - mp[0]);
             let d = (q[0] - mp[0]).hypot(q[1] - mp[1]);
             let cd = (pts[cand.1][0] - mp[0]).hypot(pts[cand.1][1] - mp[1]);
@@ -510,6 +695,18 @@ mod tests {
             start += n;
         }
         assert_eq!(pts.len() as u32, start);
+    }
+
+    #[test]
+    fn signed_area_does_not_depend_on_the_start_vertex() {
+        let l = 3.0 * 2f64.powi(51);
+        let c = [[0.0, 0.0], [l, 0.0], [l, 1.0], [0.375, 2f64.powi(-53)], [0.0, 1.0]];
+        let first = signed_area(&c);
+        for k in 1..c.len() {
+            let mut r = c;
+            r.rotate_left(k);
+            assert_eq!(signed_area(&r), first, "start vertex {k}");
+        }
     }
 
     #[test]
@@ -695,6 +892,107 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(signed_area(&tri), -1e20, "{tri:?}");
             tri.rotate_left(1);
+        }
+    }
+
+    #[test]
+    fn signed_area_keeps_terms_that_round_to_cancel() {
+        // Seen from (-L, 0) the two nonzero terms are L - 1 and -L - 1, which round to L and -L.
+        let l = 2f64.powi(60);
+        let c = [[-l, 0.0], [0.0, 1.0], [1.0, 2.0], [1.0, 1.0]];
+        for k in 0..4 {
+            let mut r = c.to_vec();
+            r.rotate_left(k);
+            assert_eq!(signed_area(&r), -2.0, "{r:?}");
+        }
+        // Points on one line still have no area.
+        assert_eq!(signed_area(&[[-l, 0.0], [0.0, 1.0], [l, 2.0]]), 0.0);
+        assert_eq!(signed_area(&[[0.0, 0.0], [1.0, 1.0], [3.0, 3.0], [2.0, 2.0]]), 0.0);
+        let k = 2f64.powi(511);
+        let mut large = [[0.0, 0.0], [2.0 * k, 0.0], [k, k], [2.0 * k, 3.0 * k]];
+        assert_eq!(signed_area(&large), 3.0 * (k * k));
+        large.reverse();
+        assert_eq!(signed_area(&large), -3.0 * (k * k));
+        assert_eq!(signed_area(&[[0.0, 0.0], [k, k], [2.0 * k, 2.0 * k]]), 0.0);
+    }
+
+    #[test]
+    fn small_holes_in_a_large_outline_triangulate() {
+        let l = 2f64.powi(60);
+        let outer = [[8.0, 4.0], [0.0, l], [-l, 0.0], [7.0 * l, -4.0 * l]];
+        let holes: [&[P]; 3] =
+            [&[[-4.0, 3.0], [-4.0, 6.0], [-2.0, 3.0]], &[[2.0, 2.0], [2.0, 4.0], [4.0, 2.0]], &[[8.0, 0.0], [8.0, 2.0], [11.0, 2.0]]];
+        assert!(triangulate(&outer, &holes, &Limits::default()).is_ok());
+    }
+
+    #[test]
+    fn a_bridge_does_not_cross_a_notch_far_from_the_hole() {
+        // The ray from (1, 4) reaches the edge (-L, -L)-(L, L) at (4, 4), which rounds back to the
+        // ray's start; the reflex corner (3, 5) blocks the view of (L, L).
+        let l = 2f64.powi(60);
+        let outer = [[-l, -l], [l, l], [l / 2.0, l], [3.0, 5.0], [0.0, l], [-2.0 * l, l]];
+        let hole = [[0.0, 3.0], [0.0, 4.0], [1.0, 4.0]];
+        let tris = triangulate(&outer, &[&hole], &Limits::default()).unwrap();
+        let (corner, m) = (1u32, 8u32);
+        assert!(!tris.iter().any(|t| t.contains(&corner) && t.contains(&m)), "{tris:?}");
+    }
+
+    #[test]
+    fn competing_ray_hits_normalize_each_edge_height() {
+        let (l, s, h) = (2f64.powi(60), 2f64.powi(-300), 2f64.powi(-1000));
+        let outer = [[-l, -l * s], [l / 32.0, (l / 32.0 - 16.0) * s], [9.0, 2.0 * h], [9.0, -h], [8.0, -h], [8.0, 2.0 * h]];
+        let start = [4.0, 0.0];
+        assert!(ray_hit_side(outer[4], outer[5], outer[0], outer[1], start[1]) > 0.0);
+        assert!(ray_hit_side(outer[0], outer[1], outer[4], outer[5], start[1]) < 0.0);
+        let mut ring: Vec<usize> = (0..outer.len()).collect();
+        for _ in 0..outer.len() {
+            let (_, hit) = ray_hit(&outer, &ring, start).unwrap();
+            assert_eq!((ring[hit], ring[(hit + 1) % ring.len()]), (4, 5));
+            ring.rotate_left(1);
+        }
+    }
+
+    #[test]
+    fn competing_ray_hits_keep_small_vertical_weight_bits() {
+        let a = [0.0, -11.0 * 2f64.powi(-877)];
+        let b = [2f64.powi(400), 1.5 * 2f64.powi(200)];
+        let x = (7.0 / 8.0) * 2f64.powi(-674);
+        let (c, d) = ([x, -1.0], [x, 1.0]);
+        assert!(ray_hit_side(a, b, c, d, 0.0) < 0.0);
+        assert!(ray_hit_side(c, d, a, b, 0.0) > 0.0);
+    }
+
+    #[test]
+    fn competing_ray_hits_keep_products_below_the_subnormal_range() {
+        let a = [0.0, -2f64.powi(-600)];
+        let b = [f64::from_bits(1), 1.0];
+        let (c, d) = ([0.0, -1.0], [0.0, 1.0]);
+        assert!(ray_hit_side(a, b, c, d, 0.0) < 0.0);
+        assert!(ray_hit_side(c, d, a, b, 0.0) > 0.0);
+    }
+
+    #[test]
+    fn competing_ray_hits_keep_the_bridge_in_front_of_the_nearer_notch() {
+        let l = 2f64.powi(60);
+        let outer = [[-l, -l], [l, l], [l / 2.0, l], [9.0, 19.0], [9.0, 12.0], [8.0, 12.0], [8.0, 19.0], [0.0, l], [-2.0 * l, l]];
+        let hole = [[2.0, 15.0], [2.0, 16.0], [4.0, 16.0]];
+        for scale in [1.0, 2f64.powi(430)] {
+            let outer = outer.map(|p| p.map(|c| c * scale));
+            let hole = hole.map(|p| p.map(|c| c * scale));
+            let ring: Vec<usize> = (0..outer.len()).collect();
+            let (_, hit) = ray_hit(&outer, &ring, hole[2]).unwrap();
+            assert_eq!((outer[hit], outer[(hit + 1) % outer.len()]), (outer[5], outer[6]));
+            let tris = triangulate(&outer, &[&hole], &Limits::default()).unwrap();
+            let pts: Vec<P> = outer.iter().chain(&hole).copied().collect();
+            assert_edges_covered(&pts, &[&outer, &hole], &tris);
+            let m = (pts.len() - 1) as u32;
+            for tri in &tris {
+                if tri.contains(&m) {
+                    for &v in tri.iter().filter(|&&v| v != m) {
+                        assert!(!segments_cross(pts[m as usize], pts[v as usize], outer[5], outer[6]), "{tri:?}");
+                    }
+                }
+            }
         }
     }
 
