@@ -92,29 +92,22 @@ fn texels(width: u32, height: u32, limits: &Limits) -> Result<usize> {
 }
 
 impl UvGBuffer {
-    /// Rasterize the triangles of material `material` at `width × height`, each side clamped to
-    /// `1..=8192` (the default [`Limits::max_gbuffer_side`]). When the mesh is over another
-    /// default [`Limits`] field, is invalid ([`UvGBuffer::try_new`]) or the memory for that size
-    /// cannot be reserved, the buffer is 1 × 1 and uncovered.
-    pub fn new(mesh: &Mesh, material: usize, width: u32, height: u32) -> UvGBuffer {
-        let side = Limits::default().max_gbuffer_side;
-        let (w, h) = (width.clamp(1, side), height.clamp(1, side));
-        UvGBuffer::try_new(mesh, material, w, h, &Limits::default()).unwrap_or_else(|_| UvGBuffer {
-            width: 1,
-            height: 1,
-            tri: vec![NO_TRI],
-            bary: vec![[0.0; 2]],
-            overlaps: 0,
-        })
+    /// Rasterize the triangles of material `material` at `width × height`: [`UvGBuffer::try_new`]
+    /// with the default [`Limits`]. A side of 0 or above 8,192 (the default
+    /// [`Limits::max_gbuffer_side`]), a mesh over another default limit or one that
+    /// [`UvGBuffer::try_new`] rejects, and memory that cannot be reserved are errors.
+    pub fn new(mesh: &Mesh, material: usize, width: u32, height: u32) -> Result<UvGBuffer> {
+        UvGBuffer::try_new(mesh, material, width, height, &Limits::default())
     }
 
-    /// [`UvGBuffer::new`] with the size checked against `limits` instead of clamped: a zero
-    /// side is an error. The mesh's vertex and triangle counts and the rasterizer's work and band
+    /// [`UvGBuffer::new`] with the size checked against `limits`: a zero side is an error. The mesh's vertex and triangle counts and the rasterizer's work and band
     /// lists are checked before the texel buffers are reserved. An index count that is not a
     /// multiple of 3, a submesh of the material that does not start and end on a triangle
     /// boundary inside the index buffer, and a corner of the material's triangles without a
     /// vertex, a finite UV, a normal or a tangent, or with a non-finite position, normal or
-    /// tangent, are `Invalid`, so every covered texel has a [`UvGBuffer::surface`].
+    /// tangent, are `Invalid`, so every covered texel has a [`UvGBuffer::surface`]. A corner of
+    /// the material's triangles more than 1e18 texels from the UV origin on either axis is
+    /// `Invalid` as well.
     /// [`UvGBuffer::from_slices`] needs only the UVs.
     pub fn try_new(mesh: &Mesh, material: usize, width: u32, height: u32, limits: &Limits) -> Result<UvGBuffer> {
         let n = texels(width, height, limits)?;
@@ -153,8 +146,9 @@ impl UvGBuffer {
     }
 
     /// Rasterize every triangle of `indices` over `uvs` at `width × height`. The size, the
-    /// triangle count, every index and every UV (finite) are checked first, and the
-    /// rasterizer's work and band lists before the texel buffers are reserved.
+    /// triangle count, every index and every UV (finite) are checked first; a triangle corner
+    /// more than 1e18 texels from the UV origin on either axis is `Invalid`. The rasterizer's
+    /// work and band lists are checked before the texel buffers are reserved.
     pub fn from_slices(uvs: &[[f32; 2]], indices: &[u32], width: u32, height: u32, limits: &Limits) -> Result<UvGBuffer> {
         let n = texels(width, height, limits)?;
         check_limit("vertex count", uvs.len(), limits.max_vertices)?;
@@ -265,6 +259,12 @@ impl Bins {
         for t in triangles() {
             visited = visited.saturating_add(1);
             check_limit("triangle count", visited, limits.max_triangles)?;
+            // A corner past the coordinate range would leave the triangle out of the buffer.
+            if let Some(c) = corners(indices, t)
+                && c.iter().filter_map(|&v| uvs.get(v)).any(|uv| (uv.as_dvec2() * size).abs().max_element() > MAX_TEXEL_COORDINATE)
+            {
+                return Err(MeshOpsError::Invalid(format!("triangle {t} has a corner more than 1e18 texels from the UV origin")));
+            }
             let Some((_, _, [x0, x1, y0, y1])) = texel_triangle(uvs, indices, t, size) else { continue };
             work = add_within("G-buffer work", work, u64::from(x1 - x0) * u64::from(y1 - y0), limits.max_gbuffer_work)?;
             let reach = band_range(y0, y1);
@@ -424,7 +424,7 @@ mod tests {
             "m",
         )
         .unwrap();
-        let g = UvGBuffer::new(&m, 0, 8, 8);
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
         for y in 0..8u32 {
             for x in 0..8u32 {
                 let inside = (x as f32 + 0.5) <= (y as f32 + 0.5);
@@ -438,7 +438,7 @@ mod tests {
     fn overlapping_and_degenerate_triangles() {
         let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), Vec2::new(0.5, 0.5)];
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], None, uv, vec![0, 1, 2, 0, 1, 2, 0, 3, 3], "m").unwrap();
-        let g = UvGBuffer::new(&m, 0, 16, 16);
+        let g = UvGBuffer::new(&m, 0, 16, 16).unwrap();
         assert!(g.overlaps > 0);
         assert!(g.covered_count() > 0);
     }
@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn sphere_surface_lies_on_the_sphere() {
         let m = primitives::sphere(2.0, 64, 32);
-        let g = UvGBuffer::new(&m, 0, 128, 128);
+        let g = UvGBuffer::new(&m, 0, 128, 128).unwrap();
         assert!(g.covered_count() > 128 * 128 * 9 / 10, "{}", g.covered_count());
         for i in (0..g.tri.len()).step_by(97) {
             if let Some(s) = g.surface(&m, i) {
@@ -504,16 +504,29 @@ mod tests {
         for (w, h) in [(u32::MAX, u32::MAX), (l.max_gbuffer_side + 1, 1), (1, 0), (0, 1)] {
             assert!(UvGBuffer::try_new(&m, 0, w, h, &l).is_err(), "{w} × {h}");
             assert!(UvGBuffer::from_slices(&[[0.0, 0.0]; 3], &[0, 1, 2], w, h, &l).is_err(), "{w} × {h}");
+            // `new` reports the same errors instead of returning a placeholder buffer.
+            let r: Result<UvGBuffer> = UvGBuffer::new(&m, 0, w, h);
+            assert!(r.is_err(), "{w} × {h}");
         }
         let few = Limits { max_gbuffer_texels: 63, ..l };
         assert!(UvGBuffer::try_new(&m, 0, 8, 8, &few).is_err());
-        // The infallible form clamps each side.
-        let g = UvGBuffer::new(&m, 0, u32::MAX, 0);
-        assert_eq!((g.width, g.height, g.tri.len()), (l.max_gbuffer_side, 1, l.max_gbuffer_side as usize));
-        // The checked forms rasterize as the clamped one does.
-        assert_eq!(UvGBuffer::try_new(&m, 0, 16, 16, &l).unwrap(), UvGBuffer::new(&m, 0, 16, 16));
+        // The checked forms rasterize as `new` does.
+        assert_eq!(UvGBuffer::try_new(&m, 0, 16, 16, &l).unwrap(), UvGBuffer::new(&m, 0, 16, 16).unwrap());
         let uvs: Vec<[f32; 2]> = m.uvs.iter().map(|uv| uv.to_array()).collect();
-        assert_eq!(UvGBuffer::from_slices(&uvs, &m.indices, 16, 16, &l).unwrap(), UvGBuffer::new(&m, 0, 16, 16));
+        assert_eq!(UvGBuffer::from_slices(&uvs, &m.indices, 16, 16, &l).unwrap(), UvGBuffer::new(&m, 0, 16, 16).unwrap());
+    }
+
+    #[test]
+    fn gbuffer_rejects_triangles_past_the_coordinate_range() {
+        // This triangle covers the center of a 1 × 1 buffer, but its corners are past the range
+        // the rasterizer draws, so the buffer would be empty without reporting it.
+        let far = 1e19_f32;
+        let r = UvGBuffer::from_slices(&[[0.0, 0.0], [far, 0.0], [0.0, far]], &[0, 1, 2], 1, 1, &Limits::default());
+        assert!(matches!(r, Err(MeshOpsError::Invalid(_))), "{r:?}");
+        let mut m = primitives::plane(1.0, 1);
+        m.uvs[1] = Vec2::new(far, 0.0);
+        let r = UvGBuffer::try_new(&m, 0, 1, 1, &Limits::default());
+        assert!(matches!(r, Err(MeshOpsError::Invalid(_))), "{r:?}");
     }
 
     #[test]
@@ -542,13 +555,13 @@ mod tests {
     }
 
     #[test]
-    fn gbuffer_skips_triangles_whose_texel_coordinates_overflow() {
+    fn gbuffer_rejects_triangles_whose_texel_coordinates_overflow() {
         let l = Limits::default();
-        // Corners that become infinite in texels, and corners whose products overflow.
+        // Corners that become infinite in texels, and corners whose products overflow, are an
+        // error rather than a buffer without the triangle.
         for far in [1e38f32, 1e30] {
-            let g = UvGBuffer::from_slices(&[[far, 0.0], [-far, 0.0], [0.0, far]], &[0, 1, 2], 8, 8, &l).unwrap();
-            assert_eq!(g.covered_count(), 0, "{far}");
-            assert!(g.bary.iter().flatten().all(|w| w.is_finite()), "{far}");
+            let r = UvGBuffer::from_slices(&[[far, 0.0], [-far, 0.0], [0.0, far]], &[0, 1, 2], 8, 8, &l);
+            assert!(matches!(r, Err(MeshOpsError::Invalid(_))), "{far}: {r:?}");
         }
         // A large triangle within reach covers every texel with weights that add up to one.
         let g = UvGBuffer::from_slices(&[[-1e6, -1e6], [1e6, -1e6], [0.0, 1e6]], &[0, 1, 2], 8, 8, &l).unwrap();
@@ -630,7 +643,7 @@ mod tests {
         let few_vertices = Limits { max_vertices: v - 1, ..l };
         assert_eq!(too_large(UvGBuffer::try_new(&m, 0, 16, 16, &few_vertices)), Some(("vertex count", v as u64, v as u64 - 1)));
         let exact = Limits { max_vertices: v, max_triangles: t, ..l };
-        assert_eq!(UvGBuffer::try_new(&m, 0, 16, 16, &exact).unwrap(), UvGBuffer::new(&m, 0, 16, 16));
+        assert_eq!(UvGBuffer::try_new(&m, 0, 16, 16, &exact).unwrap(), UvGBuffer::new(&m, 0, 16, 16).unwrap());
         // Submeshes that list the same triangles again count every time they are visited.
         let mut twice = m.clone();
         twice.submeshes.push(twice.submeshes[0].clone());
@@ -648,16 +661,12 @@ mod tests {
             [2.0, 2.0],
             [3.0, 2.0],
             [2.0, 3.0],
-            // Infinite once scaled to texels.
-            [1e38, 0.0],
-            [-1e38, 0.0],
-            [0.0, 1e38],
             // A triangle over the whole image whose box is clipped to its 64 texels.
             [-1.0, -1.0],
             [3.0, -1.0],
             [-1.0, 3.0],
         ];
-        let indices: Vec<u32> = (0..12).collect();
+        let indices: Vec<u32> = (0..9).collect();
         let l = Limits::default();
         let under = Limits { max_gbuffer_work: 67, ..l };
         assert_eq!(too_large(UvGBuffer::from_slices(&uvs, &indices, 8, 8, &under)), Some(("G-buffer work", 68, 67)));

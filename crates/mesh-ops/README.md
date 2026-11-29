@@ -59,7 +59,9 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   numbered in order of first appearance.
 - **UV G-buffer.** `UvGBuffer` records, for each texel of one material's UV space, the triangle
   and barycentrics under the texel center; `surface_at` turns them into a position, normal and
-  tangent frame. A triangle with a corner more than 1e18 texels from the UV origin is skipped.
+  tangent frame. A triangle with a corner more than 1e18 texels from the UV origin is an
+  `Invalid` error. `UvGBuffer::new` is `UvGBuffer::try_new` with the default limits and returns
+  its errors.
   A texel center counts as inside a triangle when it is no more than 1e-6 texel outside each
   edge, plus the `f64` rounding of the edge function at the triangle's coordinates, and at most
   1e-3 of the triangle's smallest height.
@@ -155,7 +157,7 @@ Without `parallel` the crate builds for `wasm32-unknown-unknown`.
 | `max_vertices` | 20,000,000 | every slice function, `flat_normals` and `Mesh::try_flat_normals` (input and output: one vertex per index), `try_subdivided`, the `try_` primitives (also after their tangents split vertices), `UvGBuffer::try_new`, `unwrap::auto_unwrap` (input and output), `Mesh::map_material_uvs` (the mesh's vertices and the copies of the vertices it shares with other materials) |
 | `max_triangles` | 20,000,000 | the same except `auto_unwrap`, and `Bvh::from_slices`; the UV G-buffer also counts a triangle again each time another submesh of the material lists it; `Mesh::wire_edges`, `Mesh::uv_seam_edges`, `Mesh::uv_tiles` and `Mesh::map_material_uvs` count the triangles the submeshes list in the same way |
 | `max_segments` | 2,048 | the `try_` primitives (segments, rings or subdivisions along one direction; a count under the primitive's minimum is `Invalid`, and the builders without `try_` raise it; a box face has 12, or 22 with a bevel) |
-| `max_gbuffer_side` | 8,192 | `UvGBuffer::try_new`, `UvGBuffer::from_slices`; `UvGBuffer::new` clamps each side to `1..=8192` |
+| `max_gbuffer_side` | 8,192 | `UvGBuffer::try_new`, `UvGBuffer::from_slices`, and `UvGBuffer::new` with these defaults |
 | `max_gbuffer_texels` | 2^26 (8,192 × 8,192) | the same |
 | `max_gbuffer_work` | 2^32 | the same: the texels the rasterizer visits, summed over each triangle's bounding box clipped to the buffer |
 | `max_gbuffer_bin_entries` | 2^26 | the same: one entry per triangle for each band of 32 rows its clipped box reaches |
@@ -173,9 +175,8 @@ and the unwrap functions reserve their working memory and their results as they 
 the grouping and `extrude` reserve their points, rings and triangles before filling them; `extrude`
 counts its output and checks it against `max_vertices` and `max_triangles` before it builds. Each
 returns `MeshOpsError::OutOfMemory` when a reservation fails. `Bvh::new` then returns an empty
-tree, `UvGBuffer::new` a 1 × 1 uncovered buffer, and `compute_normals` and `compute_tangents`
-leave the mesh unchanged. `UvGBuffer::new` also returns that buffer when the input is over a
-default limit. The UV G-buffer checks its work and band entries in a first pass over the
+tree, and `compute_normals` and `compute_tangents` leave the mesh unchanged. `UvGBuffer::new`
+returns the error. The UV G-buffer checks its work and band entries in a first pass over the
 triangles, before it reserves its band lists (in one piece) or its texel buffers, so a request
 over those limits returns `MeshOpsError::TooLarge`. The working memory of the `mikktspace` crate
 is allocated inside it and is not reserved this way; it is a fixed multiple of the input the
@@ -219,7 +220,7 @@ For both apps:
 | `Mesh::append` with a mismatched attribute | the missing normals, UVs or tangents are filled in; `try_append` returns an error on overflow or a bad index |
 | `Mesh::append` with submeshes and no material list on either side | that side gets one unnamed material |
 | `Mesh::uv_tiles` with a UV centroid whose tile is outside the `i32` range | `Invalid`, not a saturated tile |
-| `UvGBuffer::try_new` with a trailing index, or a corner of the material's triangles without a vertex, a finite UV, a normal or a tangent, or with a non-finite position, normal or tangent | `Invalid`, not a buffer without those triangles; `UvGBuffer::new` returns the 1 × 1 uncovered buffer |
+| `UvGBuffer::try_new` with a trailing index, or a corner of the material's triangles without a vertex, a finite UV, a normal or a tangent, or with a non-finite position, normal or tangent | `Invalid`, not a buffer without those triangles; `UvGBuffer::new` returns the same error |
 | `Mesh::append` with a trailing index, a submesh that does not start and end on a triangle, or a submesh whose material is not listed | `try_append` returns `Invalid`, and `append` leaves the mesh unchanged |
 | `Mesh::validate` | also rejects a submesh that does not start and end on a triangle, and a non-finite normal, UV, tangent or color |
 | `Mesh::subdivided` with an invalid mesh | returns a copy; `try_subdivided` returns the error |

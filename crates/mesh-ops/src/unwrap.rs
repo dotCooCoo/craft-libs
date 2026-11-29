@@ -719,7 +719,7 @@ mod tests {
         assert!(charts >= 1);
         m.validate().unwrap();
         assert!(m.uvs.iter().all(|uv| (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y)));
-        let g = UvGBuffer::new(&m, 0, 512, 512);
+        let g = UvGBuffer::new(&m, 0, 512, 512).unwrap();
         let covered = g.covered_count() as f32;
         let coverage = covered / (512.0 * 512.0);
         assert!(coverage > min_coverage, "coverage {coverage} with {charts} charts");
@@ -743,7 +743,7 @@ mod tests {
         ball.uvs.clear();
         auto_unwrap(&mut ball, 2.0, 1024).unwrap();
         for m in 0..ball.materials.len() {
-            let g = UvGBuffer::new(&ball, m, 512, 512);
+            let g = UvGBuffer::new(&ball, m, 512, 512).unwrap();
             assert!((g.overlaps as f32) < g.covered_count() as f32 * 0.005 + 1.0, "material {m}: {} overlaps", g.overlaps);
         }
     }
@@ -949,7 +949,7 @@ mod tests {
         m.submeshes = (0..64u32).map(|i| crate::SubMesh { name: format!("m{i}"), material: i as usize, start: i * 3, count: 3 }).collect();
         assert_eq!(auto_unwrap(&mut m, 4.0, 128).unwrap(), 64);
         for mat in 0..64 {
-            let g = UvGBuffer::new(&m, mat, 64, 64);
+            let g = UvGBuffer::new(&m, mat, 64, 64).unwrap();
             assert!(g.covered_count() > 64 * 64 / 8, "material {mat}: {}", g.covered_count());
         }
     }
