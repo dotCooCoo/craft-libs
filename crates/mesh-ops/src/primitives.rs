@@ -192,7 +192,8 @@ fn clamped(count: usize, min: usize) -> usize {
     count.max(min).min(Limits::default().max_segments)
 }
 
-/// UV sphere of `radius` around the origin, with at least 3 segments and 2 rings.
+/// UV sphere of `radius` around the origin, with at least 3 segments and 2 rings. The seam
+/// endpoints have identical positions at each ring. Vertices at each pole share one position.
 pub fn sphere(radius: f32, segments: usize, rings: usize) -> Mesh {
     try_sphere(radius, clamped(segments, 3), clamped(rings, 2), &Limits::default()).unwrap_or_else(|_| empty("Sphere"))
 }

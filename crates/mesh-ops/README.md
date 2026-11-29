@@ -68,7 +68,10 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   error for a non-finite or non-positive size, a size so large that a coordinate overflows `f32`,
   a box whose doubled half size overflows `f32`, a box bevel outside 0 to 95% of the smallest half
   size, or a segment count over `Limits::max_segments`; the other forms clamp the segment count and
-  return an empty mesh for an invalid size.
+  return an empty mesh for an invalid size. Sphere and torus seam endpoints have identical
+  positions and keep distinct UV endpoints. Cylinder caps share exact rim positions with the
+  side, and rounded-box faces share exact boundary positions. Lathe profile lengths and
+  directions are computed in `f64` before the UVs and normals are stored as `f32`.
 - **BVH** (feature `bvh`). Binned SAH on all three axes, with a median split on the widest
   centroid axis when no split beats a leaf. Closest-hit, any-hit and filtered ray casts, the
   nearest point within a distance, and box queries. Triangles with a non-finite corner are left

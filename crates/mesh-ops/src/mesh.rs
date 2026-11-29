@@ -465,7 +465,9 @@ impl Mesh {
     }
 
     /// Edges where the UV layout splits: two triangles meet there in 3D but not in UV space, per
-    /// material in `0..materials.len().max(1)`. The triangles the submeshes list (a triangle
+    /// material in `0..materials.len().max(1)`. An edge between two vertices at one position is
+    /// not listed, and a triangle with two corners at one position connects its two other edges
+    /// in UV space, as the corners of a pole row do. The triangles the submeshes list (a triangle
     /// counts again for each submesh that lists it) over [`Limits::max_triangles`] are
     /// `TooLarge`.
     pub fn uv_seam_edges(&self, limits: &Limits) -> Result<Vec<Vec<(u32, u32)>>> {
@@ -475,22 +477,35 @@ impl Mesh {
         let mut seams: Vec<Vec<(u32, u32)>> = try_filled(groups.len(), Vec::new(), "UV seams")?;
         // Match across materials before grouping the lines for texture-set visibility
         let mut sides: std::collections::HashMap<EdgePositions, Vec<(u32, u32, usize)>> = std::collections::HashMap::new();
+        // A triangle with two corners at one position joins its two edges to the third corner in UV space
+        let mut joins: std::collections::HashMap<EdgePositions, Vec<[(u32, u32); 2]>> = std::collections::HashMap::new();
+        let canonical = |from: u32, to: u32, from_bits: [u32; 3], to_bits: [u32; 3]| {
+            if from_bits <= to_bits { ((from_bits, to_bits), (from, to)) } else { ((to_bits, from_bits), (to, from)) }
+        };
         for (material, ranges) in groups.iter().enumerate() {
             for triangle in ranges.iter().cloned().flatten() {
                 let Some(corners) = self.indices.get(triangle * 3..triangle * 3 + 3) else { continue };
+                let Some(corner_bits) =
+                    corners.iter().map(|&corner| self.positions.get(corner as usize).map(|p| bits(*p))).collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
 
-                for (from, to) in [(corners[0], corners[1]), (corners[1], corners[2]), (corners[2], corners[0])] {
-                    let (Some(from_position), Some(to_position)) = (self.positions.get(from as usize), self.positions.get(to as usize)) else {
-                        continue;
-                    };
-
-                    let (from_bits, to_bits) = (bits(*from_position), bits(*to_position));
-                    // An edge between two vertices at one position, such as the pole of a UV
-                    // sphere with a triangle without area per cell, has no length to split along.
-                    if from_bits == to_bits {
+                for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                    // An edge between two vertices at one position has no length to draw
+                    if corner_bits[a] == corner_bits[b] {
+                        let c = 3 - a - b;
+                        if corner_bits[c] != corner_bits[a] {
+                            let (edge, first) = canonical(corners[a], corners[c], corner_bits[a], corner_bits[c]);
+                            let (_, second) = canonical(corners[b], corners[c], corner_bits[b], corner_bits[c]);
+                            reserved(joins.try_reserve(1), "UV seams")?;
+                            let list = joins.entry(edge).or_default();
+                            reserved(list.try_reserve(1), "UV seams")?;
+                            list.push([first, second]);
+                        }
                         continue;
                     }
-                    let (edge, pair) = if from_bits <= to_bits { ((from_bits, to_bits), (from, to)) } else { ((to_bits, from_bits), (to, from)) };
+                    let (edge, pair) = canonical(corners[a], corners[b], corner_bits[a], corner_bits[b]);
                     reserved(sides.try_reserve(1), "UV seams")?;
                     let list = sides.entry(edge).or_default();
                     reserved(list.try_reserve(1), "UV seams")?;
@@ -500,10 +515,28 @@ impl Mesh {
         }
 
         let uv = |index: u32| self.uvs.get(index as usize).copied();
-        for pairs in sides.into_values() {
-            let Some(&(first_from, first_to, _)) = pairs.first() else { continue };
+        for (edge, pairs) in sides {
+            // Group the UV layouts of this edge, joining the layouts a collapsed triangle connects
+            let mut layouts = Vec::new();
+            for &(from, to, _) in &pairs {
+                if !layouts.contains(&(uv(from), uv(to))) {
+                    layouts.push((uv(from), uv(to)));
+                }
+            }
+            let mut group: Vec<usize> = (0..layouts.len()).collect();
+            for [first, second] in joins.get(&edge).into_iter().flatten() {
+                let find = |(from, to): (u32, u32)| layouts.iter().position(|layout| *layout == (uv(from), uv(to)));
+                if let (Some(first), Some(second)) = (find(*first), find(*second)) {
+                    let (kept, merged) = (group[first], group[second]);
+                    for g in &mut group {
+                        if *g == merged {
+                            *g = kept;
+                        }
+                    }
+                }
+            }
 
-            if pairs.iter().any(|&(from, to, _)| (uv(from), uv(to)) != (uv(first_from), uv(first_to))) {
+            if group.iter().any(|&g| g != group[0]) {
                 for (from, to, material) in pairs {
                     if let Some(edges) = seams.get_mut(material) {
                         reserved(edges.try_reserve(1), "UV seams")?;
@@ -1826,8 +1859,14 @@ mod tests {
         fan.submeshes = vec![SubMesh { name: "m".into(), material: 0, start: 0, count: 9 }];
         let seams = fan.uv_seam_edges(&Limits::default()).unwrap();
         assert!(seams[0].iter().all(|&(from, to)| fan.positions[from as usize] != fan.positions[to as usize]), "{seams:?}");
-        // Edges 0-4, 1-4 and 2-4 join the same positions with different UVs.
-        assert_eq!(seams, vec![vec![(0, 4), (1, 4), (2, 4)]]);
+        // Edges 0-4, 1-4 and 2-4 join the same positions with different UVs, but the triangles
+        // 0-4-1 and 1-4-2 have two corners at the pole and connect them in UV space, as the
+        // corners of a pole row do, so none of them is a seam.
+        assert_eq!(seams, vec![Vec::<(u32, u32)>::new()]);
+        // Without the triangles that connect them, the three layouts of the edge are a seam.
+        fan.indices = vec![0, 3, 4, 2, 4, 3];
+        fan.submeshes[0].count = 6;
+        assert_eq!(fan.uv_seam_edges(&Limits::default()).unwrap(), vec![vec![(0, 3), (0, 4), (2, 3), (2, 4)]]);
     }
 
     #[test]
