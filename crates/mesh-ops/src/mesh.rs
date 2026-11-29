@@ -485,6 +485,11 @@ impl Mesh {
                     };
 
                     let (from_bits, to_bits) = (bits(*from_position), bits(*to_position));
+                    // An edge between two vertices at one position, such as the pole of a UV
+                    // sphere with a triangle without area per cell, has no length to split along.
+                    if from_bits == to_bits {
+                        continue;
+                    }
                     let (edge, pair) = if from_bits <= to_bits { ((from_bits, to_bits), (from, to)) } else { ((to_bits, from_bits), (to, from)) };
                     reserved(sides.try_reserve(1), "UV seams")?;
                     let list = sides.entry(edge).or_default();
@@ -1746,6 +1751,12 @@ mod tests {
         a.append(&m);
         assert_eq!(a.diagonals, vec![0, 0b100, 0b001]);
         assert_eq!(crate::primitives::plane(1.0, 2).wire_edges(&l).unwrap()[0].len(), 12, "a 2×2 grid of quads has 12 edges");
+        // Subdividing hides both halves of the diagonal and nothing else: 16 edges less 2.
+        let sub = m.try_subdivided(&l).unwrap();
+        assert_eq!(sub.diagonals.len(), sub.triangle_count());
+        let edges = &sub.wire_edges(&l).unwrap()[0];
+        assert_eq!(edges.len(), 14);
+        assert!(edges.iter().all(|&(a, b)| !matches!((a, b), (0, 6) | (2, 6))), "diagonal halves {edges:?}");
     }
 
     #[test]
@@ -1779,6 +1790,44 @@ mod tests {
         mesh.indices[3] = 4;
         assert_eq!(mesh.positions[0], mesh.positions[4]);
         assert_eq!(mesh.uv_seam_edges(&Limits::default()).unwrap(), vec![vec![(0, 2), (2, 4)]]);
+    }
+
+    #[test]
+    fn uv_seams_skip_edges_between_vertices_at_one_position() {
+        let (segments, rings) = (3, 2);
+        let mesh = crate::primitives::try_sphere(1.0, segments, rings, &Limits::default()).unwrap();
+        let seams = mesh.uv_seam_edges(&Limits::default()).unwrap();
+        assert!(
+            seams[0].iter().all(|&(from, to)| mesh.positions[from as usize] != mesh.positions[to as usize]),
+            "zero-length seam edges at a pole: {seams:?}"
+        );
+        // Each cell at a pole is one triangle with its own copy of the pole, so the edges from the
+        // pole are seams. Off the poles, only the meridian where u = 0 meets u = 1 is a seam.
+        let at_pole = |v: u32| mesh.positions[v as usize].y.abs() == 1.0;
+        let on_meridian = |v: u32| {
+            let p = mesh.positions[v as usize];
+            p.x.abs() < 1e-6 && p.z > 0.0
+        };
+        assert!(
+            !seams[0].is_empty() && seams[0].iter().all(|&(from, to)| at_pole(from) || at_pole(to) || (on_meridian(from) && on_meridian(to))),
+            "{seams:?}"
+        );
+
+        // A pole with a triangle without area in its cell: three copies of the pole, with
+        // different UVs, joined by edges of no length.
+        let pole = Vec3::Y;
+        let (a, b) = (Vec3::X, Vec3::Z);
+        let mut fan = Mesh {
+            positions: vec![pole, pole, pole, a, b],
+            uvs: vec![Vec2::ZERO, Vec2::new(0.5, 0.0), Vec2::X, Vec2::new(0.0, 1.0), Vec2::ONE],
+            indices: vec![0, 3, 4, 0, 4, 1, 1, 4, 2],
+            ..Mesh::default()
+        };
+        fan.submeshes = vec![SubMesh { name: "m".into(), material: 0, start: 0, count: 9 }];
+        let seams = fan.uv_seam_edges(&Limits::default()).unwrap();
+        assert!(seams[0].iter().all(|&(from, to)| fan.positions[from as usize] != fan.positions[to as usize]), "{seams:?}");
+        // Edges 0-4, 1-4 and 2-4 join the same positions with different UVs.
+        assert_eq!(seams, vec![vec![(0, 4), (1, 4), (2, 4)]]);
     }
 
     #[test]
