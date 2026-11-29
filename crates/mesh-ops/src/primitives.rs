@@ -228,15 +228,18 @@ pub fn rounded_box(half: Vec3, bevel: f32) -> Mesh {
     try_rounded_box(half, bevel, &Limits::default()).unwrap_or_else(|_| empty("Box"))
 }
 
-/// [`rounded_box`] with its parameters checked: every half size finite and positive, the bevel
-/// finite (it is clamped to 0..0.95 of the smallest half size). A face has 12 segments along
-/// each axis, or 22 with a bevel, which [`Limits::max_segments`] has to allow.
+/// [`rounded_box`] with its parameters checked: every half size finite and positive with a
+/// finite doubled size, the bevel finite and from 0 to 0.95 of the smallest half size. A face has 12 segments along each axis,
+/// or 22 with a bevel, which [`Limits::max_segments`] has to allow.
 pub fn try_rounded_box(half: Vec3, bevel: f32, limits: &Limits) -> Result<Mesh> {
     for v in half.to_array() {
         positive("box half size", v)?;
     }
-    if !bevel.is_finite() {
-        return Err(MeshOpsError::Invalid(format!("box bevel {bevel} is not finite")));
+    if !(half * 2.0).is_finite() {
+        return Err(MeshOpsError::Invalid(format!("box size {} overflows f32", half * 2.0)));
+    }
+    if !(bevel.is_finite() && bevel >= 0.0 && bevel <= half.min_element() * 0.95) {
+        return Err(MeshOpsError::Invalid(format!("box bevel {bevel} is not from 0 to 95% of the smallest half size")));
     }
     let (in_bevel, between) = box_segments(bevel);
     crate::check_limit("box segments", 2 * in_bevel + between, limits.max_segments)?;
@@ -534,9 +537,9 @@ pub fn try_torus(major: f32, minor: f32, segs: usize, sides: usize, limits: &Lim
     let mut b = Builder::new(limits);
     b.grid(sides, segs, |i, j| {
         let (u, v) = (j as f32 / segs as f32, i as f32 / sides as f32);
-        let phi = u * TAU + PI * 1.5;
-        let theta = v * TAU;
-        let dir = Vec3::new(phi.cos(), 0.0, -phi.sin());
+        // The last column and row repeat the first exactly, so both UV seams close.
+        let theta = (i % sides) as f32 / sides as f32 * TAU;
+        let dir = around(j, segs);
         let n = dir * theta.cos() - Vec3::Y * theta.sin();
         (dir * major + n * minor, n, Vec2::new(u, v))
     });
@@ -976,6 +979,188 @@ pub const BUILTINS: [(&str, &str); 9] = [
 mod tests {
     use super::*;
 
+    #[test]
+    fn lathe_profile_uvs_are_independent_of_height() {
+        let side_range = |mesh: &Mesh| {
+            mesh.uvs
+                .iter()
+                .zip(&mesh.normals)
+                .filter(|(_, normal)| normal.y.abs() < 0.5)
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), (uv, _)| (lo.min(uv.y), hi.max(uv.y)))
+        };
+        let limits = Limits::default();
+        let expected = side_range(&try_cylinder(1.0, 1.0, 16, &limits).unwrap());
+        let actual = side_range(&try_cylinder(1.0, 1e-20, 16, &limits).unwrap());
+        assert!((actual.0 - expected.0).abs() < 1e-6 && (actual.1 - expected.1).abs() < 1e-6, "{actual:?} {expected:?}");
+    }
+
+    #[test]
+    fn tall_cylinders_keep_finite_profile_uvs_and_unit_normals() {
+        let mesh = try_cylinder(1.0, 1e20, 16, &Limits::default()).unwrap();
+        mesh.validate().unwrap();
+        assert!(mesh.uvs.iter().all(|uv| uv.is_finite() && uv.min_element() >= 0.0 && uv.max_element() <= 1.0));
+        assert!(mesh.normals.iter().all(|normal| normal.is_finite() && (normal.length_squared() - 1.0).abs() < 1e-5));
+    }
+
+    #[test]
+    fn accepted_small_box_dimensions_are_preserved() {
+        let limits = Limits::default();
+        let cube = try_cube(1e-7, &limits).unwrap();
+        let (lo, hi) = cube.bounds();
+        assert_eq!(hi - lo, Vec3::splat(1e-7));
+        let half = Vec3::new(5e-8, 2e-7, 3e-7);
+        let mesh = try_rounded_box(half, 0.0, &limits).unwrap();
+        let (lo, hi) = mesh.bounds();
+        assert_eq!((lo, hi), (-half, half));
+    }
+
+    #[test]
+    fn rounded_box_face_boundaries_share_exact_positions() {
+        for (half, bevel) in [(1.038, 0.037), (1e21, 1e20)] {
+            let mut builder = Builder::default();
+            rounded_box_into(&mut builder, Vec3::ZERO, Vec3::splat(half), bevel, UvRect::FULL);
+            assert!(builder.n[0].abs().min_element() > 0.5, "rounded corner normal {:?}, half={half}", builder.n[0]);
+            let key = |p: Vec3| p.to_array().map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+            let mut counts = std::collections::HashMap::new();
+            for &position in &builder.p {
+                *counts.entry(key(position)).or_insert(0usize) += 1;
+            }
+            let side = 23;
+            for face in 0..6 {
+                for row in 0..side {
+                    for column in 0..side {
+                        if row == 0 || column == 0 || row == side - 1 || column == side - 1 {
+                            let position = builder.p[face * side * side + row * side + column];
+                            assert!(counts[&key(position)] >= 2, "unmatched boundary {position:?}, half={half}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cylinder_caps_match_the_wall_at_every_segment_count() {
+        for segments in [3, 6, 7, 32] {
+            let mesh = try_cylinder(1.0, 2.0, segments, &Limits::default()).unwrap();
+            for row in 0..=1 {
+                let (first, last) = (row * (segments + 1), row * (segments + 1) + segments);
+                assert_eq!(mesh.positions[first], mesh.positions[last]);
+                assert_eq!(mesh.normals[first], mesh.normals[last]);
+                assert!(mesh.uvs[first].x < mesh.uvs[last].x);
+            }
+            for y in [-1.0, 1.0] {
+                let wall: Vec<_> = mesh
+                    .positions
+                    .iter()
+                    .zip(&mesh.normals)
+                    .filter_map(|(position, normal)| (position.y == y && normal.y == 0.0).then_some(*position))
+                    .collect();
+                let rim: Vec<_> = mesh
+                    .positions
+                    .iter()
+                    .zip(&mesh.normals)
+                    .filter_map(|(position, normal)| {
+                        (position.y == y && normal.y != 0.0 && position.x * position.x + position.z * position.z > 0.5).then_some(*position)
+                    })
+                    .collect();
+                assert_eq!(rim.len(), segments);
+                assert!(rim.iter().all(|position| wall.contains(position)), "{segments} segments at height {y}: {rim:?} vs {wall:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sphere_poles_use_identical_endpoint_positions() {
+        for segments in [3, 7, 32] {
+            let rings = 8;
+            let mesh = try_sphere(1.0, segments, rings, &Limits::default()).unwrap();
+            for (row, expected) in [(0, Vec3::Y), (rings, -Vec3::Y)] {
+                for column in 0..=segments {
+                    let index = row * (segments + 1) + column;
+                    assert_eq!(mesh.positions[index], expected);
+                    assert_eq!(mesh.normals[index], expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sphere_geometry_closes_its_longitudinal_uv_seam_exactly() {
+        for segments in [3, 7, 32] {
+            let rings = 8;
+            let mesh = try_sphere(1.0, segments, rings, &Limits::default()).unwrap();
+            let width = segments + 1;
+            for row in 0..=rings {
+                let (a, b) = (row * width, row * width + segments);
+                assert_eq!(mesh.positions[a], mesh.positions[b], "seam row {row}");
+                assert_eq!(mesh.normals[a], mesh.normals[b], "seam normal row {row}");
+                assert_eq!((mesh.uvs[a].x, mesh.uvs[b].x), (0.0, 1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn torus_geometry_closes_both_uv_seams_exactly() {
+        for (segs, sides) in [(3, 3), (7, 5), (32, 12)] {
+            let mesh = try_torus(1.0, 0.35, segs, sides, &Limits::default()).unwrap();
+            let width = segs + 1;
+            for row in 0..=sides {
+                let (a, b) = (row * width, row * width + segs);
+                assert_eq!(mesh.positions[a], mesh.positions[b], "u seam row {row}");
+                assert_eq!(mesh.normals[a], mesh.normals[b], "u seam normal row {row}");
+                assert_eq!((mesh.uvs[a].x, mesh.uvs[b].x), (0.0, 1.0));
+            }
+            for col in 0..=segs {
+                let (a, b) = (col, sides * width + col);
+                assert_eq!(mesh.positions[a], mesh.positions[b], "v seam column {col}");
+                assert_eq!(mesh.normals[a], mesh.normals[b], "v seam normal column {col}");
+                assert_eq!((mesh.uvs[a].y, mesh.uvs[b].y), (0.0, 1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_cube_dimensions_do_not_panic() {
+        for size in [-1.0, 0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let result = std::panic::catch_unwind(|| try_cube(size, &Limits::default()));
+            assert!(result.is_ok(), "try_cube({size}) panicked");
+            assert!(result.unwrap().is_err(), "try_cube({size}) must reject invalid dimensions");
+            assert!(std::panic::catch_unwind(|| cube(size)).is_ok(), "cube({size}) panicked");
+        }
+    }
+
+    #[test]
+    fn invalid_rounded_box_dimensions_do_not_panic() {
+        for axis in 0..3 {
+            for value in [-1.0, 0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+                let mut half = Vec3::ONE;
+                half[axis] = value;
+                let result = std::panic::catch_unwind(|| try_rounded_box(half, 0.0, &Limits::default()));
+                assert!(result.is_ok(), "try_rounded_box({half:?}) panicked");
+                assert!(result.unwrap().is_err(), "try_rounded_box({half:?}) must reject invalid dimensions");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_box_bevels_are_rejected_instead_of_clamped() {
+        let limits = Limits::default();
+        for bevel in [-1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.950001] {
+            assert!(try_rounded_box(Vec3::ONE, bevel, &limits).is_err(), "{bevel}");
+        }
+        for bevel in [0.0, 0.95] {
+            assert!(try_rounded_box(Vec3::ONE, bevel, &limits).is_ok(), "{bevel}");
+        }
+        assert!(try_cube(2.0, &limits).is_ok());
+    }
+
+    #[test]
+    fn large_finite_box_extents_keep_generated_positions_finite() {
+        let mesh = try_rounded_box(Vec3::new(1e38, 1.0, 1.0), 0.0, &Limits::default()).unwrap();
+        assert!(mesh.positions.iter().all(|p| p.is_finite()));
+    }
+
     /// Every triangle's winding agrees with its vertex normals, UVs stay in 0..1 (u in 0..max_u),
     /// and the UV mapping is not mirrored (tangent handedness +1).
     fn check(m: &Mesh, max_u: f32) {
@@ -1065,8 +1250,8 @@ mod tests {
             assert!(try_cube(size, &l).is_err(), "{size}");
             assert!(cube(size).uvs.iter().all(|uv| uv.is_finite()));
         }
-        // A negative bevel is clamped to none, as before.
-        assert_eq!(try_rounded_box(Vec3::ONE, -1.0, &l).unwrap(), try_rounded_box(Vec3::ONE, 0.0, &l).unwrap());
+        // A negative bevel is an error, not a box without a bevel.
+        assert!(try_rounded_box(Vec3::ONE, -1.0, &l).is_err());
     }
 
     #[test]
@@ -1074,9 +1259,10 @@ mod tests {
         let l = Limits::default();
         // The torus's two radii pass f32::MAX.
         assert!(try_torus(3e38, 3e38, 16, 8, &l).is_err());
-        // The box's coordinates stay within ±3e38, though its doubled half size passes f32::MAX:
-        // its steps are worked out in f64.
-        let wide = try_rounded_box(Vec3::splat(3e38), 0.0, &l).unwrap();
+        // A box whose doubled half size passes f32::MAX is an error; the widest finite box builds
+        // with finite coordinates, its steps worked out in f64.
+        assert!(try_rounded_box(Vec3::splat(3e38), 0.0, &l).is_err());
+        let wide = try_rounded_box(Vec3::splat(1.7e38), 0.0, &l).unwrap();
         assert!(wide.positions.iter().chain(&wide.normals).all(|v| v.is_finite()));
         assert!(wide.uvs.iter().all(|uv| uv.is_finite()) && wide.tangents.iter().all(|t| t.is_finite()));
         assert_eq!(torus(3e38, 3e38, 16, 8).triangle_count(), 0);

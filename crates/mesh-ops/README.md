@@ -66,7 +66,8 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
 - **Primitives.** `sphere`, `rounded_box`, `cube`, `cylinder`, `torus` and `plane`, and the
   built-in scenes in `primitives::BUILTINS`, all with UVs and tangents. The `try_` forms return an
   error for a non-finite or non-positive size, a size so large that a coordinate overflows `f32`,
-  or a segment count over `Limits::max_segments`; the other forms clamp the segment count and
+  a box whose doubled half size overflows `f32`, a box bevel outside 0 to 95% of the smallest half
+  size, or a segment count over `Limits::max_segments`; the other forms clamp the segment count and
   return an empty mesh for an invalid size.
 - **BVH** (feature `bvh`). Binned SAH on all three axes, with a median split on the widest
   centroid axis when no split beats a leaf. Closest-hit, any-hit and filtered ray casts, the
@@ -220,7 +221,7 @@ For both apps:
 | `Mesh::validate` | also rejects a submesh that does not start and end on a triangle, and a non-finite normal, UV, tangent or color |
 | `Mesh::subdivided` with an invalid mesh | returns a copy; `try_subdivided` returns the error |
 | `primitives::*` with a NaN or negative size | an empty mesh; the `try_` forms return the error |
-| `auto_unwrap` with a non-finite position, normal or color, a bad submesh or colors for some vertices only | an error, with the mesh unchanged |
+| `auto_unwrap` with a non-finite position, normal or color, a bad submesh, a triangle no submesh lists, triangles that are all collinear or colors for some vertices only | an error, with the mesh unchanged |
 | `Bvh::nearest` skips a point exactly `max_dist` away | the point is found |
 | Rays miss a triangle whose two edge lengths multiply to under 1e-12, and a shallow ray across a triangle | the watertight test in `f64` has no cutoff, so the ray hits |
 | The ray test accepts points up to 1e-5 outside each edge | it accepts no point outside the triangle; a ray through an edge two triangles share still hits one of them |
@@ -231,7 +232,7 @@ For both apps:
 | The sphere and the material ball emit a triangle without area in each cell at a pole | one triangle per pole cell |
 | `try_cylinder` accepts a height whose half is 0 in `f32` | an `Invalid` error |
 | `try_torus` builds a tube so thin that its cross-section rounds flat in `f32` | an `Invalid` error; `try_shape` checks its torus the same way |
-| The rounded box overflows `f32` while stepping across a face with a half size above about 1.4e37 | the steps are taken in `f64`; the box builds while its coordinates fit `f32` |
+| The rounded box overflows `f32` while stepping across a face with a half size above about 1.4e37 | the steps are taken in `f64`; the box builds while its doubled half size fits `f32` |
 | `OrbitCamera::orbit` and `pan` can move the eye onto the target far from the origin | the camera is unchanged |
 | `OrbitCamera::ray` inverts the view-projection in `f32`, which loses the direction far from the origin | it inverts it in `f64` |
 | `Mesh::normalize_to` subtracts the center in `f32` | the center and scale are applied in `f64` |
