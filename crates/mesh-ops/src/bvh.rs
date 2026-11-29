@@ -580,6 +580,7 @@ mod tests {
             submeshes: Vec::new(),
             materials: Vec::new(),
             diagonals: Vec::new(),
+            wire_sources: Vec::new(),
         };
 
         let bvh = Bvh::new(&mesh);
@@ -627,6 +628,7 @@ mod tests {
             submeshes: Vec::new(),
             materials: Vec::new(),
             diagonals: Vec::new(),
+            wire_sources: Vec::new(),
         };
 
         let bvh = Bvh::new(&mesh);

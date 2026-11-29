@@ -7,11 +7,21 @@ use crate::{GeomError, Result};
 /// An edge by the bits of its two end positions, the lower one first
 type EdgePositions = ([u32; 3], [u32; 3]);
 
-/// A wireframe corner: the bits of its position and UV, `None` past the end of either array.
-type WireCorner = (Option<[u32; 3]>, Option<[u32; 2]>);
+/// A wireframe corner: its source identity and position and UV bits, or `None` for missing data.
+type WireCorner = (u32, Option<[u32; 3]>, Option<[u32; 2]>);
 
 /// The two corners of a wireframe edge, the lower one first.
 type WireEnds = (WireCorner, WireCorner);
+
+#[derive(Default)]
+pub(crate) struct WireSourceMap(std::collections::HashMap<u32, u32>);
+
+impl WireSourceMap {
+    pub(crate) fn remap(&mut self, source: u32) -> u32 {
+        let next = self.0.len() as u32;
+        *self.0.entry(source).or_insert(next)
+    }
+}
 
 /// A contiguous index range drawn with one material.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +62,11 @@ pub struct Mesh {
     /// Per triangle, bit `i` set when edge `i` (corner `i` to corner `i + 1`) is a diagonal the
     /// importer added to split a polygon, which wireframes leave out. Empty: every edge is real.
     pub diagonals: Vec<u8>,
+    /// Source vertex identities for matching polygon diagonals after vertex splitting.
+    /// Each identity is less than the vertex count. The array has one entry per vertex,
+    /// or is empty when each vertex index is its identity. Copies keep their source identity.
+    /// Callers that split vertices themselves must set this field to preserve shared source identities.
+    pub wire_sources: Vec<u32>,
 }
 
 /// Hard cap on mesh size accepted from files (triangles).
@@ -187,10 +202,10 @@ pub(crate) fn flat_corners(positions: &[Vec3], indices: &[u32]) -> Result<FlatCo
     check_triangles(positions, indices)?;
     let count = u32::try_from(indices.len()).map_err(|_| GeomError::Invalid("index count does not fit in u32".into()))?;
     let mut out = FlatCorners {
-        positions: Vec::with_capacity(indices.len()),
-        normals: Vec::with_capacity(indices.len()),
-        indices: Vec::with_capacity(indices.len()),
-        source: Vec::with_capacity(indices.len()),
+        positions: corner_buffer(indices.len(), "positions")?,
+        normals: corner_buffer(indices.len(), "normals")?,
+        indices: corner_buffer(indices.len(), "indices")?,
+        source: corner_buffer(indices.len(), "sources")?,
     };
     for &[a, b, c] in indices.as_chunks::<3>().0 {
         let (Some(&pa), Some(&pb), Some(&pc)) = (positions.get(a as usize), positions.get(b as usize), positions.get(c as usize)) else {
@@ -205,12 +220,18 @@ pub(crate) fn flat_corners(positions: &[Vec3], indices: &[u32]) -> Result<FlatCo
     Ok(out)
 }
 
+fn corner_buffer<T>(n: usize, what: &str) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|e| GeomError::Invalid(format!("flat {what} of {n} corners: {e}")))?;
+    Ok(v)
+}
+
 /// The value of `values` for each of `source`, or an empty array when `values` is empty.
 fn gather<T: Copy>(values: &[T], source: &[u32], what: &'static str) -> Result<Vec<T>> {
     if values.is_empty() {
         return Ok(Vec::new());
     }
-    let mut out = Vec::with_capacity(source.len());
+    let mut out = corner_buffer(source.len(), what)?;
     for &s in source {
         let value = values.get(s as usize).ok_or_else(|| GeomError::Invalid(format!("vertex {s} has no {what}")))?;
         out.push(*value);
@@ -247,17 +268,51 @@ impl Mesh {
         Some([i[0] as usize, i[1] as usize, i[2] as usize])
     }
 
-    /// The edges wireframes draw: each vertex pair once (smaller index first), leaving out
-    /// polygon diagonals ([`Mesh::diagonals`]) unless only one triangle hides an edge between
-    /// corners at those positions with those UVs (a UV seam split it from its twin), per material
-    /// in `0..materials.len().max(1)`. Twins are matched by position and UV, so a diagonal stays
-    /// hidden when each of its triangles has its own copies of the vertices, as after
-    /// [`Mesh::try_flat_normals`].
+    /// Returns each wireframe vertex pair once, with the smaller index first, per material in
+    /// `0..materials.len().max(1)`. A polygon diagonal ([`Mesh::diagonals`]) stays hidden when
+    /// another triangle hides the same source edge with matching positions and UVs.
+    /// Vertex splitting, including [`Mesh::try_flat_normals`], preserves source identities in
+    /// [`Mesh::wire_sources`]. A diagonal split by a UV seam stays visible on both sides.
     pub fn wire_edges(&self) -> Vec<Vec<(u32, u32)>> {
+        if self.wire_sources.is_empty() {
+            return (0..self.materials.len().max(1))
+                .map(|m| {
+                    let mut edges: Vec<((u32, u32), bool, u8)> = Vec::new();
+                    let mut at: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+                    for t in self.triangles_of(m) {
+                        let Some(v) = self.indices.get(t * 3..t * 3 + 3) else { continue };
+                        let hidden = self.diagonals.get(t).copied().unwrap_or(0);
+                        let mut counted: [Option<usize>; 3] = [None; 3];
+                        for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
+                            let key = (a.min(b), a.max(b));
+                            let real = hidden >> i & 1 == 0;
+                            let e = *at.entry(key).or_insert_with(|| {
+                                edges.push((key, false, 0));
+                                edges.len() - 1
+                            });
+                            let Some((_, r, n)) = edges.get_mut(e) else { continue };
+                            *r |= real;
+                            if real || counted.contains(&Some(e)) {
+                                continue;
+                            }
+                            if let Some(slot) = counted.get_mut(i) {
+                                *slot = Some(e);
+                            }
+                            *n = n.saturating_add(1);
+                        }
+                    }
+                    edges.into_iter().filter(|&(_, real, n)| real || n == 1).map(|(key, _, _)| key).collect()
+                })
+                .collect();
+        }
         // Signed zero is the same position or UV on either side of a split vertex.
         let bits = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
         let corner = |index: u32| -> WireCorner {
-            (self.positions.get(index as usize).map(|p| p.to_array().map(bits)), self.uvs.get(index as usize).map(|uv| uv.to_array().map(bits)))
+            (
+                self.wire_source(index),
+                self.positions.get(index as usize).map(|p| p.to_array().map(bits)),
+                self.uvs.get(index as usize).map(|uv| uv.to_array().map(bits)),
+            )
         };
         // The corners of an edge, the lower one first.
         let ends_of = |(a, b): (u32, u32)| -> WireEnds {
@@ -302,6 +357,21 @@ impl Mesh {
                 edges.into_iter().filter(|&(key, real)| real || twins.get(&ends_of(key)).copied() == Some(1)).map(|(k, _)| k).collect()
             })
             .collect()
+    }
+
+    pub(crate) fn wire_source(&self, index: u32) -> u32 {
+        self.wire_sources.get(index as usize).copied().unwrap_or(index)
+    }
+
+    pub(crate) fn validate_wire_sources(&self) -> Result<()> {
+        let n = self.positions.len();
+        if !self.wire_sources.is_empty() && self.wire_sources.len() != n {
+            return Err(GeomError::Invalid(format!("{} wire sources for {n} vertices", self.wire_sources.len())));
+        }
+        if let Some(bad) = self.wire_sources.iter().find(|&&source| source as usize >= n) {
+            return Err(GeomError::Invalid(format!("wire source {bad} out of range ({n} vertices)")));
+        }
+        Ok(())
     }
 
     /// Edges where the UV layout splits: two triangles meet there in 3D but not in UV space, per material in `0..materials.len().max(1)`
@@ -358,7 +428,7 @@ impl Mesh {
         self.submeshes.iter().filter(move |s| s.material == m).flat_map(|s| (s.start / 3) as usize..((s.start + s.count) / 3) as usize)
     }
 
-    /// Check that attribute arrays agree and every index is in range.
+    /// Checks that attribute arrays agree and every index and wire source is in range.
     pub fn validate(&self) -> Result<()> {
         let n = self.positions.len();
         if self.normals.len() != n || self.uvs.len() != n || self.tangents.len() != n {
@@ -373,6 +443,7 @@ impl Mesh {
         if !self.colors.is_empty() && self.colors.len() != n {
             return Err(GeomError::Invalid(format!("{} vertex colors for {n} vertices", self.colors.len())));
         }
+        self.validate_wire_sources()?;
         if !self.indices.len().is_multiple_of(3) {
             return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
         }
@@ -420,8 +491,10 @@ impl Mesh {
     /// empty); otherwise they stay empty.
     ///
     /// An index count that is not a multiple of 3, more than [`MAX_TRIANGLES`] triangles, an
-    /// index past the last vertex, a non-finite position, UV or color, or UVs, colors or tangents
-    /// that are neither empty nor one per vertex are `Invalid`, with the mesh unchanged.
+    /// index or wire source past the last vertex, or a non-finite position, UV or color is `Invalid`.
+    /// UVs, colors, tangents or wire sources that are neither empty nor one per vertex are also
+    /// `Invalid`. Failure to reserve memory for the expanded corner buffers is also `Invalid`.
+    /// The mesh stays unchanged on error.
     pub fn try_flat_normals(&mut self) -> Result<()> {
         let n = self.positions.len();
         for (what, len) in [("UVs", self.uvs.len()), ("vertex colors", self.colors.len()), ("tangents", self.tangents.len())] {
@@ -429,20 +502,45 @@ impl Mesh {
                 return Err(GeomError::Invalid(format!("{len} {what} for {n} vertices")));
             }
         }
+        self.validate_wire_sources()?;
         if self.uvs.iter().any(|v| !v.is_finite()) || self.colors.iter().any(|v| !v.is_finite()) {
             return Err(GeomError::Invalid("non-finite UV or color".into()));
         }
-        let corners = flat_corners(&self.positions, &self.indices)?;
+        let mut corners = flat_corners(&self.positions, &self.indices)?;
+        let uvs = gather(&self.uvs, &corners.source, "UVs")?;
+        let colors = gather(&self.colors, &corners.source, "colors")?;
+        for source in &mut corners.source {
+            *source = self.wire_source(*source);
+        }
+        if corners.source.iter().any(|&source| source as usize >= corners.positions.len()) {
+            let mut source_ids = WireSourceMap::default();
+            let count = corners.source.len();
+            source_ids
+                .0
+                .try_reserve(count.min(self.positions.len()))
+                .map_err(|e| GeomError::Invalid(format!("flat wire sources of {count} corners: {e}")))?;
+            for source in &mut corners.source {
+                *source = source_ids.remap(*source);
+            }
+        }
         let mut flat = Mesh {
-            uvs: gather(&self.uvs, &corners.source, "UVs")?,
-            colors: gather(&self.colors, &corners.source, "colors")?,
+            wire_sources: corners.source,
+            uvs,
+            colors,
             positions: corners.positions,
             normals: corners.normals,
             indices: corners.indices,
             ..Mesh::default()
         };
         if !self.tangents.is_empty() {
-            flat.compute_tangents();
+            let count = flat.positions.len();
+            flat.tangents = corner_buffer(count, "tangents")?;
+            flat.tangents.resize(count, Vec4::new(1.0, 0.0, 0.0, 1.0));
+            if flat.uvs.len() != count {
+                flat.uvs = corner_buffer(count, "UVs")?;
+                flat.uvs.resize(count, Vec2::ZERO);
+            }
+            flat.finish_tangents();
             // Tangents for a mesh without UVs come from zero UVs, which the mesh does not keep.
             if self.uvs.is_empty() {
                 flat.uvs = Vec::new();
@@ -464,6 +562,10 @@ impl Mesh {
         if self.uvs.len() != self.positions.len() {
             self.uvs = vec![Vec2::ZERO; self.positions.len()];
         }
+        self.finish_tangents();
+    }
+
+    fn finish_tangents(&mut self) {
         // mikktspace crashes (out-of-bounds) when every triangle is degenerate; skip it then.
         let usable = !crate::unwrap::all_triangles_degenerate(self);
         let mut g = Mikk { mesh: self };
@@ -479,7 +581,7 @@ impl Mesh {
     }
 
     fn simple_tangents(&mut self) {
-        let mut tangents = vec![Vec3::ZERO; self.positions.len()];
+        self.tangents.fill(Vec4::ZERO);
         for &[a, b, c] in self.indices.as_chunks::<3>().0 {
             let (a, b, c) = (a as usize, b as usize, c as usize);
             let (Some(pa), Some(pb), Some(pc)) = (self.positions.get(a), self.positions.get(b), self.positions.get(c)) else { continue };
@@ -493,13 +595,15 @@ impl Mesh {
 
             let tangent = (e1 * d2.y - e2 * d1.y) / determinant;
             for v in [a, b, c] {
-                if let Some(x) = tangents.get_mut(v) {
-                    *x += tangent;
+                if let Some(x) = self.tangents.get_mut(v) {
+                    *x += tangent.extend(0.0);
                 }
             }
         }
 
-        self.tangents = tangents.into_iter().map(|t| t.try_normalize().unwrap_or(Vec3::X).extend(1.0)).collect();
+        for tangent in &mut self.tangents {
+            *tangent = tangent.truncate().try_normalize().unwrap_or(Vec3::X).extend(1.0);
+        }
     }
 
     /// The UV tiles material `m` covers: integer parts of its triangles' UV centroids (v down),
@@ -574,6 +678,10 @@ impl Mesh {
     /// Append a copy of vertex `v`; returns its index.
     fn duplicate_vertex(&mut self, v: usize) -> u32 {
         let i = self.positions.len() as u32;
+        if self.wire_sources.is_empty() {
+            self.wire_sources.extend(0..i);
+        }
+        self.wire_sources.push(self.wire_source(v as u32));
         self.positions.push(self.positions.get(v).copied().unwrap_or_default());
         self.normals.push(self.normals.get(v).copied().unwrap_or(Vec3::Y));
         self.tangents.push(self.tangents.get(v).copied().unwrap_or(Vec4::new(1.0, 0.0, 0.0, 1.0)));
@@ -584,12 +692,24 @@ impl Mesh {
         i
     }
 
-    /// Append `other`, offsetting indices; its submeshes keep their material indices shifted by
-    /// this mesh's material count.
+    /// Appends `other`, offsetting indices and wire sources by this mesh's vertex count.
+    /// Its submeshes keep their material indices shifted by this mesh's material count.
+    /// Invalid wire sources in `other` fall back to vertex indices for the whole array.
+    /// This mesh's existing wire sources are preserved without validation. Call [`Mesh::validate`] to check them.
     pub fn append(&mut self, other: &Mesh) {
         let base = self.positions.len() as u32;
         let ibase = self.indices.len() as u32;
         let mbase = self.materials.len();
+        if !(self.wire_sources.is_empty() && other.wire_sources.is_empty()) {
+            let valid_other_sources = other.validate_wire_sources().is_ok();
+            if self.wire_sources.is_empty() {
+                self.wire_sources = (0..base).collect();
+            }
+            self.wire_sources.extend((0..other.positions.len() as u32).map(|index| {
+                let source = if valid_other_sources { other.wire_source(index) } else { index };
+                source + base
+            }));
+        }
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
         self.tangents.extend_from_slice(&other.tangents);
@@ -613,10 +733,11 @@ impl Mesh {
         }));
     }
 
-    /// Each triangle split into four at its edge midpoints (shared edges share their midpoint);
-    /// attributes are interpolated and submesh ranges keep their triangles.
+    /// Splits each triangle into four at its edge midpoints. Shared edges share their midpoint.
+    /// Attributes are interpolated and submesh ranges keep their triangles.
+    /// The result draws every edge and has empty diagonal marks and wire sources.
     pub fn subdivided(&self) -> Mesh {
-        let mut m = Mesh { indices: Vec::with_capacity(self.indices.len() * 4), ..self.clone() };
+        let mut m = Mesh { indices: Vec::with_capacity(self.indices.len() * 4), diagonals: Vec::new(), wire_sources: Vec::new(), ..self.clone() };
         let has = |len: usize| len == self.positions.len();
         let (has_n, has_t, has_uv, has_c) = (has(self.normals.len()), has(self.tangents.len()), has(self.uvs.len()), has(self.colors.len()));
         let mut mids = std::collections::HashMap::new();
@@ -678,6 +799,7 @@ impl Mesh {
             submeshes: vec![SubMesh { name: material.into(), material: 0, start: 0, count }],
             materials: vec![material.into()],
             diagonals: Vec::new(),
+            wire_sources: Vec::new(),
         };
         if m.normals.len() != m.positions.len() {
             m.compute_normals();
@@ -776,8 +898,156 @@ mod tests {
         // Edges 0 and 1 of the degenerate triangle join the same two positions and UVs. One
         // triangle hides an edge between those corners, so it has no twin and both edges show.
         let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::ZERO], None, vec![Vec2::ZERO; 3], vec![0, 1, 2], "Default").unwrap();
+        m.wire_sources = vec![0, 1, 0];
         m.diagonals = vec![0b011];
         assert_eq!(m.wire_edges(), vec![vec![(0, 1), (1, 2), (0, 2)]]);
+    }
+
+    #[test]
+    fn subdivision_shows_every_edge_of_a_degenerate_triangle() {
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::ZERO], None, vec![Vec2::ZERO; 3], vec![0, 1, 2], "Default").unwrap();
+        m.wire_sources = vec![0, 1, 0];
+        m.diagonals = vec![0b011];
+        let subdivided = m.subdivided();
+        subdivided.validate().unwrap();
+        assert!(subdivided.diagonals.is_empty());
+        assert_eq!(subdivided.wire_edges(), vec![vec![(0, 3), (3, 5), (0, 5), (1, 3), (1, 4), (3, 4), (4, 5), (2, 4), (2, 5)]]);
+    }
+
+    #[test]
+    fn wire_edges_keep_coincident_disconnected_polygon_seams() {
+        let quad = quad();
+        let source = [0, 1, 2, 0, 2, 3];
+        let mut seam = Mesh::from_parts(
+            source.iter().map(|&v| quad.positions[v]).collect(),
+            None,
+            source.iter().map(|&v| quad.uvs[v]).collect(),
+            (0..6).collect(),
+            "Default",
+        )
+        .unwrap();
+        seam.diagonals = vec![0b100, 0b001];
+        seam.uvs[3] = Vec2::new(0.9, 0.9);
+        let mut mesh = seam.clone();
+        mesh.append(&seam);
+        mesh.materials.truncate(1);
+        for submesh in &mut mesh.submeshes {
+            submesh.material = 0;
+        }
+        let expected = vec![vec![(0, 1), (1, 2), (0, 2), (3, 4), (4, 5), (3, 5), (6, 7), (7, 8), (6, 8), (9, 10), (10, 11), (9, 11)]];
+        assert_eq!(mesh.wire_edges(), expected);
+        for _ in 0..2 {
+            mesh.try_flat_normals().unwrap();
+            assert_eq!(mesh.wire_edges(), expected);
+        }
+    }
+
+    #[test]
+    fn wire_edges_preserve_source_edges_through_append_and_subdivision() {
+        let mut quad = quad();
+        quad.diagonals = vec![0b100, 0b001];
+        let mut flat = quad.clone();
+        flat.try_flat_normals().unwrap();
+        for (mut mesh, other) in [(quad.clone(), flat.clone()), (flat.clone(), quad), (flat.clone(), flat)] {
+            mesh.append(&other);
+            mesh.materials.truncate(1);
+            for submesh in &mut mesh.submeshes {
+                submesh.material = 0;
+            }
+            assert_eq!(mesh.wire_edges()[0].len(), 8);
+            mesh.try_flat_normals().unwrap();
+            assert_eq!(mesh.wire_edges()[0].len(), 8);
+            let mut subdivided = mesh.subdivided();
+            assert_eq!(subdivided.wire_edges()[0].len(), 36);
+            subdivided.try_flat_normals().unwrap();
+            assert_eq!(subdivided.wire_edges()[0].len(), 48);
+        }
+    }
+
+    #[test]
+    fn wire_sources_reject_out_of_range_ids() {
+        for source in [4, u32::MAX] {
+            let mut mesh = quad();
+            mesh.wire_sources = vec![0, 1, 2, source];
+            let before = mesh.clone();
+            assert!(matches!(mesh.validate(), Err(GeomError::Invalid(_))));
+            assert!(matches!(mesh.try_flat_normals(), Err(GeomError::Invalid(_))));
+            assert_eq!(mesh, before);
+        }
+    }
+
+    #[test]
+    fn append_preserves_destination_wire_sources_and_falls_back_for_invalid_other_sources() {
+        let sources = [Vec::new(), vec![0, 1, 2, 3], vec![0, 0, 4, 3], vec![2, 1, u32::MAX, 3], vec![2, 1], vec![0, 1, 2, 3, 0]];
+        for destination_sources in &sources {
+            for other_sources in &sources {
+                let mut mesh = quad();
+                mesh.wire_sources = destination_sources.clone();
+                let valid_destination = mesh.validate().is_ok();
+                let mut other = quad();
+                other.wire_sources = other_sources.clone();
+                let before = other.clone();
+                let base = mesh.vertex_count() as u32;
+                mesh.append(&other);
+                if valid_destination {
+                    mesh.validate().unwrap();
+                }
+                if destination_sources.is_empty() && other_sources.is_empty() {
+                    assert!(mesh.wire_sources.is_empty());
+                } else {
+                    let mut expected = if destination_sources.is_empty() { (0..base).collect() } else { destination_sources.clone() };
+                    expected.extend([base, base + 1, base + 2, base + 3]);
+                    assert_eq!(mesh.wire_sources, expected);
+                }
+                assert_eq!(other, before);
+            }
+        }
+    }
+
+    #[test]
+    fn wire_edges_preserve_bounded_source_ids_through_append_and_subdivision() {
+        let mut quad = quad();
+        quad.diagonals = vec![0b100, 0b001];
+        let mut flat = quad.clone();
+        flat.try_flat_normals().unwrap();
+        let mut sparse = flat.clone();
+        let source_ids = [5, 0, 4, 2];
+        for source in &mut sparse.wire_sources {
+            *source = source_ids[*source as usize];
+        }
+        sparse.validate().unwrap();
+        assert_eq!(sparse.wire_edges(), flat.wire_edges());
+        let subdivided = sparse.subdivided();
+        subdivided.validate().unwrap();
+        assert!(subdivided.diagonals.is_empty());
+        assert!(subdivided.wire_sources.is_empty());
+        assert_eq!(subdivided.wire_edges(), flat.subdivided().wire_edges());
+
+        for (left_split, right_split) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut actual = if left_split { sparse.clone() } else { quad.clone() };
+            let other = if right_split { &sparse } else { &quad };
+            let base = actual.positions.len();
+            let sources = (0..base as u32).map(|index| actual.wire_source(index)).collect::<Vec<_>>();
+            actual.append(other);
+            actual.validate().unwrap();
+            assert_eq!((0..base as u32).map(|index| actual.wire_source(index)).collect::<Vec<_>>(), sources);
+            for index in 0..other.positions.len() as u32 {
+                assert_eq!(actual.wire_source(base as u32 + index), base as u32 + other.wire_source(index));
+            }
+
+            let mut expected = if left_split { flat.clone() } else { quad.clone() };
+            expected.append(if right_split { &flat } else { &quad });
+            for mesh in [&mut actual, &mut expected] {
+                mesh.materials.truncate(1);
+                for submesh in &mut mesh.submeshes {
+                    submesh.material = 0;
+                }
+            }
+            assert_eq!(actual.wire_edges(), expected.wire_edges());
+            let subdivided = actual.subdivided();
+            subdivided.validate().unwrap();
+            assert_eq!(subdivided.wire_edges(), expected.subdivided().wire_edges());
+        }
     }
 
     #[test]
@@ -1028,6 +1298,50 @@ mod tests {
             let before = format!("{m:?}");
             assert!(matches!(m.try_flat_normals(), Err(GeomError::Invalid(_))), "change {k}");
             assert_eq!(format!("{m:?}"), before, "change {k}");
+        }
+    }
+
+    #[test]
+    fn flat_normals_preserve_sources_that_fit_after_dropping_vertices() {
+        for unused_vertex in [false, true] {
+            for explicit_sources in [false, true] {
+                let mut m = quad();
+                m.indices = vec![2, 1, 0, 2, 0, 3];
+                if unused_vertex {
+                    m.positions.push(Vec3::ZERO);
+                    m.normals.push(Vec3::Z);
+                    m.uvs.push(Vec2::ZERO);
+                    m.tangents.push(Vec4::new(1.0, 0.0, 0.0, 1.0));
+                }
+                if explicit_sources {
+                    m.wire_sources = vec![3, 2, 1, 0];
+                    if unused_vertex {
+                        m.wire_sources.push(4);
+                    }
+                }
+                let expected: Vec<u32> = m.indices.iter().map(|&index| m.wire_source(index)).collect();
+                m.try_flat_normals().unwrap();
+                m.validate().unwrap();
+                assert_eq!(m.wire_sources, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn flat_normals_renumber_sources_after_dropping_unused_vertices() {
+        for explicit_sources in [false, true] {
+            let mut positions = vec![Vec3::ZERO; 7];
+            positions.extend(quad().positions);
+            let mut m = Mesh::from_parts(positions, None, Vec::new(), vec![7, 8, 9, 7, 9, 10], "Default").unwrap();
+            m.diagonals = vec![0b100, 0b001];
+            if explicit_sources {
+                m.wire_sources = vec![0, 1, 2, 3, 4, 5, 6, 10, 8, 9, 7];
+            }
+            m.validate().unwrap();
+            m.try_flat_normals().unwrap();
+            m.validate().unwrap();
+            assert_eq!(m.wire_sources, vec![0, 1, 2, 0, 2, 3]);
+            assert_eq!(m.wire_edges(), vec![vec![(0, 1), (1, 2), (4, 5), (3, 5)]]);
         }
     }
 
