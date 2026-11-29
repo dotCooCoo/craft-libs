@@ -626,23 +626,27 @@ impl Mesh {
             let (a, b, c) = (a as usize, b as usize, c as usize);
             let (Some(pa), Some(pb), Some(pc)) = (self.positions.get(a), self.positions.get(b), self.positions.get(c)) else { continue };
             let (Some(ua), Some(ub), Some(uc)) = (self.uvs.get(a), self.uvs.get(b), self.uvs.get(c)) else { continue };
-            let (e1, e2) = (*pb - *pa, *pc - *pa);
-            let (d1, d2) = (*ub - *ua, *uc - *ua);
+            let (e1, e2) = (pb.as_dvec3() - pa.as_dvec3(), pc.as_dvec3() - pa.as_dvec3());
+            let (d1, d2) = (ub.as_dvec2() - ua.as_dvec2(), uc.as_dvec2() - ua.as_dvec2());
             let determinant = d1.x * d2.y - d2.x * d1.y;
             if determinant.abs() < 1e-12 {
                 continue;
             }
 
             let tangent = (e1 * d2.y - e2 * d1.y) / determinant;
+            let bitangent = (e2 * d1.x - e1 * d2.x) / -determinant;
+            let Some(tangent) = tangent.try_normalize() else { continue };
             for v in [a, b, c] {
-                if let Some(x) = self.tangents.get_mut(v) {
-                    *x += tangent.extend(0.0);
+                if let Some(t) = self.tangents.get_mut(v) {
+                    let normal = self.normals.get(v).copied().unwrap_or(Vec3::Y).as_dvec3();
+                    let w = if normal.cross(tangent).dot(bitangent) < 0.0 { -1.0 } else { 1.0 };
+                    *t += tangent.as_vec3().extend(w);
                 }
             }
         }
 
         for tangent in &mut self.tangents {
-            *tangent = tangent.truncate().try_normalize().unwrap_or(Vec3::X).extend(1.0);
+            *tangent = tangent.truncate().try_normalize().unwrap_or(Vec3::X).extend(if tangent.w < 0.0 { -1.0 } else { 1.0 });
         }
     }
 
@@ -776,8 +780,9 @@ impl Mesh {
     /// Splits each triangle into four at its edge midpoints. Each indexed edge has one shared midpoint.
     /// Attributes are interpolated and submesh ranges keep their triangles.
     /// Each child triangle keeps the diagonal marks of its parent edge halves.
-    /// Valid nonempty wire sources are preserved. Midpoints share sources when their parent
-    /// edges have matching source identities, positions and UVs, with signed zero treated as zero.
+    /// Valid nonempty wire sources are preserved. Midpoints share sources only when their parent
+    /// edges carry a diagonal mark at subdivision time and have matching source identities,
+    /// positions and UVs, with signed zero treated as zero.
     /// With preserved sources, a parent hidden edge loses its mark only when its corners
     /// match each other or another hidden edge in the same triangle has matching ends,
     /// and those ends are counted once in every material containing the triangle.
@@ -870,6 +875,16 @@ impl Mesh {
         let (has_n, has_t, has_uv, has_c) = (has(self.normals.len()), has(self.tangents.len()), has(self.uvs.len()), has(self.colors.len()));
         let mut mids = std::collections::HashMap::new();
         let identity_sources = self.wire_sources.iter().enumerate().all(|(index, &source)| source as usize == index);
+        let mut marked_edges = std::collections::HashSet::new();
+        if preserve_sources && !identity_sources && any_marks {
+            for (t, &hidden) in self.indices.as_chunks::<3>().0.iter().zip(&self.diagonals) {
+                for (i, (a, b)) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].into_iter().enumerate() {
+                    if hidden >> i & 1 != 0 {
+                        marked_edges.insert((a.min(b), a.max(b)));
+                    }
+                }
+            }
+        }
         let mut mid_sources = std::collections::HashMap::new();
         let mut mid = |m: &mut Mesh, a: u32, b: u32| -> u32 {
             *mids.entry((a.min(b), a.max(b))).or_insert_with(|| {
@@ -890,8 +905,11 @@ impl Mesh {
                 }
                 let midpoint = (m.positions.len() - 1) as u32;
                 if preserve_sources {
-                    let source =
-                        if identity_sources || !any_marks { midpoint } else { *mid_sources.entry(self.wire_ends((a, b))).or_insert(midpoint) };
+                    let source = if marked_edges.contains(&(a.min(b), a.max(b))) {
+                        *mid_sources.entry(self.wire_ends((a, b))).or_insert(midpoint)
+                    } else {
+                        midpoint
+                    };
                     m.wire_sources.push(source);
                 }
                 midpoint
@@ -1038,11 +1056,11 @@ mod tests {
     #[test]
     fn tangent_generation_handles_overflowing_position_bounds() {
         let far = f32::MAX * 0.75;
-        for flat in [false, true] {
+        for (flat, swapped_uvs) in [(false, false), (false, true), (true, false), (true, true)] {
             let mut mesh = Mesh {
-                positions: vec![Vec3::new(-far, 0.0, 0.0), Vec3::new(far, 0.0, 0.0), Vec3::Y],
+                positions: vec![Vec3::new(-far, 0.0, 0.0), Vec3::new(far, 0.0, 0.0), if swapped_uvs { Vec3::new(-far, 1.0, 0.0) } else { Vec3::Y }],
                 normals: vec![Vec3::Z; 3],
-                uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+                uvs: if swapped_uvs { vec![Vec2::ZERO, Vec2::Y, Vec2::X] } else { vec![Vec2::ZERO, Vec2::X, Vec2::Y] },
                 tangents: vec![Vec4::ZERO; 3],
                 indices: vec![0, 1, 2],
                 ..Mesh::default()
@@ -1059,7 +1077,29 @@ mod tests {
                 assert!(tangent.is_finite());
                 assert!((tangent.truncate().length() - 1.0).abs() < 1e-5);
                 assert!(tangent.truncate().dot(*normal).abs() < 1e-5);
+                assert!((tangent.truncate() - if swapped_uvs { Vec3::Y } else { Vec3::X }).length() < 1e-5);
+                assert_eq!(tangent.w, if swapped_uvs { 1.0 } else { -1.0 });
             }
+        }
+    }
+
+    #[test]
+    fn fallback_tangent_handedness_matches_mikktspace() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+            tangents: vec![Vec4::ZERO; 3],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        assert!(mikktspace::generate_tangents(&mut Mikk { mesh: &mut mesh }));
+        let expected = mesh.tangents.clone();
+        assert!(expected.iter().all(|tangent| tangent.w == -1.0));
+        mesh.simple_tangents();
+        for (actual, expected) in mesh.tangents.iter().zip(expected) {
+            assert!((actual.truncate() - expected.truncate()).length() < 1e-5);
+            assert_eq!(actual.w, expected.w);
         }
     }
 
@@ -1358,6 +1398,34 @@ mod tests {
         let on_diagonal = |p: Vec3| p.z == 0.0 && p.x == p.y && (0.0..=1.0).contains(&p.x);
         assert!(edges.iter().all(|&(a, b)| !on_diagonal(subdivided.positions[a as usize]) || !on_diagonal(subdivided.positions[b as usize])));
         assert_eq!(edges.len(), expected_count);
+    }
+
+    #[test]
+    fn subdivision_matches_midpoint_sources_only_on_marked_edges() {
+        let mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ZERO, Vec3::X, Vec3::Y],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ZERO, Vec2::X, Vec2::Y],
+            indices: vec![0, 1, 2, 0, 1, 2, 3, 4, 5],
+            wire_sources: vec![0, 1, 2, 0, 1, 2],
+            diagonals: vec![0, 0b001, 0b001],
+            materials: vec!["Default".into()],
+            submeshes: vec![SubMesh { name: "Default".into(), material: 0, start: 0, count: 9 }],
+            ..Mesh::default()
+        };
+        let subdivided = mesh.subdivided();
+        let first_marked = subdivided.indices[1];
+        let second_marked = subdivided.indices[25];
+        assert_eq!(first_marked, subdivided.indices[13]);
+        assert_eq!(subdivided.wire_source(first_marked), subdivided.wire_source(second_marked));
+        for offset in [2, 5, 26, 29] {
+            let midpoint = subdivided.indices[offset];
+            assert_eq!(subdivided.wire_source(midpoint), midpoint);
+        }
+        let mut expected = subdivided.clone();
+        for (first, second) in [(2, 26), (5, 29)] {
+            expected.wire_sources[subdivided.indices[second] as usize] = subdivided.indices[first];
+        }
+        assert_eq!(subdivided.wire_edges(), expected.wire_edges());
     }
 
     #[test]
