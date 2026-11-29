@@ -305,20 +305,6 @@ impl Mesh {
                 })
                 .collect();
         }
-        // Signed zero is the same position or UV on either side of a split vertex.
-        let bits = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
-        let corner = |index: u32| -> WireCorner {
-            (
-                self.wire_source(index),
-                self.positions.get(index as usize).map(|p| p.to_array().map(bits)),
-                self.uvs.get(index as usize).map(|uv| uv.to_array().map(bits)),
-            )
-        };
-        // The corners of an edge, the lower one first.
-        let ends_of = |(a, b): (u32, u32)| -> WireEnds {
-            let (ca, cb) = (corner(a), corner(b));
-            if ca <= cb { (ca, cb) } else { (cb, ca) }
-        };
         (0..self.materials.len().max(1))
             .map(|m| {
                 // Edge → real in some triangle, in first-seen order.
@@ -343,7 +329,7 @@ impl Mesh {
                         if real {
                             continue;
                         }
-                        let ends = ends_of(key);
+                        let ends = self.wire_ends(key);
                         if counted.contains(&Some(ends)) {
                             continue;
                         }
@@ -354,13 +340,27 @@ impl Mesh {
                         *n = n.saturating_add(1);
                     }
                 }
-                edges.into_iter().filter(|&(key, real)| real || twins.get(&ends_of(key)).copied() == Some(1)).map(|(k, _)| k).collect()
+                edges.into_iter().filter(|&(key, real)| real || twins.get(&self.wire_ends(key)).copied() == Some(1)).map(|(k, _)| k).collect()
             })
             .collect()
     }
 
     pub(crate) fn wire_source(&self, index: u32) -> u32 {
         self.wire_sources.get(index as usize).copied().unwrap_or(index)
+    }
+
+    fn wire_ends(&self, (a, b): (u32, u32)) -> WireEnds {
+        // Signed zero is the same position or UV on either side of a split vertex.
+        let bits = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
+        let corner = |index: u32| -> WireCorner {
+            (
+                self.wire_source(index),
+                self.positions.get(index as usize).map(|p| p.to_array().map(bits)),
+                self.uvs.get(index as usize).map(|uv| uv.to_array().map(bits)),
+            )
+        };
+        let (ca, cb) = (corner(a), corner(b));
+        if ca <= cb { (ca, cb) } else { (cb, ca) }
     }
 
     pub(crate) fn validate_wire_sources(&self) -> Result<()> {
@@ -768,14 +768,80 @@ impl Mesh {
         }));
     }
 
-    /// Splits each triangle into four at its edge midpoints. Shared edges share their midpoint.
+    /// Splits each triangle into four at its edge midpoints. Each indexed edge has one shared midpoint.
     /// Attributes are interpolated and submesh ranges keep their triangles.
-    /// Each child triangle keeps the diagonal marks of the parent edge halves it has, and the result has empty wire sources.
+    /// Each child triangle keeps the diagonal marks of its parent edge halves.
+    /// Valid nonempty wire sources are preserved. Midpoints share sources when their parent
+    /// edges have matching source identities, positions and UVs, with signed zero treated as zero.
+    /// With preserved sources, a parent hidden edge loses its mark only when its corners
+    /// match each other or another hidden edge in the same triangle has matching ends,
+    /// and those ends are counted once in every material containing the triangle.
+    /// Corners match by source identity, position and UV, with signed zero treated as zero.
+    /// If overlapping material ranges give a degenerate edge a twin in one material but
+    /// not another, its mark is kept for all materials and its halves can become hidden
+    /// in the material without a parent twin.
+    /// Empty or invalid wire sources produce empty wire sources in the result.
     pub fn subdivided(&self) -> Mesh {
-        let mut m = Mesh { indices: Vec::with_capacity(self.indices.len() * 4), diagonals: Vec::new(), wire_sources: Vec::new(), ..self.clone() };
+        let preserve_sources = !self.wire_sources.is_empty() && self.validate_wire_sources().is_ok();
+        let any_marks = self.diagonals.iter().any(|&hidden| hidden != 0);
+        let mut visible_diagonals = Vec::new();
+        if preserve_sources && any_marks {
+            let triangles = self.indices.as_chunks::<3>().0;
+            visible_diagonals = vec![0_u8; triangles.len()];
+            let mut vetoed_diagonals = vec![0_u8; triangles.len()];
+            let mut material_triangles = vec![Vec::new(); self.materials.len().max(1)];
+            for submesh in &self.submeshes {
+                let Some(material) = material_triangles.get_mut(submesh.material) else { continue };
+                material.push((submesh.start / 3) as usize..(((submesh.start + submesh.count) / 3) as usize).min(triangles.len()));
+            }
+            for material in material_triangles {
+                let mut twins = std::collections::HashMap::<WireEnds, u8>::new();
+                for k in material.iter().cloned().flatten() {
+                    let t = &triangles[k];
+                    let hidden = self.diagonals.get(k).copied().unwrap_or(0);
+                    let mut counted = [None; 3];
+                    for (i, edge) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].into_iter().enumerate() {
+                        if hidden >> i & 1 == 0 {
+                            continue;
+                        }
+                        let ends = self.wire_ends(edge);
+                        if counted.contains(&Some(ends)) {
+                            continue;
+                        }
+                        counted[i] = Some(ends);
+                        let count = twins.entry(ends).or_default();
+                        *count = count.saturating_add(1);
+                    }
+                }
+                for k in material.iter().cloned().flatten() {
+                    let t = &triangles[k];
+                    let hidden = self.diagonals.get(k).copied().unwrap_or(0);
+                    let ends = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].map(|edge| self.wire_ends(edge));
+                    for (i, &edge) in ends.iter().enumerate() {
+                        if hidden >> i & 1 == 0 {
+                            continue;
+                        }
+                        let degenerate =
+                            edge.0 == edge.1 || ends.iter().enumerate().any(|(j, &other)| j != i && hidden >> j & 1 != 0 && other == edge);
+                        if degenerate && twins.get(&edge).copied() == Some(1) {
+                            visible_diagonals[k] |= 1 << i;
+                        } else {
+                            vetoed_diagonals[k] |= 1 << i;
+                        }
+                    }
+                }
+            }
+            for (visible, vetoed) in visible_diagonals.iter_mut().zip(vetoed_diagonals) {
+                *visible &= !vetoed;
+            }
+        }
+        let wire_sources = if preserve_sources { self.wire_sources.clone() } else { Vec::new() };
+        let mut m = Mesh { indices: Vec::with_capacity(self.indices.len() * 4), diagonals: Vec::new(), wire_sources, ..self.clone() };
         let has = |len: usize| len == self.positions.len();
         let (has_n, has_t, has_uv, has_c) = (has(self.normals.len()), has(self.tangents.len()), has(self.uvs.len()), has(self.colors.len()));
         let mut mids = std::collections::HashMap::new();
+        let identity_sources = self.wire_sources.iter().enumerate().all(|(index, &source)| source as usize == index);
+        let mut mid_sources = std::collections::HashMap::new();
         let mut mid = |m: &mut Mesh, a: u32, b: u32| -> u32 {
             *mids.entry((a.min(b), a.max(b))).or_insert_with(|| {
                 let (i, j) = (a as usize, b as usize);
@@ -793,7 +859,13 @@ impl Mesh {
                 if has_c {
                     m.colors.push((self.colors[i] + self.colors[j]) * 0.5);
                 }
-                (m.positions.len() - 1) as u32
+                let midpoint = (m.positions.len() - 1) as u32;
+                if preserve_sources {
+                    let source =
+                        if identity_sources || !any_marks { midpoint } else { *mid_sources.entry(self.wire_ends((a, b))).or_insert(midpoint) };
+                    m.wire_sources.push(source);
+                }
+                midpoint
             })
         };
         // Each child keeps the hidden bits of the halves of the parent's edges it has; the edges
@@ -807,7 +879,7 @@ impl Mesh {
             let (ab, bc, ca) = (mid(&mut m, a, b), mid(&mut m, b, c), mid(&mut m, c, a));
             m.indices.extend_from_slice(&[a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]);
             if !self.diagonals.is_empty() {
-                let h = self.diagonals.get(k).copied().unwrap_or(0);
+                let h = self.diagonals.get(k).copied().unwrap_or(0) & !visible_diagonals.get(k).copied().unwrap_or(0);
                 diagonals.extend_from_slice(&[h & 0b101, h & 0b011, h & 0b110, 0]);
             }
         }
@@ -959,8 +1031,172 @@ mod tests {
         m.diagonals = vec![0b011];
         let subdivided = m.subdivided();
         subdivided.validate().unwrap();
-        assert_eq!(subdivided.diagonals, vec![0b001, 0b011, 0b010, 0]);
+        assert_eq!(subdivided.diagonals, vec![0; 4]);
         assert_eq!(subdivided.wire_edges(), vec![vec![(0, 3), (3, 5), (0, 5), (1, 3), (1, 4), (3, 4), (4, 5), (2, 4), (2, 5)]]);
+    }
+
+    #[test]
+    fn subdivision_keeps_degenerate_edges_visible_with_a_shared_second_edge() {
+        for degenerate_first in [false, true] {
+            let (indices, diagonals, start) =
+                if degenerate_first { (vec![0, 1, 2, 1, 2, 3], vec![0b011, 0], 0) } else { (vec![1, 2, 3, 0, 1, 2], vec![0, 0b011], 12) };
+            let mut mesh = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::ZERO, Vec3::Y], None, vec![Vec2::ZERO; 4], indices, "Default").unwrap();
+            mesh.wire_sources = vec![0, 1, 0, 3];
+            mesh.diagonals = diagonals;
+            let subdivided = mesh.subdivided();
+            subdivided.validate().unwrap();
+            let edges = &subdivided.wire_edges()[0];
+            let mut expected = std::collections::HashSet::new();
+            for t in subdivided.indices[start..start + 12].as_chunks::<3>().0 {
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    expected.insert((a.min(b), a.max(b)));
+                }
+            }
+            assert_eq!(expected.len(), 9);
+            assert!(expected.iter().all(|edge| edges.contains(edge)), "missing degenerate edges with degenerate_first={degenerate_first}: {edges:?}");
+        }
+    }
+
+    #[test]
+    fn subdivision_keeps_diagonal_marks_outside_submesh_ranges() {
+        let mut mesh = quad();
+        mesh.wire_sources = vec![0, 1, 2, 3];
+        mesh.diagonals = vec![0b100, 0b001];
+        mesh.submeshes[0].count = 0;
+        mesh.validate().unwrap();
+        let subdivided = mesh.subdivided();
+        subdivided.validate().unwrap();
+        assert_eq!(subdivided.diagonals, vec![0b100, 0, 0b100, 0, 0b001, 0b001, 0, 0]);
+    }
+
+    #[test]
+    fn subdivision_keeps_diagonal_marks_across_material_regrouping() {
+        let mut mesh = quad();
+        mesh.wire_sources = vec![0, 1, 2, 3];
+        mesh.diagonals = vec![0b100, 0b001];
+        mesh.materials.push("Other".into());
+        mesh.submeshes[0].count = 3;
+        mesh.submeshes.push(SubMesh { name: "Other".into(), material: 1, start: 3, count: 3 });
+        mesh.validate().unwrap();
+        let mut subdivided = mesh.subdivided();
+        subdivided.validate().unwrap();
+        let midpoint = subdivided.indices[2];
+        for (triangle, mark) in [(0, 0b100), (2, 0b100), (4, 0b001), (5, 0b001)] {
+            assert_ne!(subdivided.diagonals[triangle] & mark, 0);
+        }
+        let edges = subdivided.wire_edges();
+        for (material, endpoint) in [(0, 0_u32), (0, 2), (1, 0), (1, 2)] {
+            assert!(edges[material].contains(&(endpoint.min(midpoint), endpoint.max(midpoint))));
+        }
+        for submesh in &mut subdivided.submeshes {
+            submesh.material = 0;
+        }
+        subdivided.validate().unwrap();
+        let edges = &subdivided.wire_edges()[0];
+        for endpoint in [0_u32, 2] {
+            assert!(!edges.contains(&(endpoint.min(midpoint), endpoint.max(midpoint))));
+        }
+    }
+
+    #[test]
+    fn subdivision_keeps_split_diagonal_twins_in_their_material() {
+        let mut mesh = quad();
+        mesh.diagonals = vec![0b100, 0b001];
+        mesh.try_flat_normals().unwrap();
+        let expected = mesh.subdivided().wire_edges()[0].clone();
+        mesh.indices.extend_from_slice(&[0, 4, 3]);
+        mesh.diagonals.push(0b011);
+        mesh.materials.push("Other".into());
+        mesh.submeshes.push(SubMesh { name: "Other".into(), material: 1, start: 6, count: 3 });
+        mesh.validate().unwrap();
+        assert_eq!(mesh.wire_edges()[0].len(), 4);
+        let subdivided = mesh.subdivided();
+        subdivided.validate().unwrap();
+        assert_eq!(subdivided.wire_edges()[0], expected);
+    }
+
+    #[test]
+    fn subdivision_keeps_split_diagonal_twins_with_a_coincident_edge_in_the_same_material() {
+        let mut mesh = quad();
+        mesh.diagonals = vec![0b100, 0b001];
+        mesh.try_flat_normals().unwrap();
+        mesh.indices.extend_from_slice(&[0, 4, 3]);
+        mesh.diagonals.push(0b011);
+        mesh.submeshes[0].count += 3;
+        mesh.validate().unwrap();
+        assert!(!mesh.wire_edges()[0].contains(&(3, 4)));
+        let subdivided = mesh.subdivided();
+        subdivided.validate().unwrap();
+        let edges = &subdivided.wire_edges()[0];
+        for (start, endpoints) in [(0, [0_u32, 2]), (12, [3, 4]), (24, [0, 4])] {
+            let midpoint = subdivided.indices[start + if start == 0 { 2 } else { 1 }];
+            for endpoint in endpoints {
+                assert!(!edges.contains(&(endpoint.min(midpoint), endpoint.max(midpoint))));
+            }
+        }
+    }
+
+    #[test]
+    fn subdivision_keeps_unpaired_collapsed_hidden_edge_halves_visible() {
+        for indices in [vec![0, 1, 2], vec![0, 0, 2]] {
+            let mut mesh = Mesh::from_parts(vec![Vec3::ZERO, Vec3::ZERO, Vec3::X], None, vec![Vec2::ZERO; 3], indices, "Default").unwrap();
+            mesh.wire_sources = vec![0, 0, 2];
+            mesh.diagonals = vec![0b001];
+            assert!(mesh.wire_edges()[0].contains(&(mesh.indices[0], mesh.indices[1])));
+            let subdivided = mesh.subdivided();
+            subdivided.validate().unwrap();
+            let midpoint = subdivided.indices[1];
+            let edges = &subdivided.wire_edges()[0];
+            for endpoint in [mesh.indices[0], mesh.indices[1]] {
+                assert!(edges.contains(&(endpoint.min(midpoint), endpoint.max(midpoint))));
+            }
+        }
+    }
+
+    #[test]
+    fn subdivision_drops_empty_or_invalid_wire_sources() {
+        for sources in [vec![], vec![0, 1], vec![0, 1, 2, 3, 0], vec![0, 1, 2, 4], vec![0, 1, 2, u32::MAX]] {
+            let mut mesh = quad();
+            mesh.wire_sources = sources;
+            let subdivided = mesh.subdivided();
+            assert!(subdivided.wire_sources.is_empty());
+            subdivided.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn subdivision_uses_midpoint_indices_as_sources_without_diagonal_marks() {
+        for diagonals in [vec![], vec![0; 2]] {
+            let mut mesh = quad();
+            mesh.try_flat_normals().unwrap();
+            mesh.diagonals = diagonals;
+            let subdivided = mesh.subdivided();
+            assert!(subdivided.positions.len() > mesh.positions.len());
+            assert_eq!(subdivided.wire_sources.len(), subdivided.positions.len());
+            for (index, &source) in subdivided.wire_sources.iter().enumerate().skip(mesh.positions.len()) {
+                assert_eq!(source as usize, index);
+            }
+        }
+    }
+
+    #[test]
+    fn subdivision_keeps_uv_seams_when_midpoint_uvs_round_together() {
+        let mut mesh = quad();
+        mesh.diagonals = vec![0b100, 0b001];
+        mesh.try_flat_normals().unwrap();
+        mesh.uvs[0] = Vec2::X;
+        mesh.uvs[2] = Vec2::ZERO;
+        mesh.uvs[3] = Vec2::X;
+        mesh.uvs[4] = Vec2::new(1e-8, 0.0);
+        assert_eq!(mesh.wire_edges()[0].len(), 6);
+        let subdivided = mesh.subdivided();
+        subdivided.validate().unwrap();
+        let (left, right) = (subdivided.indices[2], subdivided.indices[13]);
+        assert_eq!(subdivided.uvs[left as usize], subdivided.uvs[right as usize]);
+        let edges = &subdivided.wire_edges()[0];
+        for (a, b) in [(0, left), (2, left), (3, right), (4, right)] {
+            assert!(edges.contains(&(a.min(b), a.max(b))), "missing seam half ({a}, {b}): {edges:?}");
+        }
     }
 
     #[test]
@@ -1007,10 +1243,24 @@ mod tests {
             mesh.try_flat_normals().unwrap();
             assert_eq!(mesh.wire_edges()[0].len(), 8);
             let mut subdivided = mesh.subdivided();
-            assert_eq!(subdivided.wire_edges()[0].len(), 36);
+            assert_eq!(subdivided.wire_edges()[0].len(), 28);
             subdivided.try_flat_normals().unwrap();
-            assert_eq!(subdivided.wire_edges()[0].len(), 48);
+            assert_eq!(subdivided.wire_edges()[0].len(), 40);
         }
+    }
+
+    #[test]
+    fn subdivided_keeps_split_diagonals_hidden() {
+        let mut quad = quad();
+        quad.diagonals = vec![0b100, 0b001];
+        let expected_count = quad.subdivided().wire_edges()[0].len();
+        quad.try_flat_normals().unwrap();
+        let subdivided = quad.subdivided();
+        subdivided.validate().unwrap();
+        let edges = &subdivided.wire_edges()[0];
+        let on_diagonal = |p: Vec3| p.z == 0.0 && p.x == p.y && (0.0..=1.0).contains(&p.x);
+        assert!(edges.iter().all(|&(a, b)| !on_diagonal(subdivided.positions[a as usize]) || !on_diagonal(subdivided.positions[b as usize])));
+        assert_eq!(edges.len(), expected_count);
     }
 
     #[test]
@@ -1069,7 +1319,7 @@ mod tests {
         let subdivided = sparse.subdivided();
         subdivided.validate().unwrap();
         assert_eq!(subdivided.diagonals.len(), subdivided.triangle_count());
-        assert!(subdivided.wire_sources.is_empty());
+        assert_eq!(subdivided.wire_sources.len(), subdivided.positions.len());
         assert_eq!(subdivided.wire_edges(), flat.subdivided().wire_edges());
 
         for (left_split, right_split) in [(false, false), (false, true), (true, false), (true, true)] {
