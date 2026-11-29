@@ -13,7 +13,7 @@
 //! - Shadows: depth maps per light, percentage-closer filtered.
 
 use crate::scene::{EnvInfo, Light, Material, Scene, ShadowMap, TexInfo};
-use crate::shadow::{NEAR, cube_maps};
+use crate::shadow::{NEAR, cube_maps, light_space};
 
 pub(crate) const PI: f32 = std::f32::consts::PI;
 
@@ -247,12 +247,7 @@ fn env_light(s: &Scene, e: &EnvInfo, n: [f32; 3], r: [f32; 3], rough: f32) -> ([
 /// Light-space position (u, v in shadow-map pixels, depth) of a world point.
 #[inline]
 fn shadow_coord(m: &ShadowMap, p: [f32; 3]) -> Option<(f32, f32, f32)> {
-    let v = &m.view;
-    let q = [
-        v[0][0] * p[0] + v[0][1] * p[1] + v[0][2] * p[2] + v[0][3],
-        v[1][0] * p[0] + v[1][1] * p[1] + v[1][2] * p[2] + v[1][3],
-        v[2][0] * p[0] + v[2][1] * p[1] + v[2][2] * p[2] + v[2][3],
-    ];
+    let q = light_space(m, p);
     let c = m.size as f32 * 0.5;
     // A finite coordinate whose product with the focal length overflows f32 is projected in f64.
     let at = |x: f32, z: f32, fast: f32| {
@@ -409,6 +404,23 @@ fn shadow_factor(m: &ShadowMap, texels: &[f32], p: [f32; 3], ng: [f32; 3], n_l: 
     lit / (n * n) as f32
 }
 
+/// The cube face (+x, −x, +y, −y, +z, −z) of the major axis of the direction from a light at
+/// `pos` to `p`. A difference of far-apart positions that overflows f32 is compared in f64.
+fn cube_face(pos: [f32; 3], p: [f32; 3]) -> usize {
+    let d = sub(p, pos);
+    let d = if d.iter().all(|c| c.is_finite()) { d.map(f64::from) } else { wide_displacement(p, pos) };
+    let (ax, ay, az) = (d[0].abs(), d[1].abs(), d[2].abs());
+    if ax >= ay && ax >= az {
+        if d[0] > 0.0 { 0 } else { 1 }
+    } else if ay >= az {
+        if d[1] > 0.0 { 2 } else { 3 }
+    } else if d[2] > 0.0 {
+        4
+    } else {
+        5
+    }
+}
+
 /// The visibility of light `l` at `p` (1 = unshadowed), darkened by its shadow darkness.
 fn light_shadow(s: &Scene, l: &Light, p: [f32; 3], ng: [f32; 3], n_l: f32) -> f32 {
     if l.shadow < 0 {
@@ -416,20 +428,8 @@ fn light_shadow(s: &Scene, l: &Light, p: [f32; 3], ng: [f32; 3], n_l: f32) -> f3
     }
     let first = l.shadow as usize;
     let m = if cube_maps(l) {
-        // Point light, or a spot light wider than one map: the cube face of the major axis of
-        // the light → point direction.
-        let d = sub(p, l.pos);
-        let (ax, ay, az) = (d[0].abs(), d[1].abs(), d[2].abs());
-        let face = if ax >= ay && ax >= az {
-            if d[0] > 0.0 { 0 } else { 1 }
-        } else if ay >= az {
-            if d[1] > 0.0 { 2 } else { 3 }
-        } else if d[2] > 0.0 {
-            4
-        } else {
-            5
-        };
-        s.shadows.get(first + face)
+        // Point light, or a spot light wider than one map.
+        s.shadows.get(first + cube_face(l.pos, p))
     } else {
         s.shadows.get(first)
     };
@@ -455,6 +455,18 @@ fn env_shadow(s: &Scene, e: &EnvInfo, p: [f32; 3], ng: [f32; 3], n: [f32; 3]) ->
 /// `to − from` in f64.
 fn wide_displacement(to: [f32; 3], from: [f32; 3]) -> [f64; 3] {
     [0, 1, 2].map(|i| f64::from(to[i]) - f64::from(from[i]))
+}
+
+/// Unit direction from `p` to the eye. A difference of far-apart positions that overflows f32
+/// is taken and normalized in f64.
+fn view_dir(eye: [f32; 3], p: [f32; 3]) -> [f32; 3] {
+    let d = sub(eye, p);
+    if d.iter().all(|c| c.is_finite()) || !eye.iter().chain(&p).all(|c| c.is_finite()) {
+        return norm(d);
+    }
+    let d = wide_displacement(eye, p);
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    d.map(|c| (c / len) as f32)
 }
 
 /// Unit direction from `p` to light `l`, and the distance (infinite for a parallel light).
@@ -609,7 +621,7 @@ pub(crate) fn shade(s: &Scene, f: &Frag) -> Option<[f32; 4]> {
         Some(t) => 1.0 + m.occlusion_strength * (t[0] - 1.0),
         None => 1.0,
     };
-    let v = if s.ortho { scale(s.cam_fwd, -1.0) } else { norm(sub(s.eye, f.pos)) };
+    let v = if s.ortho { scale(s.cam_fwd, -1.0) } else { view_dir(s.eye, f.pos) };
     let mut out = [0.0f32; 3];
     for l in &s.lights {
         let (to_l, dist) = to_light(l, f.pos);
@@ -675,7 +687,7 @@ fn shadow_only(s: &Scene, m: &Material, f: &Frag, alpha: f32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{attenuation, mix, shadow_coord, shadow_factor, to_light};
+    use super::{attenuation, cube_face, mix, shadow_coord, shadow_factor, to_light, view_dir};
     use crate::scene::{Light, ShadowMap};
 
     fn point_light(pos: [f32; 3], falloff: u32, radius: f32) -> Light {
@@ -707,6 +719,19 @@ mod tests {
         let l = point_light([0.0, 0.0, 2e38], 0, 0.0);
         let (dir, _) = to_light(&l, [0.0, 0.0, -2e38]);
         assert_eq!(dir, [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_view_displacement_that_overflows_f32_is_taken_from_the_positions_in_f64() {
+        assert_eq!(view_dir([0.0, 0.0, 2e38], [0.0, 0.0, -2e38]), [0.0, 0.0, 1.0]);
+        assert_eq!(view_dir([0.0, 0.0, 2.0], [0.0, 0.0, 0.0]), [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_cube_face_from_an_overflowing_displacement_follows_its_major_axis() {
+        // p − pos is [4e38, 6e38, 0], which overflows f32 to [∞, ∞, 0]; the y component is larger.
+        assert_eq!(cube_face([-2e38, -3e38, 0.0], [2e38, 3e38, 0.0]), 2);
+        assert_eq!(cube_face([0.0; 3], [1.0, -2.0, 0.5]), 3);
     }
 
     #[test]

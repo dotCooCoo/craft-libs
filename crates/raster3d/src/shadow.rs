@@ -78,17 +78,24 @@ type LightCorner = ([f32; 3], [f32; 2]);
 /// A corner on the map: (x, y), 1/z (1 for an orthographic map), depth and texture coordinates.
 type MapCorner = ([f64; 2], f32, f32, [f32; 2]);
 
+/// World point `p` in `m`'s light space. A row whose `f32` sum overflows before the translation
+/// brings it back into range is computed again in `f64`.
+pub(crate) fn light_space(m: &ShadowMap, p: [f32; 3]) -> [f32; 3] {
+    let v = &m.view;
+    [0, 1, 2].map(|r| {
+        let fast = v[r][0] * p[0] + v[r][1] * p[1] + v[r][2] * p[2] + v[r][3];
+        if fast.is_finite() {
+            return fast;
+        }
+        let w = v[r].map(f64::from);
+        (w[0] * f64::from(p[0]) + w[1] * f64::from(p[1]) + w[2] * f64::from(p[2]) + w[3]) as f32
+    })
+}
+
 /// Triangle `t`'s corners in `m`'s light space, clipped against the near plane for a
 /// perspective map.
 fn light_poly(s: &Scene, m: &ShadowMap, ids: [usize; 3]) -> Vec<LightCorner> {
-    let q: Vec<LightCorner> = ids
-        .iter()
-        .map(|&i| {
-            let p = s.vertices[i].pos;
-            let v = &m.view;
-            ([0, 1, 2].map(|r| v[r][0] * p[0] + v[r][1] * p[1] + v[r][2] * p[2] + v[r][3]), s.vertices[i].uv)
-        })
-        .collect();
+    let q: Vec<LightCorner> = ids.iter().map(|&i| (light_space(m, s.vertices[i].pos), s.vertices[i].uv)).collect();
     let mut poly = q;
     if !m.ortho {
         let mut out = vec![];
@@ -615,7 +622,7 @@ fn shadow_maps_checked(s: &mut Scene, draft: bool, limits: &Limits) -> Result<()
 
 #[cfg(test)]
 mod tests {
-    use super::{LightCorner, MapCorner, light_poly, raster_triangle};
+    use super::{LightCorner, MapCorner, light_poly, light_space, raster_triangle};
     use crate::scene::{Scene, ShadowMap, Vertex};
 
     fn map(size: u32) -> ShadowMap {
@@ -630,6 +637,20 @@ mod tests {
         let poly: Vec<LightCorner> = light_poly(&s, &map(8), [0, 1, 2]);
         assert!(poly.len() >= 3);
         assert!(poly.iter().all(|(p, uv)| p.iter().chain(uv).all(|v| v.is_finite())), "{poly:?}");
+    }
+
+    #[test]
+    fn a_light_space_row_whose_f32_sum_overflows_before_the_translation_is_taken_in_f64() {
+        let mut m = map(8);
+        m.view = [[1.0, 1.0, 0.0, -3e38], [0.0, 1.0, 0.0, 0.0], [1.0, 1.0, 0.0, -3e38]];
+        // 2e38 + 2e38 overflows f32; with the translation the row is 1e38.
+        let row = (2.0 * f64::from(2e38f32) - f64::from(3e38f32)) as f32;
+        assert_eq!(light_space(&m, [2e38, 2e38, 0.0]), [row, 2e38, row]);
+        let vertex = |pos: [f32; 3]| Vertex { pos, normal: [0.0, 0.0, -1.0], uv: [0.0; 2], tangent: [1.0, 0.0, 0.0, 1.0], material: 0 };
+        let s = Scene { vertices: vec![vertex([2e38, 2e38, 0.0]), vertex([2e38, 2e38, 0.0]), vertex([2e38, 2e38, 0.0])], ..Scene::default() };
+        let poly = light_poly(&s, &m, [0, 1, 2]);
+        assert_eq!(poly.len(), 3, "{poly:?}");
+        assert!(poly.iter().all(|(p, _)| p[2] == row), "{poly:?}");
     }
 
     #[test]

@@ -150,7 +150,8 @@ pub enum RenderError {
     /// [`Limits::max_work`]. The count stops at the first triangle past the limit (for shadow
     /// maps counted on several threads with the `parallel` feature, within one triangle per
     /// thread), so `needed` is at least
-    /// `limit + 1` and may be below the scene's total.
+    /// `limit + 1` and may be below the scene's total. The search under discarded opaque pixels
+    /// reports `needed` as exactly `limit + 1` in both builds.
     #[error("the render needs at least {needed} tests, over the limit of {limit}")]
     TooMuchWork { needed: u64, limit: u64 },
     /// A resolve factor is zero or does not divide both sides of the target.

@@ -126,7 +126,12 @@ fn clip_f64(poly: &[Corner], planes: &[usize]) -> Vec<Corner> {
             }
             if (da >= 0.0) != (db >= 0.0) {
                 let (p, q, t) = if da.abs() <= db.abs() { (a, b, da / (da - db)) } else { (b, a, db / (db - da)) };
-                let c: [f64; 4] = std::array::from_fn(|k| p.0[k] + (q.0[k] - p.0[k]) * t);
+                let mut c: [f64; 4] = std::array::from_fn(|k| p.0[k] + (q.0[k] - p.0[k]) * t);
+                if plane == 0 {
+                    c[2] = 0.0;
+                } else if plane == 1 {
+                    c[2] = c[3];
+                }
                 let w: [f64; 3] = std::array::from_fn(|k| p.1[k] + (q.1[k] - p.1[k]) * t);
                 out.push((c, w));
             }
@@ -159,6 +164,11 @@ fn clip_poly(poly: Vec<Corner>) -> Vec<Corner> {
                 for k in 0..4 {
                     c[k] = p.0[k] + (q.0[k] - p.0[k]) * t;
                 }
+                // The crossing lies on the plane; its depth is set to it, since rounding can leave
+                // z just off it. A depth that overflowed is kept, so the polygon is clipped again in f64.
+                if c[2].is_finite() {
+                    c[2] = if plane == 0 { 0.0 } else { c[3] };
+                }
                 for k in 0..3 {
                     w[k] = p.1[k] + (q.1[k] - p.1[k]) * t;
                 }
@@ -168,6 +178,13 @@ fn clip_poly(poly: Vec<Corner>) -> Vec<Corner> {
         p = out;
     }
     p
+}
+
+/// The ndc depth z / w of a clipped corner, divided once in f64 so z = w gives exactly 1 on both
+/// paths of [`project`], also when 1/w is subnormal in f32. The depth is clamped to 0..=1
+/// to guard rounding elsewhere in clipping and projection.
+fn ndc_depth(c: &[f32; 4]) -> f32 {
+    ((f64::from(c[2]) / f64::from(c[3])) as f32).clamp(0.0, 1.0)
 }
 
 /// The clipped polygon of triangle `t` (the index of its first index) projected to the screen,
@@ -188,7 +205,7 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<Vec<ScreenCorner>> 
         .map(|(c, wt)| {
             let iw = 1.0 / c[3];
             let (nx, ny) = (c[0] * iw, c[1] * iw);
-            ([(nx as f64 + 1.0) * 0.5 * w, (1.0 - ny as f64) * 0.5 * h], c[2] * iw, iw, *wt, None)
+            ([(nx as f64 + 1.0) * 0.5 * w, (1.0 - ny as f64) * 0.5 * h], ndc_depth(c), iw, *wt, None)
         })
         .collect();
     let ok = |s: &ScreenCorner| s.0.iter().all(|v| v.is_finite()) && s.1.is_finite() && s.2.is_finite();
@@ -204,7 +221,7 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<Vec<ScreenCorner>> 
         .zip(&iw)
         .map(|((c, wt), &iw)| {
             let (nx, ny) = (f64::from(c[0]) * iw, f64::from(c[1]) * iw);
-            ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], (f64::from(c[2]) * iw) as f32, (iw / top) as f32, *wt, Some(iw / top))
+            ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_depth(c), (iw / top) as f32, *wt, Some(iw / top))
         })
         .collect();
     scr.iter().all(ok).then_some(scr)
@@ -297,6 +314,10 @@ fn cover(t: &STri, px: f64, py: f64) -> Option<(f32, [f32; 3])> {
     // Orient so the area is positive.
     let (b, c, swap) = if area < 0.0 { (c, b, true) } else { (b, c, false) };
     let area = area.abs();
+    // A triangle whose fan area rounded away from zero can still be collinear here.
+    if area == 0.0 || !area.is_finite() {
+        return None;
+    }
     let edge = |p: [f64; 2], q: [f64; 2]| -> f64 { (q[0] - p[0]) * (py - p[1]) - (q[1] - p[1]) * (px - p[0]) };
     let top_left = |p: [f64; 2], q: [f64; 2]| -> bool {
         let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
@@ -309,14 +330,21 @@ fn cover(t: &STri, px: f64, py: f64) -> Option<(f32, [f32; 3])> {
     if !(inside(e0, b, c) && inside(e1, c, a) && inside(e2, a, b)) {
         return None;
     }
-    let (l0, l1, l2) = ((e0 / area) as f32, (e1 / area) as f32, (e2 / area) as f32);
+    let (d0, d1, d2) = (e0 / area, e1 / area, e2 / area);
     // Back to the stored corner order.
-    let l = if swap { [l0, l2, l1] } else { [l0, l1, l2] };
-    let z = l[0] * t.z[0] + l[1] * t.z[1] + l[2] * t.z[2];
+    let ld = if swap { [d0, d2, d1] } else { [d0, d1, d2] };
+    let l = ld.map(|d| d as f32);
+    // A triangle at one depth keeps it. Otherwise the depth comes from the f64 weights normalized
+    // to sum to 1 (on a thin triangle they can miss it), held to the range of the corner depths.
+    let z = if t.z[0] == t.z[1] && t.z[1] == t.z[2] {
+        t.z[0]
+    } else {
+        let sum = ld[0] + ld[1] + ld[2];
+        let z = ((ld[0] * f64::from(t.z[0]) + ld[1] * f64::from(t.z[1]) + ld[2] * f64::from(t.z[2])) / sum) as f32;
+        z.clamp(t.z[0].min(t.z[1]).min(t.z[2]), t.z[0].max(t.z[1]).max(t.z[2]))
+    };
     if let Some(iw) = t.inv_w_wide {
         // Ratios of 1/w that `f32` cannot hold stay in `f64` until the weights are normalized.
-        let (d0, d1, d2) = (e0 / area, e1 / area, e2 / area);
-        let ld = if swap { [d0, d2, d1] } else { [d0, d1, d2] };
         let q = [ld[0] * iw[0], ld[1] * iw[1], ld[2] * iw[2]];
         let sum = q[0] + q[1] + q[2];
         if sum <= 0.0 {
@@ -411,6 +439,16 @@ struct Pass<'a> {
 /// covers it.
 type Visibility = Vec<(u32, f32, [f32; 3])>;
 
+/// The nearest surviving opaque fragment under a discarded pixel.
+#[derive(Clone, Copy)]
+struct Survivor {
+    /// Ndc depth.
+    z: f32,
+    color: [f32; 4],
+    /// Camera-space depth.
+    depth: f32,
+}
+
 /// The visibility depth of a pixel with no opaque surface: below the far plane's 0, so a
 /// fragment on the far plane is drawn.
 const EMPTY: f32 = -1.0;
@@ -479,10 +517,10 @@ impl Band<'_> {
                 continue;
             }
             match best {
-                Some((z, c, d)) => {
-                    crow[i] = c;
-                    drow[i] = d;
-                    vis[i].1 = z;
+                Some(b) => {
+                    crow[i] = b.color;
+                    drow[i] = b.depth;
+                    vis[i].1 = b.z;
                 }
                 None => vis[i].1 = EMPTY,
             }
@@ -495,11 +533,11 @@ impl Band<'_> {
     /// [`Band::visibility`]: (ndc z, color, camera depth). Triangles are
     /// visited in index order over their bounding boxes, and among fragments at equal depth the
     /// first triangle's is kept. Each coverage test counts toward [`Limits::max_work`] next to the
-    /// tests of `setup`, and the pass stops with [`RenderError::TooMuchWork`] once the total is over it.
-    #[allow(clippy::type_complexity)]
-    fn fallback(&self, opaque: Pass, vis: &Visibility, discarded: &[bool]) -> Result<Vec<Option<(f32, [f32; 4], f32)>>, RenderError> {
+    /// tests of `setup`, and the pass stops with [`RenderError::TooMuchWork`] once the total is over
+    /// it, reporting `needed` as `limit + 1` so the error does not depend on the order of the bands.
+    fn fallback(&self, opaque: Pass, vis: &Visibility, discarded: &[bool]) -> Result<Vec<Option<Survivor>>, RenderError> {
         let (s, w, y0, rows) = (self.s, self.w, self.y0, self.rows);
-        let mut best: Vec<Option<(f32, [f32; 4], f32)>> = filled(rows * w, None)?;
+        let mut best: Vec<Option<Survivor>> = filled(rows * w, None)?;
         for &tj in opaque.bins {
             let t2 = &opaque.tris[tj as usize];
             let mut tests = 0u64;
@@ -512,18 +550,17 @@ impl Band<'_> {
                     }
                     tests += 1;
                     if let Some((z, l2)) = cover(t2, x as f64 + 0.5, y as f64 + 0.5)
-                        && nearer(z, best[i].map_or(EMPTY, |b| b.0))
+                        && nearer(z, best[i].map_or(EMPTY, |b| b.z))
                     {
                         let f2 = frag(s, t2, l2);
-                        if let Some(c) = shade(s, &f2) {
-                            best[i] = Some((z, c, self.cam_z(f2.pos)));
+                        if let Some(color) = shade(s, &f2) {
+                            best[i] = Some(Survivor { z, color, depth: self.cam_z(f2.pos) });
                         }
                     }
                 }
             }
-            let needed = self.spent.fetch_add(tests, Ordering::Relaxed).saturating_add(tests);
-            if needed > self.limit {
-                return Err(RenderError::TooMuchWork { needed, limit: self.limit });
+            if self.spent.fetch_add(tests, Ordering::Relaxed).saturating_add(tests) > self.limit {
+                return Err(RenderError::TooMuchWork { needed: self.limit.saturating_add(1), limit: self.limit });
             }
         }
         Ok(best)
