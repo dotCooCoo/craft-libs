@@ -259,35 +259,47 @@ impl Mesh {
         let corner = |index: u32| -> WireCorner {
             (self.positions.get(index as usize).map(|p| p.to_array().map(bits)), self.uvs.get(index as usize).map(|uv| uv.to_array().map(bits)))
         };
+        // The corners of an edge, the lower one first.
+        let ends_of = |(a, b): (u32, u32)| -> WireEnds {
+            let (ca, cb) = (corner(a), corner(b));
+            if ca <= cb { (ca, cb) } else { (cb, ca) }
+        };
         (0..self.materials.len().max(1))
             .map(|m| {
-                // Edge → (real in some triangle, its corners), in first-seen order.
-                let mut edges: Vec<((u32, u32), bool, WireEnds)> = Vec::new();
+                // Edge → real in some triangle, in first-seen order.
+                let mut edges: Vec<((u32, u32), bool)> = Vec::new();
                 let mut at: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
                 // Corners of a diagonal → triangles that hide an edge between such corners.
                 let mut twins: std::collections::HashMap<WireEnds, u8> = std::collections::HashMap::new();
                 for t in self.triangles_of(m) {
                     let Some(v) = self.indices.get(t * 3..t * 3 + 3) else { continue };
                     let hidden = self.diagonals.get(t).copied().unwrap_or(0);
+                    // The corners of the edges this triangle hides, each counted once per triangle.
+                    let mut counted: [Option<WireEnds>; 3] = [None; 3];
                     for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
                         let key = (a.min(b), a.max(b));
                         let real = hidden >> i & 1 == 0;
-                        let (ca, cb) = (corner(a), corner(b));
-                        let ends = if ca <= cb { (ca, cb) } else { (cb, ca) };
                         let e = *at.entry(key).or_insert_with(|| {
-                            edges.push((key, false, ends));
+                            edges.push((key, false));
                             edges.len() - 1
                         });
-                        if let Some((_, r, _)) = edges.get_mut(e) {
-                            *r |= real;
+                        let Some((_, r)) = edges.get_mut(e) else { continue };
+                        *r |= real;
+                        if real {
+                            continue;
                         }
-                        if !real {
-                            let n = twins.entry(ends).or_insert(0);
-                            *n = n.saturating_add(1);
+                        let ends = ends_of(key);
+                        if counted.contains(&Some(ends)) {
+                            continue;
                         }
+                        if let Some(slot) = counted.get_mut(i) {
+                            *slot = Some(ends);
+                        }
+                        let n = twins.entry(ends).or_insert(0);
+                        *n = n.saturating_add(1);
                     }
                 }
-                edges.into_iter().filter(|(_, real, ends)| *real || twins.get(ends).copied() == Some(1)).map(|(k, ..)| k).collect()
+                edges.into_iter().filter(|&(key, real)| real || twins.get(&ends_of(key)).copied() == Some(1)).map(|(k, _)| k).collect()
             })
             .collect()
     }
@@ -757,6 +769,15 @@ mod tests {
         a.append(&m);
         assert_eq!(a.diagonals, vec![0, 0b100, 0b001]);
         assert_eq!(crate::primitives::plane(1.0, 2).wire_edges()[0].len(), 12, "a 2×2 grid of quads has 12 edges");
+    }
+
+    #[test]
+    fn wire_edges_count_a_triangle_once_per_hidden_edge_pair() {
+        // Edges 0 and 1 of the degenerate triangle join the same two positions and UVs. One
+        // triangle hides an edge between those corners, so it has no twin and both edges show.
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::ZERO], None, vec![Vec2::ZERO; 3], vec![0, 1, 2], "Default").unwrap();
+        m.diagonals = vec![0b011];
+        assert_eq!(m.wire_edges(), vec![vec![(0, 1), (1, 2), (0, 2)]]);
     }
 
     #[test]
