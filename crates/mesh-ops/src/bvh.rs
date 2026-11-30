@@ -502,11 +502,14 @@ impl Bvh {
             t
         };
         let max_dist = f64::from(max_dist);
-        let (mut best_d2, mut best) = (max_dist * max_dist, None);
+        // The best squared distance with bounds that hold the exact value, and the corners of
+        // the best triangle when that distance is to its face.
+        let (mut best_d2, mut best_low, mut best_high) = (max_dist * max_dist, max_dist * max_dist, max_dist * max_dist);
+        let (mut best_face, mut best): (Option<[DVec3; 3]>, Option<Hit>) = (None, None);
         let mut stack = Stack::default();
         stack.push((0, down(box_d2(root))));
         while let Some((ni, d2)) = stack.pop() {
-            let Some(n) = self.nodes.get(ni as usize).filter(|_| f64::from(d2) <= best_d2) else { continue };
+            let Some(n) = self.nodes.get(ni as usize).filter(|_| f64::from(d2) <= best_high) else { continue };
             if n.count > 0 {
                 for i in n.first as usize..(n.first as usize + n.count as usize).min(self.tris.len()) {
                     let (Some(tri), Some(&orig)) = (self.tris.get(i), self.order.get(i)) else { continue };
@@ -515,16 +518,25 @@ impl Bvh {
                     }
                     let corners = [tri[0].as_dvec3(), tri[1].as_dvec3(), tri[2].as_dvec3()];
                     let (q, u, v, face_d2) = closest_on_triangle_distance(pd, corners);
-                    let (dd, nearer) = match face_d2 {
-                        // The exact comparison runs only when the f64 bounds straddle the limit.
-                        Some((d2, low, high)) => (d2, high < best_d2 || (low < best_d2 && plane_distance_less(pd, corners, best_d2))),
+                    let (dd, low, high, face, nearer) = match face_d2 {
+                        // The exact comparison runs only when the f64 bounds overlap the best
+                        // distance's bounds: against the best face, or against the f64 limit.
+                        Some((d2, low, high)) => {
+                            let nearer = high < best_low
+                                || (low < best_high
+                                    && match best_face {
+                                        Some(other) => plane_distance_closer(pd, corners, other),
+                                        None => plane_distance_less(pd, corners, best_d2),
+                                    });
+                            (d2, low, high, Some(corners), nearer)
+                        }
                         None => {
                             let d2 = (q - pd).length_squared();
-                            (d2, d2 < best_d2)
+                            (d2, d2, d2, None, d2 < best_d2)
                         }
                     };
                     if nearer {
-                        best_d2 = dd;
+                        (best_d2, best_low, best_high, best_face) = (dd, low, high, face);
                         best = Some(Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 });
                     }
                 }
@@ -755,7 +767,18 @@ fn plane_distance_settled(p: DVec3, t: [DVec3; 3], (estimate, low, high): (f64, 
     let (low2, high2) = (low * low * (1.0 - 2.0 * eps), high * high * (1.0 + 2.0 * eps));
     // f32 rounding is monotonic, so equal ends mean every distance between them, the exact one
     // included, gives the same f32 distance.
-    if high.is_finite() && low as f32 == high as f32 { (estimate * estimate, low2, high2) } else { (plane_distance_squared(p, t), low2, high2) }
+    if high.is_finite() && low as f32 == high as f32 {
+        (estimate * estimate, low2, high2)
+    } else {
+        let distance = plane_distance_squared(p, t);
+        // The rounded expansion sums, square, and quotient have a combined error below eight ulps.
+        let (mut exact_low, mut exact_high) = (distance, distance);
+        for _ in 0..8 {
+            exact_low = exact_low.next_down().max(0.0);
+            exact_high = exact_high.next_up();
+        }
+        (distance, low2.max(exact_low), high2.min(exact_high))
+    }
 }
 
 #[cold]
@@ -764,6 +787,63 @@ fn plane_distance_squared(p: DVec3, t: [DVec3; 3]) -> f64 {
     let (offset, norm) = plane_distance_terms(p, t);
     let offset = expansion_value(&offset);
     offset * offset / expansion_value(&norm)
+}
+
+/// Whether `p` is exactly nearer the plane of `t` than the plane of `other`.
+#[cold]
+#[inline(never)]
+fn plane_distance_closer(p: DVec3, t: [DVec3; 3], other: [DVec3; 3]) -> bool {
+    let (offset, norm) = plane_distance_terms(p, t);
+    let (other_offset, other_norm) = plane_distance_terms(p, other);
+    if expansion_value(&offset) == 0.0 {
+        return expansion_value(&other_offset) != 0.0;
+    }
+    if expansion_value(&other_offset) == 0.0 {
+        return false;
+    }
+    // Each finite f64 is a signed integer significand times a power of two.
+    // The bins hold the exact product difference in base 2^32, starting at 2^-3222.
+    // A product of three finite f64 values fits in the 6400 bits represented by these bins.
+    let parts = |x: f64| {
+        let bits = x.to_bits();
+        let exponent = ((bits >> 52) & 0x7ff) as i32;
+        let significand = (bits & ((1_u64 << 52) - 1)) | if exponent == 0 { 0 } else { 1_u64 << 52 };
+        let sign = if x.is_sign_negative() { -1_i128 } else { 1_i128 };
+        ([significand & 0xffff_ffff, significand >> 32], exponent.max(1) - 1075, sign)
+    };
+    let mut bins = [0_i128; 200];
+    let mut accumulate = |a: &[f64], b: &[f64], c: &[f64], sign: i128| {
+        for &x in a {
+            let (xs, xe, sx) = parts(x);
+            for &y in b {
+                let (ys, ye, sy) = parts(y);
+                for &z in c {
+                    let (zs, ze, sz) = parts(z);
+                    let exponent = (xe + ye + ze + 3222) as usize;
+                    for (i, &xl) in xs.iter().enumerate() {
+                        for (j, &yl) in ys.iter().enumerate() {
+                            for (k, &zl) in zs.iter().enumerate() {
+                                let mut product = (u128::from(xl) * u128::from(yl) * u128::from(zl)) << (exponent % 32);
+                                let mut bin = exponent / 32 + i + j + k;
+                                while product != 0 {
+                                    bins[bin] += sign * sx * sy * sz * (product & 0xffff_ffff) as i128;
+                                    product >>= 32;
+                                    bin += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    accumulate(&offset, &offset, &other_norm, 1);
+    accumulate(&other_offset, &other_offset, &norm, -1);
+    let mut carry = 0_i128;
+    for bin in bins {
+        carry = (bin + carry).div_euclid(1_i128 << 32);
+    }
+    carry < 0
 }
 
 fn plane_distance_less(p: DVec3, t: [DVec3; 3], limit: f64) -> bool {
@@ -997,6 +1077,84 @@ mod tests {
         let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
         let hit = bvh.nearest(Vec3::new(0.0, -2.0, 0.0), 3.0, &|_| true).unwrap();
         assert_eq!((hit.t, hit.u, hit.v), (2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn nearest_face_keeps_the_exactly_nearer_of_two_rounded_ties() {
+        // The query at z = 1 is nearer the plane at z = 2e-20.
+        let (near, far) = (2e-20_f32, 1e-20_f32);
+        let face = |z: f32| [Vec3::new(0.0, 0.0, z), Vec3::new(1.0, 0.0, z), Vec3::new(0.0, 1.0, z)];
+        for (first, second) in [(near, far), (far, near)] {
+            let positions = [face(first), face(second)].concat();
+            let bvh = Bvh::new(&Mesh { positions, indices: (0..6).collect(), ..Mesh::default() });
+            let hit = bvh.nearest(Vec3::new(0.25, 0.25, 1.0), 2.0, &|_| true).unwrap();
+            assert_eq!(hit.tri, u32::from(first != near), "nearer plane at z = {near} is triangle {}", u32::from(first != near));
+        }
+    }
+
+    #[test]
+    fn exact_face_comparison_survives_large_triangles() {
+        let s = 2.0_f64.powi(110);
+        let face = |z: f64| [DVec3::new(0.0, 0.0, z), DVec3::new(s, 0.0, z), DVec3::new(0.0, s, z)];
+        let p = DVec3::new(s / 4.0, s / 4.0, s);
+        assert!(plane_distance_closer(p, face(2.0_f64.powi(60)), face(0.0)));
+        assert!(!plane_distance_closer(p, face(0.0), face(2.0_f64.powi(60))));
+    }
+
+    #[test]
+    fn exact_plane_distance_keeps_nearest_subtree_pruning() {
+        let s = 2.0_f32.powi(30);
+        let triangle = [Vec3::ZERO, Vec3::new(s, s, 0.0), Vec3::new(s, s, 1.0)];
+        let query = Vec3::new(s / 2.0, s / 2.0 + 64.0, 0.25);
+        let corners = triangle.map(|p| p.as_dvec3());
+        let bounds = plane_distance_bounds(query.as_dvec3(), corners);
+        assert!(bounds.0.is_nan());
+        let (distance, low, high) = plane_distance(query.as_dvec3(), corners);
+        assert!(high.is_finite() && low <= distance && distance <= high);
+
+        let mut positions = triangle.to_vec();
+        for i in 0..64 {
+            let origin = Vec3::new(0.0, 0.0, 100.0 + i as f32);
+            positions.extend([origin, origin + Vec3::X, origin + Vec3::Y]);
+        }
+        let indices = (0..positions.len() as u32).collect();
+        let bvh = Bvh::new(&Mesh { positions, indices, ..Mesh::default() });
+        let calls = std::cell::Cell::new(0);
+        let hit = bvh
+            .nearest(query, f32::INFINITY, &|_| {
+                calls.set(calls.get() + 1);
+                true
+            })
+            .unwrap();
+        assert_eq!(hit.tri, 0);
+        assert_eq!(hit.t, 2048.0_f64.sqrt() as f32);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn exact_face_comparison_preserves_distances_that_underflow_when_scaled() {
+        let s = 2.0_f32.powi(120);
+        let tiny = f32::from_bits(1);
+        let face = |z: f32| [Vec3::new(s, 0.0, z), Vec3::new(0.0, s, 0.0), Vec3::new(tiny, 0.0, 0.0)];
+        let query = Vec3::new(tiny, tiny, 0.0);
+        let p = query.as_dvec3();
+        let near = face(tiny).map(|p| p.as_dvec3());
+        let far = face(2.0 * tiny).map(|p| p.as_dvec3());
+        let flat = face(0.0).map(|p| p.as_dvec3());
+        assert!(plane_distance_closer(p, flat, near));
+        assert!(!plane_distance_closer(p, near, flat));
+        assert!(!plane_distance_closer(p, flat, flat));
+        assert!(plane_distance_closer(p, near, far));
+        assert!(!plane_distance_closer(p, far, near));
+        assert!(!plane_distance_closer(p, near, near));
+
+        for (first, second) in [(tiny, 0.0), (0.0, tiny)] {
+            let positions = [face(first), face(second)].concat();
+            let bvh = Bvh::new(&Mesh { positions, indices: (0..6).collect(), ..Mesh::default() });
+            let hit = bvh.nearest(query, 1.0, &|_| true).unwrap();
+            assert_eq!(hit.tri, u32::from(first != 0.0));
+            assert_eq!(hit.t, 0.0);
+        }
     }
 
     #[test]
