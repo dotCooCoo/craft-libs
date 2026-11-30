@@ -141,7 +141,9 @@ impl UvGBuffer {
                 }
             }
         }
-        let bins = Bins::new(&mesh.uvs, &mesh.indices, || mesh.triangles_of(material), (width, height), limits)?;
+        // A triangle that several submeshes list is drawn once, at its last listing.
+        let listed = mesh.listings_of(material, true, "G-buffer triangle ranges")?;
+        let bins = Bins::new(&mesh.uvs, &mesh.indices, || listed.iter().cloned().flatten(), (width, height), limits)?;
         UvGBuffer::rasterize(&mesh.uvs, &mesh.indices, &bins, (width, height), n)
     }
 
@@ -823,6 +825,31 @@ mod tests {
         let few = Limits { max_triangles: 6, ..Limits::default() };
         let r = UvGBuffer::try_new(&repeated, 0, 8, 8, &few);
         assert!(matches!(r, Err(MeshOpsError::TooLarge { what: "triangle count", .. })), "{r:?}");
+    }
+
+    #[test]
+    fn a_triangle_listed_by_two_submeshes_is_rasterized_once() {
+        let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2], "m").unwrap();
+        let once = m.submeshes[0].clone();
+        m.submeshes.push(once);
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
+        assert!(g.covered_count() > 0);
+        assert_eq!(g.overlaps, 0);
+        // Two distinct triangles with the same UVs still overlap.
+        let uv = [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)].repeat(2);
+        let m = Mesh::from_parts([Vec3::ZERO, Vec3::X, Vec3::Y].repeat(2), None, uv, vec![0, 1, 2, 3, 4, 5], "m").unwrap();
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
+        assert_eq!(g.overlaps as usize, g.covered_count());
+        // Listed as A, B, A: the last listing of A still wins over B.
+        let mut m = m;
+        let a = crate::SubMesh { start: 0, count: 3, ..m.submeshes[0].clone() };
+        let b = crate::SubMesh { start: 3, count: 3, ..m.submeshes[0].clone() };
+        m.submeshes = vec![a.clone(), b, a];
+        assert_eq!(m.listings_of(0, true, "test").unwrap(), vec![1..2, 0..1]);
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
+        assert_eq!(g.overlaps as usize, g.covered_count());
+        assert!(g.tri.iter().all(|&t| t == NO_TRI || t == 0));
     }
 
     #[test]

@@ -98,8 +98,15 @@ fn within_triangle_limit(listed: u64, add: usize, limits: &Limits) -> Result<u64
 /// ascending within each, so every value the ranges hold comes once, from the first range that
 /// holds it. Memory and time grow with the number of ranges, not with their lengths.
 fn first_listings(ranges: &[std::ops::Range<usize>]) -> Result<Vec<std::ops::Range<usize>>> {
+    listings(ranges, false, "wire edges")
+}
+
+/// The parts of `ranges` that each value comes from: the first range that holds it, or the last
+/// when `last` is set. The parts are in the order of `ranges` and ascending within each.
+fn listings(ranges: &[std::ops::Range<usize>], last: bool, what: &'static str) -> Result<Vec<std::ops::Range<usize>>> {
     use std::cmp::Reverse;
-    let what = "wire edges";
+    // The heap keeps the range that owns the current point on top.
+    let rank = |i: usize| if last { usize::MAX - i } else { i };
     // Range starts in ascending order, and every start and end once, ascending.
     let mut starts = try_vec(ranges.len(), what)?;
     let mut points = try_vec(ranges.len().saturating_mul(2), what)?;
@@ -118,12 +125,13 @@ fn first_listings(ranges: &[std::ops::Range<usize>]) -> Result<Vec<std::ops::Ran
     let mut next = starts.iter().peekable();
     for (k, &p) in points.iter().enumerate() {
         while let Some(&(_, i)) = next.next_if(|(s, _)| *s == p) {
-            active.push(Reverse(i));
+            active.push(Reverse(rank(i)));
         }
-        while active.peek().is_some_and(|Reverse(i)| ranges.get(*i).is_none_or(|r| r.end <= p)) {
+        while active.peek().is_some_and(|Reverse(i)| ranges.get(rank(*i)).is_none_or(|r| r.end <= p)) {
             active.pop();
         }
         let (Some(&Reverse(owner)), Some(&end)) = (active.peek(), points.get(k + 1)) else { continue };
+        let owner = rank(owner);
         match parts.last_mut() {
             Some((last, part)) if *last == owner && part.end == p => part.end = end,
             _ => {
@@ -449,7 +457,8 @@ impl Mesh {
             if from_bits <= to_bits { ((from_bits, to_bits), (from, to)) } else { ((to_bits, from_bits), (to, from)) }
         };
         for (material, ranges) in groups.iter().enumerate() {
-            for triangle in ranges.iter().cloned().flatten() {
+            // Each listed triangle once, where its first submesh lists it.
+            for triangle in first_listings(ranges)?.into_iter().flatten() {
                 let Some(corners) = self.indices.get(triangle * 3..triangle * 3 + 3) else { continue };
                 let Some(corner_bits) =
                     corners.iter().map(|&corner| self.positions.get(corner as usize).map(|p| bits(*p))).collect::<Option<Vec<_>>>()
@@ -536,6 +545,18 @@ impl Mesh {
     fn listed(&self, s: &SubMesh) -> std::ops::Range<usize> {
         let end = (u64::from(s.start) + u64::from(s.count)).min(self.indices.len() as u64);
         (s.start / 3) as usize..(end / 3) as usize
+    }
+
+    /// Material `m`'s triangles as ranges in listing order, each triangle once: at its first
+    /// listing, or at its last when `last` is set. The memory used grows with the number of `m`'s
+    /// submeshes, not with how many triangles they list.
+    pub(crate) fn listings_of(&self, m: usize, last: bool, what: &'static str) -> Result<Vec<std::ops::Range<usize>>> {
+        let mut ranges = Vec::new();
+        for s in self.submeshes.iter().filter(|s| s.material == m) {
+            reserved(ranges.try_reserve(1), what)?;
+            ranges.push(self.listed(s));
+        }
+        listings(&ranges, last, what)
     }
 
     /// How many triangles [`Mesh::triangles_of`] visits for material `m` (a triangle counts again
@@ -1022,8 +1043,7 @@ impl Mesh {
     /// [`Limits::max_triangles`] are `TooLarge`, and a reservation that fails is `OutOfMemory`.
     ///
     /// A centroid gives the same tile here as the centroid [`Mesh::map_material_uvs_with`] passes
-    /// to its callback, rounded to `f32` the same way. The callback gets one triangle's centroid
-    /// per vertex, so it does not necessarily see every tile listed here.
+    /// to its callback, rounded to `f32` the same way.
     pub fn uv_tiles(&self, m: usize, limits: &Limits) -> Result<Vec<(i32, i32)>> {
         self.listed_of(m, limits)?;
         // Each tile is kept once, so the memory follows the tiles, not the triangles.
@@ -1034,7 +1054,7 @@ impl Mesh {
             let f = x.floor();
             (-2_147_483_648.0..2_147_483_648.0).contains(&f).then_some(f as i32)
         };
-        for t in self.triangles_of(m) {
+        for t in self.listings_of(m, false, "UV tiles")?.into_iter().flatten() {
             let Some(uv) = self.tri(t).and_then(|[a, b, c]| Some(uv_centroid([*self.uvs.get(a)?, *self.uvs.get(b)?, *self.uvs.get(c)?]))) else {
                 continue;
             };
@@ -1060,23 +1080,30 @@ impl Mesh {
     /// materials are duplicated first, so the other triangles keep their UVs. Errors as
     /// [`Mesh::map_material_uvs_with`].
     pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2, limits: &Limits) -> Result<()> {
-        self.map_material_uvs_with(m, |_, uv| f(uv), limits)
+        self.remap_material_uvs(m, false, |_, uv| f(uv), limits)
     }
 
-    /// [`Mesh::map_material_uvs`] where `f` also gets the UV centroid of the first of the
-    /// material's triangles using the vertex: piecewise maps (UV tiles of different sizes) then
-    /// place a vertex on a tile border with its own triangle's tile.
+    /// [`Mesh::map_material_uvs`] where `f` also gets the UV centroid of the triangle each corner
+    /// belongs to: piecewise maps (UV tiles of different sizes) then place a corner on a tile
+    /// border with its own triangle's tile. A vertex whose corners map to different UVs is split,
+    /// one copy per distinct UV; signed zeros compare equal.
     ///
     /// The triangles the material's submeshes list (a triangle counts again for each submesh that
     /// lists it), or the mesh's triangles, over [`Limits::max_triangles`] are `TooLarge`, as are
-    /// the mesh's vertices and the copies of its shared ones over [`Limits::max_vertices`]. A triangle that a submesh of
-    /// another material also lists is `Invalid`, and a reservation that fails is `OutOfMemory`.
-    /// Every error leaves the mesh unchanged and does not call `f`.
+    /// the mesh's vertices with the copies of its shared and split ones over
+    /// [`Limits::max_vertices`]. A triangle that a submesh of another material also lists is
+    /// `Invalid`, and a reservation that fails is `OutOfMemory`. Every error leaves the mesh
+    /// unchanged; only the vertex count with the split copies is checked after `f` runs.
     ///
     /// Tangents are copied with their vertices and not recomputed. After a map that rotates,
     /// mirrors or skews the UVs, call [`Mesh::try_compute_tangents`] for tangent frames that
     /// follow the new UVs.
     pub fn map_material_uvs_with(&mut self, m: usize, f: impl Fn(Vec2, Vec2) -> Vec2, limits: &Limits) -> Result<()> {
+        self.remap_material_uvs(m, true, f, limits)
+    }
+
+    /// Calls `f` once per corner when `per_corner` is set, otherwise once per vertex.
+    fn remap_material_uvs(&mut self, m: usize, per_corner: bool, f: impl Fn(Vec2, Vec2) -> Vec2, limits: &Limits) -> Result<()> {
         let listed = self.listed_of(m, limits)?;
         let n = self.positions.len();
         check_limit("vertex count", n, limits.max_vertices)?;
@@ -1096,7 +1123,7 @@ impl Mesh {
 
         // (vertex, place of its triangle's first corner, centroid of its triangle), three per
         // triangle. Reserved before the mesh changes, and sorted in place without allocating.
-        let mut vertices = try_vec(listed.saturating_mul(3), "material vertices")?;
+        let mut vertices = try_vec(if per_corner { 0 } else { listed.saturating_mul(3) }, "material vertices")?;
         // Per vertex: NOT_SHARED, SHARED with a triangle outside the material, or COPIED when it
         // is shared and a triangle of the material uses it, so it gets one copy.
         const NOT_SHARED: u8 = 0;
@@ -1121,8 +1148,17 @@ impl Mesh {
             }
         }
 
+        let corner_uvs = if per_corner {
+            material_triangles.sort_unstable();
+            material_triangles.dedup();
+            Some(CornerUvs::plan(self, &material_triangles, &f)?)
+        } else {
+            None
+        };
+
         // The vertices with their copies over `max_vertices` are `TooLarge`. The copies' storage
         // is reserved before the mesh changes; only the copies whose index fits in u32 are made.
+        let copied = copied.saturating_add(corner_uvs.as_ref().map_or(0, |c| c.splits.len()));
         check_limit("vertex count", n.saturating_add(copied), limits.max_vertices)?;
         let copies = copied.min(usize::try_from(u64::from(u32::MAX) + 1).unwrap_or(usize::MAX).saturating_sub(n));
         reserved(self.positions.try_reserve(copies), what)?;
@@ -1157,6 +1193,11 @@ impl Mesh {
             if let Some(i) = self.indices.get_mut(k) {
                 *i = v;
             }
+        }
+
+        if let Some(corner_uvs) = corner_uvs {
+            corner_uvs.apply(self);
+            return Ok(());
         }
 
         for t in &material_triangles {
@@ -1787,6 +1828,89 @@ fn fallback_gradients(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> Opti
     (tangent.is_finite() && bitangent.is_finite()).then_some((tangent, bitangent, e1.cross(e2), determinant))
 }
 
+/// A UV's bits, with both signed zeros as 0.
+fn uv_key(uv: Vec2) -> [u32; 2] {
+    uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() })
+}
+
+/// The new UV of every corner of some triangles, computed before any UV is replaced, and the
+/// vertices whose corners map to more than one UV.
+struct CornerUvs {
+    /// (index position, vertex, new UV) per corner.
+    corners: Vec<(usize, usize, Vec2)>,
+    /// The key of the first new UV of each vertex.
+    first: Vec<Option<[u32; 2]>>,
+    /// (vertex, UV key) → its copy, once made, for every further distinct UV of a vertex.
+    splits: std::collections::HashMap<(usize, [u32; 2]), Option<u32>>,
+}
+
+impl CornerUvs {
+    /// Calls `f` with each corner's triangle UV centroid and UV, for each of `triangles`.
+    fn plan(mesh: &Mesh, triangles: &[usize], f: &impl Fn(Vec2, Vec2) -> Vec2) -> Result<CornerUvs> {
+        let what = "material vertices";
+        let mut plan = CornerUvs {
+            corners: try_vec(triangles.len().saturating_mul(3), what)?,
+            first: try_filled(mesh.positions.len(), None, what)?,
+            splits: std::collections::HashMap::new(),
+        };
+        for &t in triangles {
+            let Some(tri) = mesh.tri(t) else { continue };
+            let centroid = uv_centroid(tri.map(|v| mesh.uvs.get(v).copied().unwrap_or_default()));
+            for (k, v) in (t * 3..t * 3 + 3).zip(tri) {
+                let uv = f(centroid, mesh.uvs.get(v).copied().unwrap_or_default());
+                plan.corners.push((k, v, uv));
+                let key = uv_key(uv);
+                match plan.first.get_mut(v) {
+                    Some(slot @ None) => *slot = Some(key),
+                    Some(Some(first)) if *first != key && !plan.splits.contains_key(&(v, key)) => {
+                        reserved(plan.splits.try_reserve(1), what)?;
+                        plan.splits.insert((v, key), None);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Writes the new UVs, giving a corner whose UV differs from its vertex's first one a copy of
+    /// the vertex it now indexes. A shared vertex's copy keeps its UV, so the planned UVs hold
+    /// for it. The copies' storage is reserved by the caller.
+    fn apply(mut self, mesh: &mut Mesh) {
+        for (k, v, uv) in self.corners {
+            let Some(&current) = mesh.indices.get(k) else { continue };
+            let key = uv_key(uv);
+            let target = if self.first.get(v).copied().flatten() == Some(key) {
+                current
+            } else {
+                match self.splits.get_mut(&(v, key)) {
+                    Some(Some(copy)) => *copy,
+                    Some(slot @ None) => {
+                        // A vertex past u32::MAX cannot be indexed: the corner keeps its vertex.
+                        let Some(copy) = mesh.duplicate_vertex(current as usize) else { continue };
+                        *slot = Some(copy);
+                        copy
+                    }
+                    None => current,
+                }
+            };
+            if let Some(i) = mesh.indices.get_mut(k) {
+                *i = target;
+            }
+            if let Some(x) = mesh.uvs.get_mut(target as usize) {
+                *x = uv;
+            }
+        }
+    }
+}
+
+/// `v` scaled to unit length, or `None` when it is zero or not finite. It divides by the largest
+/// component first, so a finite vector whose squared length overflows `f64` keeps its direction.
+fn unit_f64(v: DVec3) -> Option<DVec3> {
+    let largest = v.abs().max_element();
+    if largest > 0.0 && largest.is_finite() { (v / largest).try_normalize() } else { None }
+}
+
 fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: &[u32], corners: &mut [Vec4]) {
     corners.fill(Vec4::ZERO);
     let mut valid_faces = Vec::new();
@@ -1796,7 +1920,7 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
         valid_faces.push(face);
         gradients.push((tangent, bitangent, determinant));
         for corner in 0..3 {
-            let t = tangent.try_normalize().map(|t| t.as_vec3()).unwrap_or(Vec3::X);
+            let t = unit_f64(tangent).map(|t| t.as_vec3()).unwrap_or(Vec3::X);
             let w = if determinant.is_sign_negative() { -1.0 } else { 1.0 };
             corners[face * 3 + corner] = t.extend(w);
         }
@@ -1854,7 +1978,7 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
         for corner in 0..3 {
             let normal = normals.get(triangle[corner] as usize).copied().unwrap_or(Vec3::Y).as_dvec3();
             let project = |v: DVec3| v - normal * normal.dot(v);
-            let direction = project(tangent).try_normalize().unwrap_or(DVec3::ZERO);
+            let direction = unit_f64(project(tangent)).unwrap_or(DVec3::ZERO);
             let origin = positions[triangle[corner] as usize].as_dvec3();
             let a = project(positions[triangle[(corner + 1) % 3] as usize].as_dvec3() - origin).try_normalize().unwrap_or(DVec3::ZERO);
             let b = project(positions[triangle[(corner + 2) % 3] as usize].as_dvec3() - origin).try_normalize().unwrap_or(DVec3::ZERO);
@@ -3214,6 +3338,72 @@ mod tests {
     }
 
     #[test]
+    fn tangents_keep_their_direction_when_the_squared_gradient_overflows_f64() {
+        // The UV gradient along X is about -2e159, so its squared length overflows f64.
+        let mut m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::new(0.0, 1e38, 0.0), Vec3::new(1e38, 0.0, 0.0)],
+            normals: vec![Vec3::NEG_Z; 3],
+            uvs: vec![Vec2::ZERO, Vec2::new(f32::from_bits(1), 3e38), Vec2::new(0.0, 1e-38)],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        m.compute_tangents();
+        for t in &m.tangents {
+            assert!((t.truncate() - Vec3::NEG_X).length() < 1e-4, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn an_overflowing_uv_gradient_joins_the_average_at_a_shared_edge() {
+        // The first face's tangent is about -2e159 along X and the second face's is +Y, so the
+        // shared corners average to a direction between them.
+        let mut m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::new(0.0, 1e38, 0.0), Vec3::new(1e38, 0.0, 0.0), Vec3::new(0.0, -1e38, 0.0)],
+            normals: vec![Vec3::NEG_Z; 4],
+            uvs: vec![Vec2::ZERO, Vec2::new(f32::from_bits(1), 3e38), Vec2::new(0.0, 1e-38), Vec2::new(-1.0, 0.0)],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Mesh::default()
+        };
+        m.compute_tangents();
+        for t in [m.tangents[0], m.tangents[2]] {
+            assert!(t.x < -0.3 && t.y > 0.3, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn an_overflowing_uv_gradient_keeps_its_face_tangent_when_the_average_opposes_it() {
+        // At vertex 2 the second face's wider corner pulls the average toward +X, against the
+        // first face's tangent of about -2e159 along X, so the first face's corner keeps its own.
+        let mut m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::new(0.0, 1e38, 0.0), Vec3::new(1e38, 0.0, 0.0), Vec3::new(5e37, -3e38, 0.0)],
+            normals: vec![Vec3::NEG_Z; 4],
+            uvs: vec![Vec2::ZERO, Vec2::new(f32::from_bits(1), 3e38), Vec2::new(0.0, 1e-38), Vec2::new(-1.0, 1e-30)],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Mesh::default()
+        };
+        m.compute_tangents();
+        assert!((m.tangents[2].truncate() - Vec3::NEG_X).length() < 1e-4, "{:?}", m.tangents[2]);
+    }
+
+    #[test]
+    fn listings_give_each_triangle_once_at_its_first_or_last_listing() {
+        let mut m = quad();
+        let listing = |start: u32, count: u32| SubMesh { name: "s".into(), material: 0, start, count };
+        m.submeshes = vec![listing(0, 6), listing(0, 3), listing(3, 3), listing(0, 6)];
+        assert_eq!(m.listings_of(0, false, "test").unwrap(), vec![0..2]);
+        assert_eq!(m.listings_of(0, true, "test").unwrap(), vec![0..2]);
+        m.submeshes = vec![listing(3, 3), listing(0, 6)];
+        assert_eq!(m.listings_of(0, false, "test").unwrap(), vec![1..2, 0..1]);
+        assert_eq!(m.listings_of(0, true, "test").unwrap(), vec![0..2]);
+        m.submeshes = vec![listing(0, 3), listing(3, 3), listing(0, 3)];
+        assert_eq!(m.listings_of(0, true, "test").unwrap(), vec![1..2, 0..1]);
+        assert!(m.listings_of(1, true, "test").unwrap().is_empty());
+        // 100,000 listings of every triangle still give each triangle once.
+        m.submeshes = vec![listing(0, 6); 100_000];
+        assert_eq!(m.listings_of(0, true, "test").unwrap(), vec![0..2]);
+    }
+
+    #[test]
     fn tangents_stay_finite_for_non_finite_input() {
         let mut m = quad();
         m.normals[0] = Vec3::NAN;
@@ -3518,9 +3708,9 @@ mod tests {
     }
 
     #[test]
-    fn material_uvs_pass_each_vertex_the_centroid_of_its_first_triangle() {
+    fn material_uvs_pass_each_corner_the_centroid_of_its_triangle() {
         // A fan of triangles t = (0, t + 1, t + 2): vertex 0 is in every triangle, and vertex
-        // v >= 2 is first in triangle v - 2.
+        // v >= 2 is in triangles v - 2 and v - 1.
         let fan = 40u32;
         let positions = (0..=fan + 1).map(|i| Vec3::new(i as f32, (i * i) as f32, 0.0)).collect();
         let uvs: Vec<Vec2> = (0..=fan + 1).map(|i| Vec2::new(i as f32, 0.5 * i as f32 + 0.25)).collect();
@@ -3528,10 +3718,54 @@ mod tests {
         let mut m = Mesh::from_parts(positions, None, uvs.clone(), indices, "a").unwrap();
         let centroid = |t: u32| (uvs[0] + uvs[t as usize + 1] + uvs[t as usize + 2]) / 3.0;
         m.map_material_uvs_with(0, |c, _| c, &Limits::default()).unwrap();
-        assert_eq!((m.uvs[0], m.uvs[1]), (centroid(0), centroid(0)));
-        for v in 2..=fan + 1 {
-            assert_eq!(m.uvs[v as usize], centroid(v - 2), "vertex {v}");
+        m.validate().unwrap();
+        for t in 0..fan {
+            for v in m.tri(t as usize).unwrap() {
+                assert_eq!(m.uvs[v], centroid(t), "triangle {t}");
+            }
         }
+        // Vertex 0 gets a copy for each triangle after the first, and each of vertices 2..=fan
+        // one for its second triangle.
+        assert_eq!(m.vertex_count() as u32, (fan + 2) + (fan - 1) + (fan - 1));
+    }
+
+    #[test]
+    fn material_uvs_split_vertices_on_a_tile_border() {
+        // Two triangles share the edge at u = 1; the first lies in tile 0, the second in tile 1.
+        let positions = vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.5, 0.0, 0.0)];
+        let uvs = vec![Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(1.5, 0.0)];
+        let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
+        // Tile 0 packs into 0..0.5 and tile 1 into 0.6..1.1.
+        let l = Limits::default();
+        m.map_material_uvs_with(0, |c, uv| if c.x < 1.0 { uv * 0.5 } else { (uv - Vec2::X) * 0.5 + Vec2::new(0.6, 0.0) }, &l).unwrap();
+        m.validate().unwrap();
+        assert_eq!(m.vertex_count(), 6, "the two border vertices are split");
+        let u = |t: usize| m.tri(t).unwrap().map(|v| m.uvs[v].x);
+        assert_eq!(u(0), [0.25, 0.5, 0.5]);
+        assert_eq!(u(1), [0.6, 0.85, 0.6]);
+        // The split copies count against the vertex limit, and the mesh is left unchanged.
+        let mut m = Mesh::from_parts(
+            vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.5, 0.0, 0.0)],
+            None,
+            vec![Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(1.5, 0.0)],
+            vec![0, 1, 2, 1, 3, 2],
+            "m",
+        )
+        .unwrap();
+        let before = m.clone();
+        let five = Limits { max_vertices: 5, ..Limits::default() };
+        let r = m.map_material_uvs_with(0, |c, uv| if c.x < 1.0 { uv * 0.5 } else { uv }, &five);
+        assert_eq!(r, Err(MeshOpsError::TooLarge { what: "vertex count", got: 6, limit: 5 }));
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn material_uvs_keep_vertices_shared_when_the_map_agrees() {
+        let mut m = quad();
+        let count = m.vertex_count();
+        m.map_material_uvs_with(0, |_, uv| uv * 0.5, &Limits::default()).unwrap();
+        m.validate().unwrap();
+        assert_eq!(m.vertex_count(), count);
     }
 
     #[test]
