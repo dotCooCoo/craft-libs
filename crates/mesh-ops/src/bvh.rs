@@ -339,16 +339,17 @@ impl Bvh {
             (d.z * e2.x).abs() + (d.x * e2.z).abs(),
             (d.x * e2.y).abs() + (d.y * e2.x).abs(),
         ));
-        if det == 0.0 || det.abs() <= 8.0 * f64::EPSILON * products {
-            return None;
-        }
-        if let Some(hit) = Self::hit_tri_wide_fast(a, o, d, e1, e2, p, det, products) {
+        if let Some(hit) = Self::hit_tri_wide_fast([a, o, d], [e1, e2, p], det, products) {
             return hit;
         }
         let (e1, e2, s) = (exact_sub(b, a), exact_sub(c, a), exact_sub(o, a));
         let d = [vec![d.x], vec![d.y], vec![d.z]];
         let p = exact_cross(&d, &e2);
-        let inv = 1.0 / expansion_value(&exact_dot(&e1, &p));
+        let det = expansion_value(&exact_dot(&e1, &p));
+        if det == 0.0 {
+            return None;
+        }
+        let inv = 1.0 / det;
         let u = expansion_value(&exact_dot(&s, &p)) * inv;
         let q = exact_cross(&s, &e1);
         let v = expansion_value(&exact_dot(&d, &q)) * inv;
@@ -366,8 +367,10 @@ impl Bvh {
 
     /// The f64 answer of [`Self::hit_tri_wide`], or `None` when its forward error bound leaves an
     /// edge test, the sign of the distance or the f32 rounding of a result in doubt.
-    #[allow(clippy::too_many_arguments)]
-    fn hit_tri_wide_fast(a: DVec3, o: DVec3, d: DVec3, e1: DVec3, e2: DVec3, p: DVec3, det: f64, products: f64) -> Option<Option<(f32, f32, f32)>> {
+    fn hit_tri_wide_fast([a, o, d]: [DVec3; 3], [e1, e2, p]: [DVec3; 3], det: f64, products: f64) -> Option<Option<(f32, f32, f32)>> {
+        if products == 0.0 {
+            return Some(None);
+        }
         const EDGE: f64 = 1e-9;
         let eps = f64::EPSILON;
         let s = o - a;
@@ -899,6 +902,41 @@ mod tests {
     }
 
     #[test]
+    fn uncertain_ray_determinant_uses_exact_arithmetic() {
+        let a = Vec3::new(0.0, 0.0, -(2.0_f32.powi(40) + 2.0_f32.powi(17)));
+        let b = Vec3::new(0.0, 1.0, 2.0_f32.powi(16));
+        let c = Vec3::new(0.0, 1.0, 2.0_f32.powi(16) - 2.0_f32.powi(-8));
+        for points in [[a, b, c], [a, c, b]] {
+            let bvh = review_triangle(points);
+            let hit = bvh.closest(a - Vec3::X, Vec3::X, 2.0).unwrap();
+            assert_eq!((hit.t, hit.u, hit.v), (1.0, 0.0, 0.0));
+            assert!(bvh.occluded(a - Vec3::X, Vec3::X, 2.0));
+        }
+        assert!(Bvh::hit_tri_wide(&[a, b, b], a - Vec3::X, Vec3::X).is_none());
+    }
+
+    #[test]
+    fn grouped_wide_ray_inputs_preserve_fast_hits_and_uncertain_fallback() {
+        let ray = [DVec3::ZERO, DVec3::new(0.25, 0.25, 1.0), -DVec3::Z];
+        let triangle = [DVec3::X, DVec3::Y, DVec3::X];
+        assert_eq!(Bvh::hit_tri_wide_fast(ray, triangle, 1.0, 1.0), Some(Some((1.0, 0.25, 0.25))));
+        assert_eq!(Bvh::hit_tri_wide_fast(ray, triangle, 0.0, 1.0), None);
+        assert_eq!(Bvh::hit_tri_wide_fast(ray, triangle, 1.0, 2.0_f64.powi(53)), None);
+    }
+
+    #[test]
+    fn coplanar_axis_rays_miss_without_exact_fallback() {
+        let points = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        for direction in [Vec3::X, Vec3::Y, -Vec3::X, -Vec3::Y] {
+            let d = direction.as_dvec3();
+            let p = d.cross(DVec3::Y);
+            let ray = [DVec3::ZERO, DVec3::new(0.25, 0.25, 0.0), d];
+            assert_eq!(Bvh::hit_tri_wide_fast(ray, [DVec3::X, DVec3::Y, p], 0.0, 0.0), Some(None));
+            assert!(Bvh::hit_tri_wide(&points, Vec3::new(0.25, 0.25, 0.0), direction).is_none());
+        }
+    }
+
+    #[test]
     fn review_slab_accepts_an_exact_vertex_hit() {
         let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
         let hit = bvh.closest(Vec3::new(-1.0, 0.0, 41.0), Vec3::new(1.0, 0.0, -41.0), 2.0).unwrap();
@@ -935,6 +973,30 @@ mod tests {
         assert!(bvh.nearest(query, distance.next_down(), &|_| true).is_none());
         let hit = bvh.nearest(query, distance.next_up(), &|_| true).unwrap();
         assert_eq!(hit.t, distance);
+    }
+
+    #[test]
+    fn nearest_fast_path_settles_clear_regions_in_f64() {
+        let t = [DVec3::ZERO, DVec3::X, DVec3::Y];
+        let (q, u, v, face) = closest_on_triangle_fast(DVec3::new(0.25, 0.25, 2.0), t).unwrap();
+        assert_eq!((q, u, v), (DVec3::new(0.25, 0.25, 0.0), 0.25, 0.25));
+        assert_eq!(face.map(|f| f.0), Some(4.0));
+        assert_eq!(closest_on_triangle_fast(DVec3::new(-1.0, -1.0, 0.0), t), Some((DVec3::ZERO, 0.0, 0.0, None)));
+        assert_eq!(closest_on_triangle_fast(DVec3::new(0.5, -1.0, 0.0), t), Some((DVec3::new(0.5, 0.0, 0.0), 0.5, 0.0, None)));
+    }
+
+    #[test]
+    fn nearest_fast_path_defers_an_ambiguous_region_to_exact_arithmetic() {
+        // The query lies on the line that separates the vertex region of `a` from the edge
+        // region of `ab`, so the f64 sign of `ab · ap` is within its error bound of zero.
+        let t = [DVec3::ZERO, DVec3::new(1.0, 0.0, 0.0), DVec3::new(0.0, 1.0, 0.0)];
+        let p = DVec3::new(1e-300, -2.0, 0.0);
+        assert_eq!(closest_on_triangle_fast(p, t), None);
+        let (q, u, v) = closest_on_triangle(p, t);
+        assert_eq!((q, u, v), (DVec3::new(1e-300, 0.0, 0.0), 1e-300, 0.0));
+        let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
+        let hit = bvh.nearest(Vec3::new(0.0, -2.0, 0.0), 3.0, &|_| true).unwrap();
+        assert_eq!((hit.t, hit.u, hit.v), (2.0, 0.0, 0.0));
     }
 
     #[test]
