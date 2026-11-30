@@ -532,7 +532,15 @@ impl Bvh {
                         }
                         None => {
                             let d2 = (q - pd).length_squared();
-                            (d2, d2, d2, None, d2 < best_d2)
+                            let nearer = match best_face {
+                                Some(other) => {
+                                    let low = (d2 * (1.0 - 8.0 * f64::EPSILON)).next_down().max(0.0);
+                                    let high = (d2 * (1.0 + 8.0 * f64::EPSILON)).next_up();
+                                    high < best_low || (low < best_high && d2.is_finite() && point_distance_closer(pd, q, other))
+                                }
+                                None => d2 < best_d2,
+                            };
+                            (d2, d2, d2, None, nearer)
                         }
                     };
                     if nearer {
@@ -770,7 +778,10 @@ fn plane_distance_settled(p: DVec3, t: [DVec3; 3], (estimate, low, high): (f64, 
     if high.is_finite() && low as f32 == high as f32 {
         (estimate * estimate, low2, high2)
     } else {
-        let distance = plane_distance_squared(p, t);
+        let (distance, zero) = plane_distance_squared(p, t);
+        if zero {
+            return (0.0, 0.0, 0.0);
+        }
         // The rounded expansion sums, square, and quotient have a combined error below eight ulps.
         let (mut exact_low, mut exact_high) = (distance, distance);
         for _ in 0..8 {
@@ -783,10 +794,11 @@ fn plane_distance_settled(p: DVec3, t: [DVec3; 3], (estimate, low, high): (f64, 
 
 #[cold]
 #[inline(never)]
-fn plane_distance_squared(p: DVec3, t: [DVec3; 3]) -> f64 {
+fn plane_distance_squared(p: DVec3, t: [DVec3; 3]) -> (f64, bool) {
     let (offset, norm) = plane_distance_terms(p, t);
+    let zero = offset.iter().all(|&term| term == 0.0);
     let offset = expansion_value(&offset);
-    offset * offset / expansion_value(&norm)
+    (offset * offset / expansion_value(&norm), zero)
 }
 
 /// Whether `p` is exactly nearer the plane of `t` than the plane of `other`.
@@ -801,6 +813,22 @@ fn plane_distance_closer(p: DVec3, t: [DVec3; 3], other: [DVec3; 3]) -> bool {
     if expansion_value(&other_offset) == 0.0 {
         return false;
     }
+    product_sum_negative(&[(&offset, &offset, &other_norm, 1), (&other_offset, &other_offset, &norm, -1)])
+}
+
+#[cold]
+#[inline(never)]
+fn point_distance_closer(p: DVec3, q: DVec3, other: [DVec3; 3]) -> bool {
+    let (offset, norm) = plane_distance_terms(p, other);
+    let [x, y, z] = exact_sub(q, p);
+    product_sum_negative(&[(&x, &x, &norm, 1), (&y, &y, &norm, 1), (&z, &z, &norm, 1), (&offset, &offset, &[1.0], -1)])
+}
+
+/// Three expansions whose product is added to the sum, and the sign it is added with.
+type ProductTerm<'a> = (&'a [f64], &'a [f64], &'a [f64], i128);
+
+/// Whether the exact sum of the signed products is negative.
+fn product_sum_negative(terms: &[ProductTerm<'_>]) -> bool {
     // Each finite f64 is a signed integer significand times a power of two.
     // The bins hold the exact product difference in base 2^32, starting at 2^-3222.
     // A product of three finite f64 values fits in the 6400 bits represented by these bins.
@@ -812,7 +840,7 @@ fn plane_distance_closer(p: DVec3, t: [DVec3; 3], other: [DVec3; 3]) -> bool {
         ([significand & 0xffff_ffff, significand >> 32], exponent.max(1) - 1075, sign)
     };
     let mut bins = [0_i128; 200];
-    let mut accumulate = |a: &[f64], b: &[f64], c: &[f64], sign: i128| {
+    for &(a, b, c, sign) in terms {
         for &x in a {
             let (xs, xe, sx) = parts(x);
             for &y in b {
@@ -836,9 +864,7 @@ fn plane_distance_closer(p: DVec3, t: [DVec3; 3], other: [DVec3; 3]) -> bool {
                 }
             }
         }
-    };
-    accumulate(&offset, &offset, &other_norm, 1);
-    accumulate(&other_offset, &other_offset, &norm, -1);
+    }
     let mut carry = 0_i128;
     for bin in bins {
         carry = (bin + carry).div_euclid(1_i128 << 32);
@@ -1155,6 +1181,48 @@ mod tests {
             assert_eq!(hit.tri, u32::from(first != 0.0));
             assert_eq!(hit.t, 0.0);
         }
+    }
+
+    #[test]
+    fn nearest_vertex_and_edge_beat_an_exact_face_after_a_rounded_tie() {
+        let z = -(2.0_f32.powi(-51) + 2.0_f32.powi(-54));
+        let s = 2.0_f32.powi(40);
+        let faces = [
+            [Vec3::new(-1.0, 0.0, z), Vec3::new(1.0, 0.0, z), Vec3::new(0.0, 2.0, z)],
+            [Vec3::new(s, 0.0, 16.0), Vec3::new(-s, 0.0, -16.0), Vec3::new(0.0, 1.0, -(2.0_f32.powi(-50) + 2.0_f32.powi(-54)))],
+        ];
+        let query = Vec3::new(0.0, 0.5, 1.0);
+        let bvh = Bvh::new(&Mesh { positions: faces.concat(), indices: (0..6).collect(), ..Mesh::default() });
+        assert_eq!(bvh.nearest(query, 2.0, &|_| true).unwrap().tri, 1);
+
+        for triangle in [
+            [Vec3::new(0.0, 0.5, 0.0), Vec3::new(1.0, 0.5, 0.0), Vec3::new(0.0, 1.5, 0.0)],
+            [Vec3::new(-1.0, 0.5, 0.0), Vec3::new(1.0, 0.5, 0.0), Vec3::new(0.0, 1.5, -1.0)],
+        ] {
+            let positions = [faces[0], faces[1], triangle].concat();
+            let bvh = Bvh::new(&Mesh { positions, indices: (0..9).collect(), ..Mesh::default() });
+            let hit = bvh.nearest(query, 2.0, &|_| true).unwrap();
+            assert_eq!(hit.tri, 2);
+            assert_eq!(hit.t, 1.0);
+        }
+    }
+
+    #[test]
+    fn exact_zero_plane_distance_has_a_zero_upper_bound() {
+        let corners = [DVec3::ZERO, DVec3::new(1.0, 0.0, 1.0), DVec3::new(0.0, 1.0, 1.0)];
+        let query = DVec3::new(0.25, 0.25, 0.5);
+        let (_, low, high) = plane_distance_bounds(query, corners);
+        assert_ne!(low as f32, high as f32);
+        assert_eq!(plane_distance(query, corners), (0.0, 0.0, 0.0));
+
+        let s = 2.0_f64.powi(120);
+        let tiny = f64::from(f32::from_bits(1));
+        let corners = [DVec3::new(s, 0.0, tiny), DVec3::new(0.0, s, 0.0), DVec3::new(tiny, 0.0, 0.0)];
+        let query = DVec3::new(tiny, tiny, 0.0);
+        assert_eq!(plane_distance_squared(query, corners), (0.0, false));
+        let (distance, low, high) = plane_distance_settled(query, corners, (f64::NAN, 0.0, f64::INFINITY));
+        assert_eq!((distance, low), (0.0, 0.0));
+        assert!(high > 0.0);
     }
 
     #[test]
