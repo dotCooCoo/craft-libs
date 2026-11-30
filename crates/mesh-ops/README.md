@@ -34,21 +34,26 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   index out of range. Tangents come from MikkTSpace, which
   glTF 2.0 recommends for meshes without tangents
   (<https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html>): `w` holds the bitangent sign, and
-  UVs have `(0, 0)` at the upper-left corner with `v` increasing downward. A mesh MikkTSpace
-  cannot handle (every triangle degenerate, no UV area, more than
-  `mesh::MAX_MIKKTSPACE_VALENCE` (2,048) triangles around one vertex, or corners whose welding
-  and degenerate-triangle repair would together take more than
-  `mesh::MAX_MIKKTSPACE_WELD_WORK` (2^27) comparisons) gets per-vertex tangents, with `w` set as
-  MikkTSpace sets it. The repair bound is the degenerate corner count times the nondegenerate
-  corner count. A triangle is degenerate for this check when two of its scaled positions are
-  equal.
-  MikkTSpace gives each triangle corner its own frame: `Mesh::compute_tangents` splits a vertex
-  whose corners get different frames (UVs mirrored across it), and `tangents` returns an
-  `Invalid` error for such a vertex, since it returns one tangent per input vertex. When the
-  largest coordinate is above 1e6 or below 1e-6 in magnitude, normals and tangents are computed
-  from the positions divided by it, and finite input gives finite output. UVs passed to
-  `tangents` are divided the same way, and normals when their largest component is above 2 or
-  below 0.5. Normals are unit vectors, as glTF 2.0 stores them.
+  UVs have `(0, 0)` at the upper-left corner with `v` increasing downward.
+  `compute_tangents` keeps the indices and the vertex count; a vertex whose triangles have
+  different tangent frames (mirrored UVs) takes the frame of its first corner.
+  `compute_tangents_split` instead splits such a vertex into one copy per frame, and `tangents`
+  returns an `Invalid` error for such a vertex, since it returns one tangent per input vertex.
+  Faces with coincident corners stay in the mesh and reuse shared vertex frames when
+  available. MikkTSpace omits those faces. A mesh with more than 2,048 noncollapsed triangles around one vertex, or with non-finite
+  positions or UVs, or whose largest absolute position or UV component is nonzero and outside 1e-6 to 1e6, gets per-corner tangents from f64 UV gradients instead of MikkTSpace.
+  An edge-connected region containing a face whose f32 UV gradients overflow or underflow uses that fallback.
+  Both paths read the stored glTF UVs (v down) with v negated, so an unmirrored mapping gets
+  `w = +1`. The generated corner frames of a triangle with usable UV gradients
+  share one handedness sign. With `compute_tangents`, a vertex shared by mirrored triangles keeps
+  the first triangle's frame, so the stored signs of the other triangle can differ; use
+  `compute_tangents_split` when both sides of a mirrored seam need their own frames. It splits only
+  a mesh whose indices are in range, whose index count is a multiple of 3 and whose colors are
+  empty or one per vertex; any other mesh gets the `compute_tangents` result. Corners whose copy
+  would need an index above `u32::MAX` keep the first frame. Tangents
+  are always finite; a non-finite normal counts as +Y. When the largest coordinate is above 1e6
+  or below 1e-6 in magnitude, normals are computed from the positions divided by it, and finite
+  input gives finite output. Normals are unit vectors, as glTF 2.0 stores them.
 - **UV unwrapping.** `unwrap_uvs` and `unwrap::auto_unwrap` make a non-overlapping layout per
   material, splitting vertices where charts meet. An initial packing resolution above 65,536
   texels per side returns `MeshOpsError::Invalid` without changing the mesh. Padding is measured
@@ -173,12 +178,15 @@ A BVH holds at most `bvh::MAX_BVH_TRIANGLES` (2^31 − 1) triangles.
 
 `Bvh::from_slices`, `Bvh::try_new`, `UvGBuffer::try_new` and `UvGBuffer::from_slices` reserve all
 their memory before using it. The other slice functions, `weld`, `Mesh::try_compute_normals`,
-`Mesh::try_flat_normals`, `Mesh::try_compute_tangents`, `Mesh::try_subdivided`, the `try_` primitives, `unwrap::weld_ids`
+`Mesh::try_flat_normals`, `Mesh::try_subdivided`, the `try_` primitives, `unwrap::weld_ids`
 and the unwrap functions reserve their working memory and their results as they grow. `triangulate`,
 the grouping and `extrude` reserve their points, rings and triangles before filling them; `extrude`
 counts its output and checks it against `max_vertices` and `max_triangles` before it builds. Each
 returns `MeshOpsError::OutOfMemory` when a reservation fails. `Bvh::new` then returns an empty
-tree, and `compute_normals` and `compute_tangents` leave the mesh unchanged. `UvGBuffer::new`
+tree, and `compute_normals` leaves the mesh unchanged. `Mesh::try_compute_tangents` reserves
+its main arrays together and releases them before it computes the tangents, and returns
+`OutOfMemory` with the mesh unchanged when that fails; the other tangent functions allocate
+without reserving first. `UvGBuffer::new`
 returns the error. The UV G-buffer checks its work and band entries in a first pass over the
 triangles, before it reserves its band lists (in one piece) or its texel buffers, so a request
 over those limits returns `MeshOpsError::TooLarge`. The working memory of the `mikktspace` crate
@@ -246,7 +254,7 @@ For both apps:
 | `Mesh::from_parts` accepts normals or UVs of another length than the positions | an `Invalid` error |
 | `Mesh::map_material_uvs` checks the vertex count only | it also checks the triangle count |
 | Face normals take the cross product in `f32` after subtracting one corner, which loses a short edge next to a long one | the cross product uses exact arithmetic where the fast one is within its rounding bound |
-| The per-vertex tangent fallback sums every corner into one frame | corners whose UVs face opposite ways get separate frames, and their vertices are split |
+| The per-vertex tangent fallback sums every corner into one frame | corners whose UVs face opposite ways get separate frames, which `Mesh::compute_tangents_split` keeps on separate vertices |
 | The UV G-buffer scales UVs in `f32` and drops triangles whose doubled area is under a fixed cutoff | it scales in `f64` and drops only triangles with no area; a submesh that does not start and end on a triangle is `Invalid` |
 | `auto_unwrap` treats an overlap smaller than a face's height as contact | only the rounding at the coordinates' magnitude counts as contact |
 | `auto_unwrap` returns a layout in which a face's stored `f32` UVs have no area | an `Invalid` error, with the mesh unchanged |
@@ -256,7 +264,7 @@ For both apps:
 | `OrbitCamera::frame` with a box whose center or distance is not finite | the camera is unchanged |
 | `OrbitCamera::project` in orthographic mode returns points behind the camera | it returns `None` for them |
 | The orthographic projection and `pan` use the field of view as it is | they clamp it to 5° to 150°, as the perspective projection does |
-| `Mesh::compute_tangents` keeps the last corner's frame at a shared vertex | the vertex is split where its corners' frames differ |
+| `Mesh::compute_tangents` keeps the last corner's frame at a shared vertex | it keeps the first corner's frame; `Mesh::compute_tangents_split` splits the vertex where its corners' frames differ |
 | The per-vertex tangent fallback always sets `w` to +1 | `w` is -1 where the UVs are mirrored, as MikkTSpace sets it |
 | `auto_unwrap` packs a triangle that submeshes of two materials list with only the last one | an `Invalid` error, with the mesh unchanged |
 | `OrbitCamera::zoom` close to a target far from the origin gives a view that is not finite | the camera is unchanged |
