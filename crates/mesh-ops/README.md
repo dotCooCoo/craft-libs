@@ -273,7 +273,7 @@ For both apps:
 | `surface_at` and the rounded box replace a vector whose squared length overflows `f32` with a fallback direction | they keep its direction |
 | The cylinder's side UVs shrink for a profile shorter than 1e-6, and a profile longer than `f32::MAX` is an error | the side UVs are the same at every size |
 | `auto_unwrap` joins faces whose projections overlap into one chart | such a face starts another chart |
-| `auto_unwrap` accepts a layout that fits only at scale zero | the packing square grows until the charts fit at a positive scale |
+| `auto_unwrap` accepts a layout that fits only at scale zero | it returns `Invalid` when the charts fit only at a scale where one with area has no size next to its padding |
 | `weld_ids` returns the ids | it returns `Result`, with `OutOfMemory` when the ids or the grid cannot be reserved |
 | `Mesh::compute_normals` sums the cross products in `f32`, so a vertex of a triangle with sides of 1e-15 or 1e20 gets +Y | the sums are in `f64`, and the vertex keeps its normal |
 | `Mesh::compute_normals` skips a triangle with an index out of range and ignores a trailing index | `compute_normals` still does; `try_compute_normals` returns `Invalid` for those and for a non-finite position |
