@@ -444,11 +444,22 @@ pub(crate) fn unwrap_core(mesh: &mut Mesh, padding_texels: f32, resolution: u32,
     let pad = padding_texels.max(1.0) * (pack_res as f32 / resolution as f32);
     let mut scale = HashMap::new();
     let by_material = charts_by_material(&charts)?;
+    // Whether each chart holds a face with a geometric normal, which needs area in its UVs.
+    let mut chart_area = try_filled(charts.len(), false, "unwrap charts")?;
+    for (t, &c) in chart_of.iter().enumerate() {
+        if normal.get(t).is_some_and(Option::is_some)
+            && let Some(a) = chart_area.get_mut(c as usize)
+        {
+            *a = true;
+        }
+    }
     for group in by_material.chunk_by(|a, b| a.0 == b.0) {
         let m = group[0].0;
         let mut sizes: Vec<DVec2> = try_vec(group.len(), "unwrap charts")?;
         sizes.extend(group.iter().map(|&(_, i)| charts[i].size()));
-        let (s, res, offsets) = pack(&sizes, pack_res as f32, pad)?;
+        let mut area: Vec<bool> = try_vec(group.len(), "unwrap charts")?;
+        area.extend(group.iter().map(|&(_, i)| chart_area.get(i).copied().unwrap_or(false)));
+        let (s, res, offsets) = pack(&sizes, &area, pack_res as f32, pad)?;
         for (&(_, i), o) in group.iter().zip(offsets) {
             charts[i].offset = o;
         }
@@ -678,9 +689,10 @@ fn vertex_remap(positions: usize, indices: usize) -> Result<HashMap<(u32, u32), 
 /// Shelf-pack rectangles of world `sizes` (each grown by `pad` texels per side) into a square of
 /// `res` texels with the largest uniform scale that fits. Returns (texels per world unit,
 /// resolution used, texel offset per rectangle). A layout without room for a positive scale
-/// returns an error. The sizes and the scale are in
+/// returns an error, and so does a scale at which a rectangle whose `area` entry is true adds
+/// nothing to its padding. The sizes and the scale are in
 /// `f64`, where the scale of any chart of finite `f32` positions is finite and above zero.
-fn pack(sizes: &[DVec2], res: f32, pad: f32) -> Result<(f64, f32, Vec<DVec2>)> {
+fn pack(sizes: &[DVec2], area: &[bool], res: f32, pad: f32) -> Result<(f64, f32, Vec<DVec2>)> {
     let mut order: Vec<usize> = try_vec(sizes.len(), "unwrap charts")?;
     order.extend(0..sizes.len());
     // Tallest first and equal heights in input order, which is the order a stable sort gives; an
@@ -718,9 +730,11 @@ fn pack(sizes: &[DVec2], res: f32, pad: f32) -> Result<(f64, f32, Vec<DVec2>)> {
         if largest <= 0.0 {
             return Ok((0.0, res, out));
         }
-        // A scale at which the largest chart still adds to its padding: below it, every chart's
-        // size rounds away next to the padding and the charts fit only as if at scale 0.
-        let grows = |s: f64| 2.0 * pad + largest * s > 2.0 * pad;
+        // A scale at which every chart with a face of area still adds to its padding: below it,
+        // that chart's size rounds away next to the padding and its faces collapse to a point.
+        // A chart of faces without area needs no room.
+        let smallest = sizes.iter().zip(area).filter(|(s, a)| **a && s.max_element() > 0.0).map(|(s, _)| s.max_element()).fold(largest, f64::min);
+        let grows = |s: f64| 2.0 * pad + smallest * s > 2.0 * pad;
         let first = (f64::from(res) - 2.0 * pad).max(0.0) / largest;
         let (mut lo, mut hi) = (0.0f64, first);
         // Halve the upper bound until a positive scale fits, so the refinement below starts
@@ -732,7 +746,27 @@ fn pack(sizes: &[DVec2], res: f32, pad: f32) -> Result<(f64, f32, Vec<DVec2>)> {
             }
             hi *= 0.5;
         }
-        hi = if lo > 0.0 { (2.0 * lo).min(first) } else { hi };
+        // The search stopped at a scale where the smallest chart has no size in texels.
+        let rounded = lo == 0.0 && hi > 0.0;
+        if lo == 0.0 && hi > 0.0 && hi < first {
+            // The halving stepped from a scale that does not fit to one where the smallest chart
+            // rounds away. Grows rises with the scale and fitting falls with it, so the layout
+            // fits between them only if it fits at the smallest scale that grows.
+            let (mut small, mut big) = (hi, 2.0 * hi);
+            for _ in 0..64 {
+                let mid = 0.5 * (small + big);
+                if !(mid > small && mid < big) {
+                    break;
+                }
+                if grows(mid) { big = mid } else { small = mid }
+            }
+            hi *= 2.0;
+            if place(big, res, &mut out) {
+                lo = big;
+            }
+        } else {
+            hi = if lo > 0.0 { (2.0 * lo).min(first) } else { hi };
+        }
         for _ in 0..40 {
             if hi - lo <= lo * 1e-4 {
                 break;
@@ -742,6 +776,23 @@ fn pack(sizes: &[DVec2], res: f32, pad: f32) -> Result<(f64, f32, Vec<DVec2>)> {
         }
         if lo > 0.0 && grows(lo) && place(lo, res, &mut out) {
             return Ok((lo, res, out));
+        }
+        // The size disparity is the cause only when the layout fits once the largest chart
+        // grows; otherwise the padding leaves no room at any scale.
+        let largest_grows = |s: f64| 2.0 * pad + largest * s > 2.0 * pad;
+        let (mut small, mut big) = (0.0f64, first);
+        for _ in 0..64 {
+            let mid = 0.5 * (small + big);
+            if !(mid > small && mid < big) {
+                break;
+            }
+            if largest_grows(mid) { big = mid } else { small = mid }
+        }
+        let disparity = largest_grows(big) && place(big, res, &mut out);
+        if smallest < largest && disparity && (rounded || (lo > 0.0 && !grows(lo))) {
+            return Err(MeshOpsError::Invalid(format!(
+                "a UV chart {smallest:e} units across is too small next to one {largest:e} units across to keep its area at this resolution"
+            )));
         }
     }
     Err(MeshOpsError::Invalid("UV charts cannot fit with the requested padding and resolution".into()))
@@ -976,8 +1027,8 @@ mod tests {
 
     #[test]
     fn packing_does_not_reduce_the_requested_texel_border() {
-        assert!(pack(&[DVec2::ONE; 2000], 128.0, 4.0).is_err());
-        let (_, resolution, offsets) = pack(&[DVec2::ONE; 2], 128.0, 4.0).unwrap();
+        assert!(pack(&[DVec2::ONE; 2000], &[true; 2000], 128.0, 4.0).is_err());
+        let (_, resolution, offsets) = pack(&[DVec2::ONE; 2], &[true; 2], 128.0, 4.0).unwrap();
         assert_eq!(resolution, 128.0);
         let minimum_uv = (offsets[0].x + 4.0) / f64::from(resolution);
         assert_eq!(minimum_uv * 128.0, 4.0);
@@ -1414,13 +1465,13 @@ mod tests {
     #[test]
     fn packing_finds_a_small_scale_far_below_the_first_guess() {
         let pad = 1.0 + 262_657.0 / 8_388_608.0;
-        let (scale, _, _) = pack(&vec![DVec2::ONE; 511 * 511], 1054.0, pad as f32).unwrap();
+        let (scale, _, _) = pack(&vec![DVec2::ONE; 511 * 511], &vec![true; 511 * 511], 1054.0, pad as f32).unwrap();
         assert!(scale > 0.0);
-        assert!(pack(&vec![DVec2::ONE; 600 * 600], 1054.0, pad as f32).is_err());
+        assert!(pack(&vec![DVec2::ONE; 600 * 600], &vec![true; 600 * 600], 1054.0, pad as f32).is_err());
         // The padding alone fills the square: a scale whose charts round away next to it is no fit.
-        assert!(pack(&vec![DVec2::ONE; 1024 * 1024], 2048.0, 1.0).is_err());
+        assert!(pack(&vec![DVec2::ONE; 1024 * 1024], &vec![true; 1024 * 1024], 2048.0, 1.0).is_err());
         // A chart too small to add to its padding does not stop a larger one from packing.
-        assert!(pack(&[DVec2::ONE, DVec2::new(2f64.powi(-64), 0.0)], 256.0, 4.0).is_ok());
+        assert!(pack(&[DVec2::ONE, DVec2::new(2f64.powi(-64), 0.0)], &[true, false], 256.0, 4.0).is_ok());
     }
 
     #[test]
@@ -1431,9 +1482,9 @@ mod tests {
 
     #[test]
     fn packing_preserves_the_requested_resolution_and_border() {
-        assert!(pack(&[DVec2::ONE; 2000], 128.0, 4.0).is_err());
-        assert!(pack(&[DVec2::ONE], 16.0, 8.0).is_err());
-        let (_, resolution, offsets) = pack(&[DVec2::ONE; 2], 128.0, 4.0).unwrap();
+        assert!(pack(&[DVec2::ONE; 2000], &[true; 2000], 128.0, 4.0).is_err());
+        assert!(pack(&[DVec2::ONE], &[true], 16.0, 8.0).is_err());
+        let (_, resolution, offsets) = pack(&[DVec2::ONE; 2], &[true; 2], 128.0, 4.0).unwrap();
         assert_eq!(resolution, 128.0);
         assert_eq!((offsets[0].x + 4.0) / f64::from(resolution) * 128.0, 4.0);
     }
@@ -1551,5 +1602,24 @@ mod tests {
         auto_unwrap(&mut m, 128.0, 512).unwrap();
         let (a, b, c) = (m.uvs[m.indices[0] as usize], m.uvs[m.indices[1] as usize], m.uvs[m.indices[2] as usize]);
         assert!((b - a).length() > 1e-4 && (c - a).length() > 1e-4, "uvs {a} {b} {c}");
+    }
+
+    #[test]
+    fn a_small_chart_that_rounds_away_next_to_its_padding_is_refused() {
+        // The unit chart sets a scale near 250 texels per unit, where 1e-18 units add nothing
+        // to 8 texels of padding.
+        let sizes = [DVec2::ONE, DVec2::splat(1e-18)];
+        let err = pack(&sizes, &[true, true], 256.0, 4.0).unwrap_err();
+        assert!(err.to_string().contains("too small"), "{err}");
+        // Padding alone fills this square, so the padding error stays.
+        let err = pack(&[DVec2::ONE, DVec2::ONE, DVec2::ONE, DVec2::splat(0.5)], &[true; 4], 16.0, 4.0).unwrap_err();
+        assert!(err.to_string().contains("padding"), "{err}");
+        // The same box from a chart whose faces have no area, such as a collinear face that
+        // rounding turned to a diagonal, needs no room.
+        assert!(pack(&sizes, &[true, false], 256.0, 4.0).is_ok());
+        // Scale 248 does not fit and 124 rounds the small chart away, but 200 fits it.
+        let (scale, _, _) = pack(&[DVec2::ONE, DVec2::splat(5e-18)], &[true, true], 256.0, 4.0).unwrap();
+        assert!(scale > 124.0 && scale < 248.0, "scale {scale}");
+        assert!(pack(&[DVec2::ONE, DVec2::splat(1e-3)], &[true, true], 256.0, 4.0).is_ok());
     }
 }
