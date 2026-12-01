@@ -367,10 +367,13 @@ impl Bvh {
         if d[kz] < 0.0 {
             std::mem::swap(&mut kx, &mut ky);
         }
-        let (sx, sy, sz) = (d[kx] / d[kz], d[ky] / d[kz], 1.0 / d[kz]);
+        // The shear scaled by d_z: x·d_z − d_x·z has no rounded reciprocal in it, so a vertex on
+        // the ray's line projects to exactly zero. The edge functions scale by d_z², which keeps
+        // their signs, and the distance divides by d_z once at the end.
+        let dz = d[kz];
         let shear = |v: Vec3| {
             let p = v.as_dvec3() - o;
-            (p[kx] - sx * p[kz], p[ky] - sy * p[kz], sz * p[kz])
+            (p[kx] * dz - d[kx] * p[kz], p[ky] * dz - d[ky] * p[kz], p[kz])
         };
         let ((ax, ay, az), (bx, by, bz), (cx, cy, cz)) = (shear(t[0]), shear(t[1]), shear(t[2]));
         let u = cx * by - cy * bx;
@@ -388,7 +391,8 @@ impl Bvh {
         if det == 0.0 || !det.is_finite() {
             return None;
         }
-        let t = (u * az + v * bz + w * cz) / det;
+        // One rounded division: a hit exactly at a cutoff stays at it.
+        let t = (u * az + v * bz + w * cz) / (det * dz);
         (t > 0.0 && (t as f32).is_finite()).then_some((t, (v / det) as f32, (w / det) as f32))
     }
 
@@ -491,7 +495,9 @@ impl Bvh {
                     // the `f32` range is not found.
                     if dd <= f64::from(f32::MAX) && (dd < best_d2 || (best.is_none() && dd <= best_d2)) {
                         best_d2 = dd;
-                        best = Some(Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 });
+                        // A positive distance under the `f32` range is the least positive `f32`.
+                        let t = if dd > 0.0 { (dd.sqrt() as f32).max(f32::from_bits(1)) } else { 0.0 };
+                        best = Some(Hit { t, tri: orig, u: u as f32, v: v as f32 });
                     }
                 }
             } else {
@@ -536,72 +542,32 @@ impl Bvh {
 }
 
 /// The point of triangle `[a, b, c]` nearest to `p` and its barycentrics (weights of vertices 1 and 2),
-/// by Voronoi region (Ericson, Real-Time Collision Detection, 5.1.5), in `f64`: in `f32` the
-/// region tests round to zero inside thin triangles. A triangle without area is measured as the
-/// point or segment it is, and can be the nearest. An edge of zero length is skipped: the
-/// denominator of its parameter is its squared length.
+/// in `f64`: in `f32` the region tests round to zero inside thin triangles. A triangle without
+/// area is measured as the point or segment it is, and can be the nearest.
 ///
-/// A point whose projection lies inside the triangle or on its edges is found first by the
-/// signed areas of the three triangles it makes with the edges, each a cross product of vectors
-/// from the point. These keep the triangle's thin side, where the region tests' dot products
-/// round to equal values even in `f64` and would send the point to an edge.
+/// A point whose projection lies inside the triangle or on its edges is found by the signed
+/// areas of the three triangles it makes with the edges, each a cross product of vectors from
+/// the point, against the normal of [`face_cross`], which stays nonzero when the edges from one
+/// vertex round to the same vector. The height above the plane is measured from the vertex
+/// nearest the point. Any other point is nearest on one of the three edges: each edge's clamped
+/// projection is measured and the nearest is kept. An edge of zero length gives its vertex.
 fn closest_on_triangle_f64(p: DVec3, [a, b, c]: [DVec3; 3]) -> (DVec3, f64, f64) {
-    let (ab, ac, ap) = (b - a, c - a, p - a);
-    let n = ab.cross(ac);
+    let n = face_cross(a, b, c);
     let nn = n.length_squared();
-    if nn > 0.0 {
+    if nn > 0.0 && nn.is_finite() {
         let (pa, pb, pc) = (a - p, b - p, c - p);
         let (va, vb, vc) = (n.dot(pb.cross(pc)), n.dot(pc.cross(pa)), n.dot(pa.cross(pb)));
         let sum = va + vb + vc;
         if va >= 0.0 && vb >= 0.0 && vc >= 0.0 && sum > 0.0 {
-            return (p - n * (n.dot(ap) / nn), vb / sum, vc / sum);
+            // A point whose height above the plane is 0 stays p.
+            let near = [pa, pb, pc].into_iter().min_by(|x, y| x.length_squared().total_cmp(&y.length_squared())).unwrap_or(pa);
+            return (p + n * (n.dot(near) / nn), vb / sum, vc / sum);
         }
     }
-    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return (a, 0.0, 0.0);
-    }
-    let bp = p - b;
-    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
-    if d3 >= 0.0 && d4 <= d3 {
-        return (b, 1.0, 0.0);
-    }
-    // d1 - d3 = |ab|², d2 - d6 = |ac|² and (d4 - d3) + (d5 - d6) = |bc|².
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 && d1 - d3 > 0.0 {
-        let v = d1 / (d1 - d3);
-        return (a + ab * v, v, 0.0);
-    }
-    let cp = p - c;
-    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
-    if d6 >= 0.0 && d5 <= d6 {
-        return (c, 0.0, 1.0);
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 && d2 - d6 > 0.0 {
-        let w = d2 / (d2 - d6);
-        return (a + ac * w, 0.0, w);
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 && (d4 - d3) + (d5 - d6) > 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return (b + (c - b) * w, 1.0 - w, w);
-    }
-    let sum = va + vb + vc;
-    if sum > 0.0 {
-        let (v, w) = (vb / sum, vc / sum);
-        // Project p onto the plane instead of rebuilding a + ab v + ac w, whose rounding moves a
-        // point that lies on the plane off it. A point whose height above the plane is 0 stays p.
-        let n = ab.cross(ac);
-        let nn = n.length_squared();
-        let q = if nn > 0.0 { p - n * (n.dot(ap) / nn) } else { a + ab * v + ac * w };
-        return (q, v, w);
-    }
-    // No area and no region matched: the nearest of the three edges.
     let on_edge = |from: DVec3, to: DVec3| {
         let d = to - from;
         let s = if d.length_squared() > 0.0 { ((p - from).dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
-        (from + d * s, s)
+        (if s >= 1.0 { to } else { from + d * s }, s)
     };
     let ((qab, s), (qac, r), (qbc, k)) = (on_edge(a, b), on_edge(a, c), on_edge(b, c));
     [(qab, s, 0.0), (qac, 0.0, r), (qbc, 1.0 - k, k)]
@@ -1186,5 +1152,61 @@ mod tests {
         assert!(bvh.occluded(o, d, 0.6));
         // `nearest` reports the distance itself.
         assert_eq!(bvh.nearest(o, 10.0, &|_| true).map(|h| h.t), Some(1.0));
+    }
+
+    fn bvh_of(positions: &[[f32; 3]], indices: &[u32]) -> Bvh {
+        Bvh::from_slices(positions, indices, &Limits::default()).unwrap()
+    }
+
+    #[test]
+    fn a_ray_through_a_folded_shared_edge_hits_one_side() {
+        // A ray along (1, 1, 49) meets the midpoint of AB at t = 1, where 1/49 · 49 rounds below 1.
+        let (a, b, c, d) = ([0.0, 1.0, 49.0], [2.0, 1.0, 49.0], [0.0, 2.0, 49.0], [0.0, 2.0, 50.0]);
+        let bvh = bvh_of(&[a, b, c, d], &[0, 1, 2, 1, 0, 3]);
+        let hit = bvh.closest(Vec3::ZERO, Vec3::new(1.0, 1.0, 49.0), 10.0);
+        assert_eq!(hit.map(|h| h.t), Some(1.0), "{hit:?}");
+    }
+
+    #[test]
+    fn a_hit_exactly_at_the_cutoff_is_not_taken() {
+        let bvh = bvh_of(&[[0.0, 0.0, 49.0], [1.0, 0.0, 49.0], [0.0, 1.0, 49.0]], &[0, 1, 2]);
+        let d = Vec3::new(0.0, 0.0, 49.0);
+        assert!(!bvh.occluded(Vec3::ZERO, d, 1.0));
+        assert_eq!(bvh.closest(Vec3::ZERO, d, 1.0), None);
+        assert_eq!(bvh.closest(Vec3::ZERO, d, 1.5).map(|h| h.t), Some(1.0));
+    }
+
+    #[test]
+    fn a_positive_nearest_distance_under_the_f32_range_stays_positive() {
+        let s = f32::from_bits(1);
+        let bvh = bvh_of(&[[0.0, 0.0, 0.0], [1.0, 0.25, 0.0], [0.0, 0.0, 1.0]], &[0, 1, 2]);
+        let hit = bvh.nearest(Vec3::new(s, 0.0, 0.25), s, &|_| true);
+        assert_eq!(hit.map(|h| h.t), Some(s), "{hit:?}");
+        // A point on the face stays at exactly zero.
+        assert_eq!(bvh.nearest(Vec3::new(0.0, 0.0, 0.25), 0.0, &|_| true).map(|h| h.t), Some(0.0));
+    }
+
+    #[test]
+    fn a_far_vertex_does_not_hide_the_face_of_a_long_triangle() {
+        let m = 2f64.powi(60);
+        let p = DVec3::new(0.75, 0.25, 0.0);
+        let corners = [DVec3::new(m, m, 0.0), DVec3::ZERO, DVec3::X];
+        for shift in 0..3 {
+            let tri = [corners[shift], corners[(shift + 1) % 3], corners[(shift + 2) % 3]];
+            let (q, _, _) = closest_on_triangle_f64(p, tri);
+            assert_eq!(q, p, "order {shift}");
+        }
+        let bvh = bvh_of(&[[2f32.powi(60), 2f32.powi(60), 0.0], [0.0; 3], [1.0, 0.0, 0.0]], &[0, 1, 2]);
+        assert_eq!(bvh.nearest(Vec3::new(0.75, 0.25, 0.0), 0.0, &|_| true).map(|h| h.t), Some(0.0));
+    }
+
+    #[test]
+    fn the_nearest_edge_is_chosen_when_the_projection_is_outside() {
+        let s = 2f32.powi(-32);
+        let bvh = bvh_of(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, s, 0.0]], &[0, 1, 2]);
+        let p = Vec3::new(0.5, 0.75 * s, 0.0);
+        let hit = bvh.nearest(p, 0.5 * s, &|_| true);
+        let t = hit.map(|h| h.t);
+        assert!(t.is_some_and(|t| (t - 0.25 * s).abs() < 1e-3 * s), "{hit:?}");
     }
 }

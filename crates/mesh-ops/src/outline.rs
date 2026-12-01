@@ -107,6 +107,14 @@ pub struct Outline {
 /// reject contours that touch: such a hole has to be moved off its outer contour, or merged into
 /// it, before the outline is extruded.
 ///
+/// Overlapping contours can also give one outline a hole inside another of its holes: a contour
+/// inside a hole and inside a second outer contour that overlaps the first is a hole of the
+/// smallest outer contour holding it. [`extrude`] rejects nested holes, so the caller has to
+/// resolve them first.
+///
+/// Where two contours have the same area after rounding, the one with the larger bounding box
+/// is the larger.
+///
 /// Errors: `Invalid` for a non-finite point and for contours that together span more than 1e150
 /// in x or y; `TooLarge` past [`Limits::max_outline_vertices`]
 /// (the points of every contour), past [`Limits::max_outline_contours`] (the contours left after
@@ -170,12 +178,30 @@ fn bounds_of<'a>(points: impl IntoIterator<Item = &'a P>) -> (P, P) {
         .fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]))
 }
 
+/// The lowest and highest x and y of contour `c`.
+fn contour_bounds(c: &[P]) -> [P; 2] {
+    c.iter().fold([[f64::MAX; 2], [f64::MIN; 2]], |[lo, hi], p| [[lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]])
+}
+
+/// Orders contours by size: by area, and where the rounded areas are equal, by bounding box,
+/// lower corners lower and upper corners higher first. A contour that holds another of the same
+/// rounded area has a bounding box at least as large on every side, so it never orders below it.
+/// `Equal` for the same area and box.
+fn size_order((area_a, [lo_a, hi_a]): (f64, [P; 2]), (area_b, [lo_b, hi_b]): (f64, [P; 2])) -> std::cmp::Ordering {
+    area_a
+        .total_cmp(&area_b)
+        .then(lo_b[0].total_cmp(&lo_a[0]))
+        .then(lo_b[1].total_cmp(&lo_a[1]))
+        .then(hi_a[0].total_cmp(&hi_b[0]))
+        .then(hi_a[1].total_cmp(&hi_b[1]))
+}
+
 /// The `keep` largest of `cs`, in their order.
 fn largest(cs: Vec<Vec<P>>, keep: usize) -> Result<Vec<Vec<P>>> {
-    let area = try_collect(cs.iter().map(|c| signed_area(c).abs()), "contour areas")?;
+    let size = try_collect(cs.iter().map(|c| (signed_area(c).abs(), contour_bounds(c))), "contour areas")?;
     let mut order = try_collect(0..cs.len(), "contour order")?;
-    // Largest first, equal areas in input order; an unstable sort allocates nothing.
-    order.sort_unstable_by(|&a, &b| area[b].total_cmp(&area[a]).then(a.cmp(&b)));
+    // Largest first, equal sizes in input order; an unstable sort allocates nothing.
+    order.sort_unstable_by(|&a, &b| size_order(size[b], size[a]).then(a.cmp(&b)));
     order.truncate(keep);
     order.sort_unstable();
     let mut cs = try_collect(cs.into_iter().map(Some), "contours")?;
@@ -205,7 +231,8 @@ impl Nest {
         let mut cuts = Vec::new();
         for j in 0..self.cs.len() {
             let [lo, hi] = self.bounds[j];
-            if j == i || self.area[j] <= self.area[i] || !only(j) || ilo[0] < lo[0] || ilo[1] < lo[1] || ihi[0] > hi[0] || ihi[1] > hi[1] {
+            let larger = size_order((self.area[j], self.bounds[j]), (self.area[i], self.bounds[i])).is_gt();
+            if j == i || !larger || !only(j) || ilo[0] < lo[0] || ilo[1] < lo[1] || ihi[0] > hi[0] || ihi[1] > hi[1] {
                 continue;
             }
             let d = &self.cs[j];
@@ -309,12 +336,7 @@ fn group<C: AsRef<[P]>>(contours: &[C], limits: &Limits, keep_largest: bool) -> 
     let mut work = Work::new(limits);
     let n = cs.len();
     let area = try_collect(cs.iter().map(|c| signed_area(c).abs()), "contour areas")?;
-    let bounds = try_collect(
-        cs.iter().map(|c| {
-            c.iter().fold([[f64::MAX; 2], [f64::MIN; 2]], |[lo, hi], p| [[lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]])
-        }),
-        "contour bounds",
-    )?;
+    let bounds = try_collect(cs.iter().map(|c| contour_bounds(c)), "contour bounds")?;
     let nest = Nest { cs, area, bounds };
     // Depth is the count of containers, so overlapping (non-nested) paths keep every container
     // they sit inside.
@@ -330,7 +352,9 @@ fn group<C: AsRef<[P]>>(contours: &[C], limits: &Limits, keep_largest: bool) -> 
         parent.push(if even(i) {
             None
         } else {
-            nest.containers(i, even, &mut work)?.into_iter().min_by(|&a, &b| nest.area[a].total_cmp(&nest.area[b]))
+            nest.containers(i, even, &mut work)?
+                .into_iter()
+                .min_by(|&a, &b| size_order((nest.area[a], nest.bounds[a]), (nest.area[b], nest.bounds[b])))
         });
     }
     let mut outlines: Vec<Outline> = try_vec(n, "outlines")?;
@@ -655,8 +679,8 @@ fn emit(out: &mut [OutlineMesh], split: bool, plan: &Plan, p: &ExtrudeParams, li
 }
 
 /// Rejects rings whose neighboring points round to one `f32` position, where the mesh would lose
-/// an edge of the outline, caps whose planes round to one `f32` depth, two consecutive rings
-/// whose points round to the same `f32` positions, and bevel steps (`rings` changes the inset)
+/// an edge of the outline, caps whose planes round to one `f32` depth, any two rings of a
+/// contour whose points round to the same `f32` positions, and bevel steps (`rings` changes the inset)
 /// in which a point does not move in x or y once rounded to `f32`, whether or not it moved
 /// before rounding. A wall step keeps its x and y.
 fn check_f32_edges(rings: &[Vec<(f64, f64)>], ring_pos: &[Vec<Vec<[f64; 3]>>]) -> Result<()> {
@@ -666,11 +690,15 @@ fn check_f32_edges(rings: &[Vec<(f64, f64)>], ring_pos: &[Vec<Vec<[f64; 3]>>]) -
         if z(pos.first()) == z(pos.last()) {
             return Err(MeshOpsError::Invalid("the extrusion depth rounds to 0 in f32".into()));
         }
-        for (k, pair) in pos.windows(2).enumerate() {
-            let flat = |a: &[f64; 3], b: &[f64; 3]| f(a[0]) == f(b[0]) && f(a[1]) == f(b[1]);
-            if pair[0].iter().zip(&pair[1]).all(|(a, b)| flat(a, b) && f(a[2]) == f(b[2])) {
+        let flat = |a: &[f64; 3], b: &[f64; 3]| f(a[0]) == f(b[0]) && f(a[1]) == f(b[1]);
+        // Any two rings, not only neighbors: rings from the front and back halves of a mirrored
+        // bevel can round onto each other, and their bands would then cover the same surface.
+        for (k, a) in pos.iter().enumerate() {
+            if pos[k + 1..].iter().any(|b| a.iter().zip(b).all(|(p, q)| flat(p, q) && f(p[2]) == f(q[2]))) {
                 return Err(MeshOpsError::Invalid("two rings of the profile round to one f32 position".into()));
             }
+        }
+        for (k, pair) in pos.windows(2).enumerate() {
             if k + 1 < rs.len() && !is_wall(rs, k) && pair[0].iter().zip(&pair[1]).any(|(a, b)| flat(a, b)) {
                 return Err(MeshOpsError::Invalid("the bevel rounds to no width in f32".into()));
             }
@@ -1398,5 +1426,32 @@ mod tests {
         // Far from the origin, a small extent is accepted.
         assert_eq!(group_contours(&[small], &l).unwrap().len(), 1);
         assert!(!point_in([0.0, 0.0], &[]));
+    }
+
+    #[test]
+    fn a_container_with_the_same_rounded_area_still_holds_its_hole() {
+        let e = 2f64.powi(-56);
+        let (outer, inner) = (vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], vec![[e, 0.0], [1.0, 0.0], [1.0, 1.0], [e, 1.0]]);
+        assert_eq!(signed_area(&outer), signed_area(&inner));
+        for contours in [[outer.clone(), inner.clone()], [inner.clone(), outer.clone()]] {
+            let g = group_contours(&contours, &Limits::default()).unwrap();
+            assert_eq!(g, vec![Outline { outer: outer.clone(), holes: vec![inner.clone()] }]);
+        }
+        // Keeping only the largest keeps the container, in either order.
+        let one = Limits { max_outline_contours: 1, ..Limits::default() };
+        for contours in [[outer.clone(), inner.clone()], [inner.clone(), outer.clone()]] {
+            assert_eq!(group_largest_contours(&contours, &one).unwrap(), vec![Outline { outer: outer.clone(), holes: vec![] }]);
+        }
+        // The same contour twice stays two outer contours.
+        assert_eq!(group_contours(&[outer.clone(), outer.clone()], &Limits::default()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn mirrored_bevel_rings_that_round_together_are_rejected() {
+        let l = Limits::default();
+        let sq = square(1e-4);
+        let p = ExtrudeParams { bevel: BevelStyle::Concave, bevel_depth: 2f64.powi(-19), hole_bevel: 1.0, depth: 2f64.powi(-18) };
+        assert!(extrude_stacked(std::slice::from_ref(&sq), &p, 0, &l).is_ok());
+        assert!(matches!(extrude_stacked(std::slice::from_ref(&sq), &p, 1000, &l), Err(MeshOpsError::Invalid(_))));
     }
 }

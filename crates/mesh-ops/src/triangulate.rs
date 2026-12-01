@@ -689,12 +689,21 @@ mod tests {
             let forward = (signed_area(ring) > 0.0) == (c == 0);
             for i in 0..n {
                 let (a, b) = (start + i, start + (i + 1) % n);
-                let e = if forward { (a, b) } else { (b, a) };
+                let (e, reverse) = if forward { ((a, b), (b, a)) } else { ((b, a), (a, b)) };
                 assert_eq!(edges.get(&e).copied().unwrap_or(0), 1, "edge {e:?} of contour {c}");
+                assert_eq!(edges.get(&reverse).copied().unwrap_or(0), 0, "edge {reverse:?} of contour {c} is used backwards");
             }
             start += n;
         }
         assert_eq!(pts.len() as u32, start);
+    }
+
+    #[test]
+    fn the_edge_check_rejects_a_contour_edge_used_backwards() {
+        let square: &[P] = &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert_edges_covered(square, &[square], &[[0, 1, 2], [0, 2, 3]]);
+        let backwards = std::panic::catch_unwind(|| assert_edges_covered(square, &[square], &[[0, 1, 2], [0, 2, 3], [1, 0, 2]]));
+        assert!(backwards.is_err());
     }
 
     #[test]

@@ -74,10 +74,10 @@ pub(crate) enum Split {
     Refuse,
 }
 
-/// `v` at unit length, also when its squared length overflows or rounds to zero. `None` for a
-/// zero or non-finite vector.
+/// `v` at unit length, normalized in `f64`, so a squared length that overflows `f32` or is
+/// subnormal there keeps the direction. `None` for a zero or non-finite vector.
 pub(crate) fn unit(v: Vec3) -> Option<Vec3> {
-    v.try_normalize().or_else(|| (v / v.abs().max_element()).try_normalize())
+    unit_f64(v.as_dvec3()).map(|u| u.as_vec3())
 }
 
 /// The index range of a submesh, when it starts and ends on a triangle boundary inside `len`
@@ -777,28 +777,38 @@ impl Mesh {
     /// both sides of a mirrored seam when the mesh passes its input checks (indices in range, an
     /// index count that is a multiple of 3, and no colors or one color per vertex) and each copy's
     /// index fits in `u32`.
+    ///
+    /// When memory for the normals, UVs, corner frames or tangents runs out, the mesh is left
+    /// unchanged; [`Mesh::try_compute_tangents`] reports it.
     pub fn compute_tangents(&mut self) {
+        let _ = self.tangents_or_oom();
+    }
+
+    /// [`Mesh::compute_tangents`], or `OutOfMemory` before any array of the mesh changes.
+    fn tangents_or_oom(&mut self) -> Result<()> {
         let n = self.positions.len();
         if self.all_faces_collapsed() {
-            if self.normals.len() != n {
-                self.compute_normals();
-            }
-            if self.uvs.len() != n {
-                self.uvs = vec![Vec2::ZERO; n];
-            }
-            let mut tangents = vec![Vec4::new(1.0, 0.0, 0.0, 1.0); n];
+            let new_normals = if self.normals.len() != n { self.missing_normals()? } else { None };
+            let new_uvs = if self.uvs.len() != n { Some(tangent_buffer(n, Vec2::ZERO, "UVs")?) } else { None };
+            let mut tangents = tangent_buffer(n, Vec4::new(1.0, 0.0, 0.0, 1.0), "tangents")?;
             for &index in &self.indices {
                 tangents[index as usize].w = -1.0;
             }
-            for (tangent, normal) in tangents.iter_mut().zip(&self.normals) {
+            for (tangent, normal) in tangents.iter_mut().zip(new_normals.as_deref().unwrap_or(&self.normals)) {
                 let normal = tangent_normal(*normal);
                 *tangent = orthonormal(&[normal], 0, *tangent);
             }
+            if let Some(normals) = new_normals {
+                self.normals = normals;
+            }
+            if let Some(uvs) = new_uvs {
+                self.uvs = uvs;
+            }
             self.tangents = tangents;
-            return;
+            return Ok(());
         }
-        let corners = self.corner_tangents();
-        let mut tangents = vec![Vec4::ZERO; self.positions.len()];
+        let mut tangents = tangent_buffer(n, Vec4::ZERO, "tangents")?;
+        let corners = self.try_corner_tangents()?;
         for (&index, &t) in self.indices.iter().zip(&corners) {
             if let Some(slot) = tangents.get_mut(index as usize)
                 && *slot == Vec4::ZERO
@@ -814,6 +824,17 @@ impl Mesh {
             }
         }
         self.tangents = tangents;
+        Ok(())
+    }
+
+    /// Smooth normals for a mesh that lacks them, `None` when they cannot be computed (the
+    /// normals then stay as they are), or `OutOfMemory`.
+    fn missing_normals(&self) -> Result<Option<Vec<Vec3>>> {
+        match self.smooth_normals() {
+            Ok(normals) => Ok(Some(normals)),
+            Err(e @ MeshOpsError::OutOfMemory(_)) => Err(e),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Whether every index is in range and every triangle has coincident corners.
@@ -846,28 +867,10 @@ impl Mesh {
     }
 
     /// [`Mesh::compute_tangents`], or `OutOfMemory` with the mesh unchanged when the memory for
-    /// its main arrays (a frame per corner, the normals and UVs it reads, and the tangents) cannot
-    /// be reserved. The arrays are reserved together first and released before the tangents are
-    /// computed; MikkTSpace's own working memory is not reserved this way.
+    /// its main arrays (a frame per corner, the normals and UVs it reads or fills in, and the
+    /// tangents) cannot be allocated. MikkTSpace's own working memory is not allocated this way.
     pub fn try_compute_tangents(&mut self) -> Result<()> {
-        self.reserve_tangent_arrays()?;
-        self.compute_tangents();
-        Ok(())
-    }
-
-    /// `OutOfMemory` when the main arrays of the tangent computation (a frame per corner, the
-    /// normals and UVs it reads, and the tangents) cannot be reserved together. They are released
-    /// again before returning.
-    fn reserve_tangent_arrays(&self) -> Result<()> {
-        let n = self.positions.len();
-        let probe = (
-            try_vec::<Vec4>(self.indices.len(), "tangents")?,
-            try_vec::<Vec3>(n, "normals")?,
-            try_vec::<Vec2>(n, "UVs")?,
-            try_vec::<Vec4>(n, "tangents")?,
-        );
-        drop(probe);
-        Ok(())
+        self.tangents_or_oom()
     }
 
     /// [`Mesh::compute_tangents_split`] with `split` deciding what happens at the first copy a
@@ -880,17 +883,16 @@ impl Mesh {
             || (!self.colors.is_empty() && self.colors.len() != self.positions.len())
             || self.all_faces_collapsed()
         {
-            self.compute_tangents();
+            self.tangents_or_oom()?;
             return Ok(Vec::new());
         }
         let n = self.positions.len();
-        self.reserve_tangent_arrays()?;
-        // `corner_tangents` fills in missing normals and UVs; an error puts these back.
+        // `try_corner_tangents` fills in missing normals and UVs; an error later puts these back.
         let old_normals = if self.normals.len() != n { Some(try_copy(&self.normals, "normals")?) } else { None };
         let old_uvs = if self.uvs.len() != n { Some(try_copy(&self.uvs, "UVs")?) } else { None };
         let mut out = try_filled(n, Vec4::ZERO, "tangents")?;
         let mut indices = try_copy(&self.indices, "indices")?;
-        let corners = self.corner_tangents();
+        let corners = self.try_corner_tangents()?;
         let bits = frame_bits;
         let mut copies: Vec<(u32, Vec4)> = Vec::new();
         let mut copy_of: std::collections::HashMap<(u32, [u32; 4]), u32> = std::collections::HashMap::new();
@@ -973,17 +975,22 @@ impl Mesh {
     /// The tangent frame of every triangle corner, orthonormal to its vertex normal, as
     /// [`Mesh::compute_tangents`] computes them. Missing normals are computed and missing UVs are
     /// set to zero first.
+    #[cfg(test)]
     fn corner_tangents(&mut self) -> Vec<Vec4> {
+        self.try_corner_tangents().unwrap_or_default()
+    }
+
+    /// [`Mesh::corner_tangents`], or `OutOfMemory` before the normals or UVs change.
+    fn try_corner_tangents(&mut self) -> Result<Vec<Vec4>> {
         let n = self.positions.len();
-        if self.normals.len() != n {
-            self.compute_normals();
-        }
-        if self.uvs.len() != n {
-            self.uvs = vec![Vec2::ZERO; n];
-        }
-        let normals: Vec<Vec3> = self.normals.iter().copied().map(tangent_normal).collect();
-        let uvs = tangent_uvs(&self.uvs);
-        let mut corners = vec![Vec4::ZERO; self.indices.len()];
+        let new_normals = if self.normals.len() != n { self.missing_normals()? } else { None };
+        let new_uvs = if self.uvs.len() != n { Some(tangent_buffer(n, Vec2::ZERO, "UVs")?) } else { None };
+        let (stored_normals, stored_uvs) = (new_normals.as_deref().unwrap_or(&self.normals), new_uvs.as_deref().unwrap_or(&self.uvs));
+        let mut normals = tangent_vec(stored_normals.len(), "normals")?;
+        normals.extend(stored_normals.iter().copied().map(tangent_normal));
+        let mut uvs = tangent_vec(stored_uvs.len(), "UVs")?;
+        uvs.extend(tangent_uvs(stored_uvs));
+        let mut corners = tangent_buffer(self.indices.len(), Vec4::ZERO, "tangents")?;
 
         // MikkTSpace receives noncollapsed faces with valid indices and bounded attributes.
         let usable = in_safe_range(self.positions.iter().flat_map(|p| p.to_array()))
@@ -1033,7 +1040,13 @@ impl Mesh {
         for (t, v) in corners.iter_mut().zip(&self.indices) {
             *t = orthonormal(&normals, *v as usize, *t);
         }
-        corners
+        if let Some(normals) = new_normals {
+            self.normals = normals;
+        }
+        if let Some(uvs) = new_uvs {
+            self.uvs = uvs;
+        }
+        Ok(corners)
     }
 
     /// The UV tiles material `m` covers: integer parts of its triangles' UV centroids (v down),
@@ -1091,8 +1104,9 @@ impl Mesh {
     /// The triangles the material's submeshes list (a triangle counts again for each submesh that
     /// lists it), or the mesh's triangles, over [`Limits::max_triangles`] are `TooLarge`, as are
     /// the mesh's vertices with the copies of its shared and split ones over
-    /// [`Limits::max_vertices`]. A triangle that a submesh of another material also lists is
-    /// `Invalid`, and a reservation that fails is `OutOfMemory`. Every error leaves the mesh
+    /// [`Limits::max_vertices`]. A mesh without one UV per vertex (no UVs, or a different count)
+    /// and a triangle that a submesh of another material also lists are `Invalid`, both before
+    /// `f` runs, and a reservation that fails is `OutOfMemory`. Every error leaves the mesh
     /// unchanged; only the vertex count with the split copies is checked after `f` runs.
     ///
     /// Tangents are copied with their vertices and not recomputed. After a map that rotates,
@@ -1107,6 +1121,9 @@ impl Mesh {
         let listed = self.listed_of(m, limits)?;
         let n = self.positions.len();
         check_limit("vertex count", n, limits.max_vertices)?;
+        if self.uvs.len() != n {
+            return Err(MeshOpsError::Invalid(format!("{} UVs for {n} vertices", self.uvs.len())));
+        }
         // The per-triangle mask below has one entry for every triangle of the mesh.
         check_limit("triangle count", self.triangle_count(), limits.max_triangles)?;
         if self.listed_by_other(m)? {
@@ -1601,14 +1618,15 @@ impl Mesh {
         let mid = |m: &mut Mesh, mids: &mut std::collections::HashMap<(u32, u32), u32>, a: u32, b: u32| -> u32 {
             *mids.entry((a.min(b), a.max(b))).or_insert_with(|| {
                 let (i, j) = (a as usize, b as usize);
-                let half = |x: Vec3, y: Vec3| ((x.as_dvec3() + y.as_dvec3()) * 0.5).as_vec3();
-                m.positions.push(half(self.positions[i], self.positions[j]));
+                let half = |x: Vec3, y: Vec3| (x.as_dvec3() + y.as_dvec3()) * 0.5;
+                m.positions.push(half(self.positions[i], self.positions[j]).as_vec3());
+                // Directions are normalized before the one rounding to `f32`.
                 if has_n {
-                    m.normals.push(unit(half(self.normals[i], self.normals[j])).unwrap_or(Vec3::ZERO));
+                    m.normals.push(unit_f64(half(self.normals[i], self.normals[j])).map_or(Vec3::ZERO, |u| u.as_vec3()));
                 }
                 if has_t {
                     let (ti, tj) = (self.tangents[i], self.tangents[j]);
-                    m.tangents.push(unit(half(ti.truncate(), tj.truncate())).unwrap_or(Vec3::ZERO).extend(ti.w));
+                    m.tangents.push(unit_f64(half(ti.truncate(), tj.truncate())).map_or(Vec3::ZERO, |u| u.as_vec3()).extend(ti.w));
                 }
                 if has_uv {
                     m.uvs.push(((self.uvs[i].as_dvec2() + self.uvs[j].as_dvec2()) * 0.5).as_vec2());
@@ -1755,8 +1773,22 @@ fn connected_fallback_faces(indices: &[u32], eligible: &[usize], seeds: &[usize]
 /// The UVs that MikkTSpace and the fallback receive. They expect OpenGL texture coordinates
 /// (v up); our UVs are glTF (v down). With v negated, the bitangent `cross(N, T) * w` points up
 /// the image, as glTF requires. Negating keeps differences in v that `1 - v` would round away.
-fn tangent_uvs(uvs: &[Vec2]) -> Vec<Vec2> {
-    uvs.iter().map(|uv| Vec2::new(uv.x, -uv.y)).collect()
+fn tangent_uvs(uvs: &[Vec2]) -> impl Iterator<Item = Vec2> + '_ {
+    uvs.iter().map(|uv| Vec2::new(uv.x, -uv.y))
+}
+
+/// An empty array with room for `len` elements, or `OutOfMemory` naming `what`.
+fn tangent_vec<T>(len: usize, what: &'static str) -> Result<Vec<T>> {
+    #[cfg(test)]
+    tests::tangent_allocation(what)?;
+    try_vec(len, what)
+}
+
+/// `len` copies of `value`, or `OutOfMemory` naming `what`.
+fn tangent_buffer<T: Clone>(len: usize, value: T, what: &'static str) -> Result<Vec<T>> {
+    let mut v = tangent_vec(len, what)?;
+    v.resize(len, value);
+    Ok(v)
 }
 
 fn simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> Vec<Vec4> {
@@ -2210,9 +2242,12 @@ impl Mikk<'_> {
             }
             let adjacent = edges(*indices).into_iter().find_map(|edge| at_edge.get(&edge).copied().flatten());
             let neighbor = corners.iter().copied().find(|&t| t != Vec4::ZERO).or_else(|| indices.iter().find_map(|&index| position_donor(index)));
+            // One handedness for the whole face, from its first donor: donors at different
+            // positions can have opposite signs.
+            let w = adjacent.or(neighbor).map_or(DEFAULT.w, |t| t.w);
             for (&index, corner) in indices.iter().zip(corners.iter_mut()) {
                 if (index as usize) < n && *corner == Vec4::ZERO {
-                    *corner = adjacent.or_else(|| position_donor(index)).or(neighbor).unwrap_or(DEFAULT);
+                    *corner = adjacent.or_else(|| position_donor(index)).or(neighbor).unwrap_or(DEFAULT).truncate().extend(w);
                 }
             }
         }
@@ -2873,6 +2908,22 @@ mod tests {
     }
 
     #[test]
+    fn a_repaired_face_gets_one_handedness_from_donors_of_opposite_signs() {
+        // Faces 0 and 1 are generated with opposite signs; face 2 shares no edge with them and
+        // takes its frames from the positions of vertices 2 and 3.
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::NEG_Y, Vec3::Y, Vec3::NEG_Y, Vec3::new(5.0, 0.0, 0.0)];
+        let normals = [Vec3::Z; 7];
+        let uvs = [Vec2::ZERO; 7];
+        let indices = [0, 1, 2, 1, 0, 3, 4, 5, 6];
+        let (minus, plus) = (Vec3::X.extend(-1.0), Vec3::X.extend(1.0));
+        let mut corners = vec![minus, minus, minus, plus, plus, plus, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO];
+        let mut g = Mikk { positions: &positions, normals: &normals, uvs: &uvs, indices: &indices, corners: &mut corners, faces: None };
+        g.fill_corners_from_neighbors(&[0, 1]);
+        assert_eq!(&corners[..6], &[minus, minus, minus, plus, plus, plus], "the donors keep their signs");
+        assert!(corners[6..].iter().all(|t| t.w == corners[6].w && *t != Vec4::ZERO), "{:?}", &corners[6..]);
+    }
+
+    #[test]
     fn collapsed_corner_repair_skips_invalid_donors_and_recipients() {
         for copies in [1, 8] {
             let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ZERO];
@@ -3045,6 +3096,59 @@ mod tests {
     /// Let `copies` name copies on this thread succeed and fail the next one, or none with `None`.
     fn fail_name_copy_after(copies: Option<usize>) {
         NAME_COPIES_LEFT.with(|left| left.set(copies));
+    }
+
+    thread_local! {
+        /// Tangent arrays that are allocated before the next one fails; `None` lets every one succeed.
+        static TANGENT_ALLOCATIONS_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// `OutOfMemory` naming `what` when the countdown of [`TANGENT_ALLOCATIONS_LEFT`] reaches zero.
+    pub(super) fn tangent_allocation(what: &'static str) -> Result<()> {
+        TANGENT_ALLOCATIONS_LEFT.with(|left| match left.get() {
+            Some(0) => {
+                left.set(None);
+                Err(MeshOpsError::OutOfMemory(what))
+            }
+            Some(k) => {
+                left.set(Some(k - 1));
+                Ok(())
+            }
+            None => Ok(()),
+        })
+    }
+
+    #[test]
+    fn a_failed_tangent_allocation_leaves_the_mesh_unchanged() {
+        let quad = || Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        // A collapsed mesh takes the other path, which allocates its arrays the same way.
+        let collapsed = || Mesh { positions: vec![Vec3::ZERO, Vec3::ZERO, Vec3::X], indices: vec![0, 1, 2], ..Default::default() };
+        for (name, make) in [("quad", &quad as &dyn Fn() -> Mesh), ("collapsed", &collapsed)] {
+            let mut failures = 0;
+            for k in 0..10 {
+                for split in [false, true] {
+                    let mut mesh = make();
+                    let before = mesh.clone();
+                    TANGENT_ALLOCATIONS_LEFT.with(|left| left.set(Some(k)));
+                    let result =
+                        if split { mesh.try_compute_tangents_splitting(Split::UpTo(usize::MAX)).map(drop) } else { mesh.try_compute_tangents() };
+                    let pending = TANGENT_ALLOCATIONS_LEFT.with(|left| left.replace(None));
+                    if pending.is_none() {
+                        assert!(matches!(result, Err(MeshOpsError::OutOfMemory(_))), "{name} {k} {split}: {result:?}");
+                        assert_eq!(mesh, before, "{name} {k} {split}");
+                        failures += 1;
+                    } else {
+                        assert!(result.is_ok(), "{name} {k} {split}: {result:?}");
+                        assert_eq!(mesh.tangents.len(), mesh.positions.len(), "{name} {k} {split}");
+                    }
+                }
+            }
+            assert!(failures >= 3, "{name}: {failures}");
+        }
     }
 
     /// `OutOfMemory` naming `what` when [`fail_name_copy_after`] says this name copy fails.
@@ -3469,7 +3573,7 @@ mod tests {
                 *uv = Vec2::new(uv.x * flip.x, uv.y * flip.y);
             }
             m.compute_tangents();
-            let fallback = simple_tangents(&m.positions, &m.normals, &tangent_uvs(&m.uvs), &m.indices);
+            let fallback = simple_tangents(&m.positions, &m.normals, &tangent_uvs(&m.uvs).collect::<Vec<_>>(), &m.indices);
             assert_eq!(m.tangents.len(), 4);
             for (&index, simple) in m.indices.iter().zip(&fallback) {
                 let mikk = m.tangents[index as usize];
@@ -3953,6 +4057,39 @@ mod tests {
     }
 
     #[test]
+    fn material_uv_maps_need_one_uv_per_vertex() {
+        // Two materials share the quad's diagonal, so a map would copy two vertices.
+        let mut two = quad();
+        two.materials = vec!["a".into(), "b".into()];
+        two.submeshes =
+            vec![SubMesh { name: String::new(), material: 0, start: 0, count: 3 }, SubMesh { name: String::new(), material: 1, start: 3, count: 3 }];
+        assert_eq!(two.uvs.len(), 4);
+        for uvs in [Vec::new(), vec![Vec2::ZERO; 5]] {
+            let mut m = two.clone();
+            m.uvs = uvs;
+            let before = m.clone();
+            let calls = std::cell::Cell::new(0);
+            let result = m.map_material_uvs_with(
+                0,
+                |_, _| {
+                    calls.set(calls.get() + 1);
+                    Vec2::ONE
+                },
+                &Limits::default(),
+            );
+            assert!(matches!(result, Err(MeshOpsError::Invalid(_))), "{} UVs: {result:?}", before.uvs.len());
+            assert_eq!((calls.get(), &m), (0, &before));
+        }
+        let mut whole = two.clone();
+        whole.map_material_uvs(0, |_| Vec2::ONE, &Limits::default()).unwrap();
+        assert_eq!(whole.positions.len(), 6);
+        assert!(whole.indices[..3].iter().all(|&v| whole.uvs[v as usize] == Vec2::ONE));
+        for (new, old) in whole.indices[3..].iter().zip(&two.indices[3..]) {
+            assert_eq!(whole.uvs[*new as usize], two.uvs[*old as usize]);
+        }
+    }
+
+    #[test]
     fn edges_group_submesh_ranges_by_material_in_order() {
         // Material b lists triangle 1, then triangle 0; material c lists none.
         let mut m = quad();
@@ -4097,8 +4234,30 @@ mod tests {
         // The same sum normalizes without the division, as it does for a vector whose square
         // rounds to zero.
         assert_eq!(unit(Vec3::new(0.0, 0.0, 2e19)), Some(Vec3::Z));
+        // A squared length that is subnormal in `f32`.
+        assert_eq!(unit(Vec3::new(5.0 * 2f32.powi(-77), 0.0, 0.0)), Some(Vec3::X));
         assert_eq!(unit(Vec3::new(-1e-25, 0.0, 0.0)), Some(Vec3::NEG_X));
         assert_eq!((unit(Vec3::ZERO), unit(Vec3::new(f32::NAN, 0.0, 0.0)), unit(Vec3::new(f32::INFINITY, 0.0, 0.0))), (None, None, None));
+    }
+
+    #[test]
+    fn subdivided_midpoint_directions_are_normalized_before_rounding() {
+        // The two normals nearly cancel; their midpoint points along +X, with a component that
+        // rounds to zero in `f32`.
+        let tiny = f32::from_bits(1);
+        let mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::new(tiny, 1.0, 0.0), Vec3::NEG_Y, Vec3::Z],
+            tangents: vec![Vec4::new(tiny, 1.0, 0.0, 1.0), Vec4::new(0.0, -1.0, 0.0, 1.0), Vec4::X.with_w(1.0)],
+            indices: vec![0, 1, 2],
+            submeshes: vec![SubMesh { name: "m".into(), start: 0, count: 3, material: 0 }],
+            materials: vec!["m".into()],
+            ..Default::default()
+        };
+        let out = mesh.try_subdivided(&Limits::default()).unwrap();
+        // Vertex 3 is the midpoint of the edge from 0 to 1.
+        assert_eq!(out.normals[3], Vec3::X);
+        assert_eq!(out.tangents[3], Vec4::new(1.0, 0.0, 0.0, 1.0));
     }
 
     /// A cube from -1 to 1: eight shared corners (bit 0 of the index is +X, bit 1 +Y, bit 2 +Z)

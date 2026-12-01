@@ -729,7 +729,9 @@ fn half(what: &str, value: f32) -> Result<f32> {
 impl Builder {
     /// An `Invalid` error when the cross-section of a torus is no longer a convex polygon once
     /// its points are rounded to `f32`, as when the tube is so thin next to the radius that the
-    /// tube's points round onto one line and the surface folds flat. The cross-section is the
+    /// tube's points round onto one line and the surface folds flat: two consecutive points that
+    /// round together, a turn the other way, a straight run that doubles back, or a cross-section
+    /// with no area. Points that round onto a straight run going one way are accepted. The cross-section is the
     /// first column of the vertex grid at `base`, whose rows hold `columns + 1` vertices: `count`
     /// vertices that lie in the YZ plane with Z the signed distance from the axis. A builder that
     /// already holds an error is not checked, and its error is returned when it finishes.
@@ -740,11 +742,17 @@ impl Builder {
         // The grid was built, so its vertex count, and with it `columns + 1`, fits in `u32`.
         let stride = columns.saturating_add(1);
         let q = |k: usize| self.p.get(base + (k % count) * stride).map(|v| DVec2::new(f64::from(v.z), f64::from(v.y)));
-        let turn = |k: usize| match (q(k), q(k + 1), q(k + 2)) {
-            (Some(a), Some(b), Some(c)) => (b - a).perp_dot(c - b),
-            _ => 0.0,
+        // (turn, whether the step keeps going forward) at each point.
+        let step = |k: usize| match (q(k), q(k + 1), q(k + 2)) {
+            (Some(a), Some(b), Some(c)) if a != b && b != c => {
+                let turn = (b - a).perp_dot(c - b);
+                (turn, turn != 0.0 || (b - a).dot(c - b) > 0.0)
+            }
+            _ => (0.0, false),
         };
-        if (0..count).all(|k| turn(k) > 0.0) || (0..count).all(|k| turn(k) < 0.0) {
+        let area: f64 = (0..count).filter_map(|k| Some(q(k)?.perp_dot(q(k + 1)?))).sum();
+        let convex = |sign: f64| (0..count).all(|k| step(k).1 && step(k).0 * sign >= 0.0);
+        if area != 0.0 && convex(area.signum()) {
             Ok(())
         } else {
             Err(MeshOpsError::Invalid("torus tube too thin for its radius: its cross-section rounds flat in f32".into()))
@@ -1832,6 +1840,24 @@ mod tests {
         assert!(matches!(r, Err(MeshOpsError::Invalid(ref e)) if e.contains("tube")), "{r:?}");
         // A tube thicker than the radius folds through the axis but keeps a round cross-section.
         try_torus(0.5, 2.0, 8, 3, &l).unwrap();
+    }
+
+    #[test]
+    fn a_tube_cross_section_may_have_a_straight_run() {
+        // Points (z, y) of a cross-section, one vertex per row.
+        let check = |points: &[[f32; 2]]| {
+            let p = points.iter().map(|&[z, y]| Vec3::new(0.0, y, z)).collect();
+            let b = Builder { p, n: vec![], uv: vec![], idx: vec![], diag: vec![], limits: Limits::default(), error: None };
+            b.check_tube(0, 0, points.len())
+        };
+        // A rectangle with a point in the middle of its first side.
+        check(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]).unwrap();
+        check(&[[0.0, 2.0], [2.0, 2.0], [2.0, 0.0], [1.0, 0.0], [0.0, 0.0]]).unwrap();
+        // A run that doubles back, a turn the other way, repeated points and no area are not.
+        assert!(check(&[[0.0, 0.0], [2.0, 0.0], [1.0, 0.0], [2.0, 2.0], [0.0, 2.0]]).is_err());
+        assert!(check(&[[0.0, 0.0], [2.0, 0.0], [1.0, 1.0], [2.0, 2.0], [0.0, 2.0]]).is_err());
+        assert!(check(&[[0.0, 0.0], [2.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]).is_err());
+        assert!(check(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]).is_err());
     }
 
     #[test]

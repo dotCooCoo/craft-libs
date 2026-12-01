@@ -28,7 +28,8 @@ pub struct UvGBuffer {
     pub bary: Vec<[f32; 2]>,
     /// Texel writes over a texel another triangle already wrote (overlapping UVs): a texel under
     /// three triangles counts twice. A texel whose center lies on an edge two triangles share is
-    /// written by both and counts; the later triangle keeps it.
+    /// written by both and counts; the later triangle keeps it. A count past `u32::MAX`, which
+    /// only raised work limits allow, stays at `u32::MAX`.
     pub overlaps: u32,
 }
 
