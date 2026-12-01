@@ -272,8 +272,9 @@ fn interiors_overlap(a: &Flat, b: &Flat) -> bool {
 
 /// Replace the UVs of `mesh` with an automatic non-overlapping layout: each material gets its
 /// own 0..1 space with charts at least `padding_texels` (minimum 1, which a NaN counts as) away
-/// from each other and the borders. The padding is counted at `resolution` (at least 16).
-/// A layout that cannot fit with the requested padding returns an error.
+/// from each other and the borders at `resolution`. Below a resolution of 16 the charts are
+/// packed at 16 texels, with the padding still measured at `resolution`. A `resolution` of 0 is
+/// an error. A layout that cannot fit with the requested padding returns an error.
 /// An initial resolution above 65,536 texels per side is an error before the mesh changes.
 /// Vertices are split at chart borders; tangents are recomputed.
 /// Returns the number of charts. A mesh that fails the checks (indices, submesh ranges and
@@ -299,6 +300,9 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
 /// More than `max_vertices` new vertices is an error too; the rebuilt arrays stop growing at
 /// most three vertices past it.
 pub(crate) fn unwrap_core(mesh: &mut Mesh, padding_texels: f32, resolution: u32, limits: &Limits) -> Result<(usize, Vec<u32>)> {
+    if resolution == 0 {
+        return Err(MeshOpsError::Invalid("UV resolution must be at least 1 texel".into()));
+    }
     if resolution > MAX_PACK_RES as u32 {
         return Err(MeshOpsError::Invalid("UV packing resolution exceeds 65536 texels per side".into()));
     }
@@ -435,14 +439,16 @@ pub(crate) fn unwrap_core(mesh: &mut Mesh, padding_texels: f32, resolution: u32,
     }
 
     // Pack each material's charts into its own 0..1 square.
-    let pad = padding_texels.max(1.0);
+    // Packed at no fewer than 16 texels; the padding is given at `resolution` and scaled to match.
+    let pack_res = resolution.max(16);
+    let pad = padding_texels.max(1.0) * (pack_res as f32 / resolution as f32);
     let mut scale = HashMap::new();
     let by_material = charts_by_material(&charts)?;
     for group in by_material.chunk_by(|a, b| a.0 == b.0) {
         let m = group[0].0;
         let mut sizes: Vec<DVec2> = try_vec(group.len(), "unwrap charts")?;
         sizes.extend(group.iter().map(|&(_, i)| charts[i].size()));
-        let (s, res, offsets) = pack(&sizes, resolution.max(16) as f32, pad)?;
+        let (s, res, offsets) = pack(&sizes, pack_res as f32, pad)?;
         for (&(_, i), o) in group.iter().zip(offsets) {
             charts[i].offset = o;
         }
@@ -1499,6 +1505,41 @@ mod tests {
         let (e1, e2) = (b - a, c - a);
         assert!(e1.length() > 0.1 && (e1.length() - e2.length()).abs() < 1e-3, "legs {e1} and {e2}");
         assert!(e1.dot(e2).abs() < 1e-3, "legs {e1} and {e2} are not at a right angle");
+    }
+
+    fn uv_box(m: &Mesh, vertices: impl Iterator<Item = u32>) -> (Vec2, Vec2) {
+        vertices.fold((Vec2::ONE, Vec2::ZERO), |(lo, hi), v| (lo.min(m.uvs[v as usize]), hi.max(m.uvs[v as usize])))
+    }
+
+    #[test]
+    fn padding_below_resolution_16_is_measured_at_the_requested_resolution() {
+        let eps = 1e-5;
+        let mut one = quad();
+        auto_unwrap(&mut one, 2.0, 8).unwrap();
+        let (lo, hi) = uv_box(&one, one.indices.iter().copied());
+        assert!(lo.min_element() >= 2.0 / 8.0 - eps && hi.max_element() <= 1.0 - 2.0 / 8.0 + eps, "box {lo} {hi}");
+
+        let mut two = quad();
+        two.positions.extend([Vec3::X * 3.0, Vec3::X * 4.0, Vec3::new(4.0, 1.0, 0.0), Vec3::new(3.0, 1.0, 0.0)]);
+        two.indices.extend([4, 5, 6, 4, 6, 7]);
+        two.submeshes[0].count = 12;
+        assert_eq!(auto_unwrap(&mut two, 1.0, 8).unwrap(), 2);
+        let (a_lo, a_hi) = uv_box(&two, two.indices[..6].iter().copied());
+        let (b_lo, b_hi) = uv_box(&two, two.indices[6..].iter().copied());
+        for (lo, hi) in [(a_lo, a_hi), (b_lo, b_hi)] {
+            assert!(lo.min_element() >= 1.0 / 8.0 - eps && hi.max_element() <= 1.0 - 1.0 / 8.0 + eps, "box {lo} {hi}");
+        }
+        let gap = (b_lo - a_hi).max(a_lo - b_hi).max_element();
+        assert!(gap >= 2.0 / 8.0 - eps, "charts {a_lo} {a_hi} and {b_lo} {b_hi} are {gap} apart");
+    }
+
+    #[test]
+    fn zero_resolution_is_rejected_unchanged() {
+        let mut m = quad();
+        let before = m.clone();
+        let message = auto_unwrap(&mut m, 2.0, 0).unwrap_err().to_string();
+        assert!(message.contains("resolution must be at least 1"), "{message}");
+        assert_eq!(m, before);
     }
 
     #[test]
