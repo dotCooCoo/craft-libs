@@ -156,6 +156,34 @@ fn a_padded_read_over_the_limit_names_the_callers_limit() {
     assert!(matches!(read_padded(SVG, 6, |_| Err(ClipboardError::Busy)), Err(ClipboardError::Busy)));
 }
 
+// A read whose clipboard sequence changed on every attempt and found nothing is Busy, not an empty
+// read; a value the third attempt read is kept, and a stable attempt's result is returned as read.
+#[test]
+fn a_read_changed_on_every_attempt_is_busy() {
+    use super::read_stable;
+    use crate::clipboard::types::ClipboardError;
+
+    let mut calls = 0;
+    let changed = read_stable(|| {
+        calls += 1;
+        (Ok::<_, ClipboardError>(None::<u8>), true)
+    });
+    assert!(matches!(changed, Err(ClipboardError::Busy)), "{changed:?}");
+    assert_eq!(calls, 3);
+    let mut calls = 0;
+    let stable = read_stable(|| {
+        calls += 1;
+        (Ok(Some(calls)), calls < 2)
+    });
+    assert_eq!(stable.unwrap(), Some(2));
+    let mut calls = 0;
+    let rendered = read_stable(|| {
+        calls += 1;
+        (Ok(Some(calls)), true)
+    });
+    assert_eq!(rendered.unwrap(), Some(3));
+}
+
 // SVG, PDF and the encoded PNG on offer are found by their MIME types on Linux and the BSDs, as
 // a read takes them.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -170,6 +198,56 @@ fn svg_and_pdf_are_found_on_offer() {
     assert!(!offered_has(&offered, PNG));
     assert!(offered_has(&names(&["application/pdf"]), PDF));
     assert!(offered_has(&names(&["image/png"]), PNG));
+}
+
+// Files copied in GNOME Files, offered under its own type alone, count as copied files.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_gnome_file_list_alone_is_found_as_copied_files() {
+    use super::unix::offered_has;
+    use crate::clipboard::types::{GNOME_COPIED_FILES, TEXT, URI_LIST};
+    let offered = ["TARGETS".to_string(), "X-Special/GNOME-Copied-Files".to_string()];
+    assert!(offered_has(&offered, URI_LIST));
+    assert!(!offered_has(&offered, GNOME_COPIED_FILES));
+    assert!(!offered_has(&offered, TEXT));
+    assert!(!offered_has(&["application/x-kde-cutselection".to_string()], URI_LIST));
+}
+
+// On X11 a file list past the targets read is still requested and counts as held when the owner's
+// reply was cut; a whole reply that does not name it, even one of exactly 128 names, is not.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn an_x11_file_list_past_the_targets_read_is_still_requested() {
+    use super::unix::{x11_file_list_target, x11_may_hold_file_list};
+    use crate::clipboard::types::URI_LIST;
+    let full: Vec<String> = (0..128).map(|i| format!("application/x-type-{i}")).collect();
+    assert_eq!(x11_file_list_target(&full, true, URI_LIST), Some(URI_LIST));
+    assert_eq!(x11_file_list_target(&full[..120], true, URI_LIST), Some(URI_LIST));
+    assert_eq!(x11_file_list_target(&full, false, URI_LIST), None);
+    assert!(x11_may_hold_file_list(&full, true));
+    assert!(!x11_may_hold_file_list(&full, false));
+    let listed = ["TARGETS".to_string(), "Text/URI-List".to_string()];
+    assert_eq!(x11_file_list_target(&listed, false, URI_LIST), Some("Text/URI-List"));
+    assert!(x11_may_hold_file_list(&["x-special/gnome-copied-files".to_string()], false));
+}
+
+// A Wayland offer keeps the file-list types it lists past the first 128 types, and a long offer
+// that lists none gains none.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_wayland_file_list_past_the_types_kept_is_still_found() {
+    use super::unix::{limit_types, offered_has, offered_name};
+    use crate::clipboard::types::URI_LIST;
+    let mut long: Vec<String> = (0..200).map(|i| format!("application/x-type-{i}")).collect();
+    long[150] = "Text/URI-List".to_string();
+    long[190] = "x-special/gnome-copied-files".to_string();
+    let kept = limit_types(long);
+    assert_eq!(kept.len(), 130);
+    assert_eq!(offered_name(&kept, URI_LIST), Some("Text/URI-List"));
+    assert_eq!(offered_name(&kept, "x-special/gnome-copied-files"), Some("x-special/gnome-copied-files"));
+    let none = limit_types((0..200).map(|i| format!("application/x-type-{i}")).collect());
+    assert_eq!(none.len(), 128);
+    assert!(!offered_has(&none, URI_LIST));
 }
 
 // A read finds the name an offer lists in any letter case, as discovery does, and reads it by the source's spelling.
