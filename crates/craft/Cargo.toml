@@ -8,6 +8,10 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+# `.`: the tests read the workspace's Cargo.toml, Cargo.lock and the manifest of every facade member.
+[package.metadata.craft]
+reads = ["."]
+
 [lints]
 workspace = true
 

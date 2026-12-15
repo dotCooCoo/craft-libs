@@ -10,6 +10,11 @@ publish = false
 autotests = false
 default-run = "craft-ui-gallery"
 
+# `.`: the `components-index` and `contract-api` binaries read the sources of other crates and write
+# files under `docs/`.
+[package.metadata.craft]
+reads = ["."]
+
 [lib]
 path = "src/lib.rs"
 # Every test lives in the `it` integration binary.
