@@ -247,7 +247,7 @@ mod tests {
             assert_eq!(fonts[0].name.as_deref(), Some("Test"), "{end:?}");
         }
         // A string without an end runs to the end of the source.
-        assert!(embedded_font_programs(b"%!PS-AdobeFont-1.0: Test\n<~!!~\ncurrentfile eexec\n0000\ncleartomark\n").is_empty());
+        assert!(embedded_font_programs(b"%!PS-AdobeFont-1.0: Test\n/FontName /Test def\n<~!!~\ncurrentfile eexec\n0000\ncleartomark\n").is_empty());
     }
 
     #[test]
