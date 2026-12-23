@@ -552,11 +552,10 @@ fn tip_layer(id: egui::Id, subject: Option<PartRef>) -> egui::Id {
     subject.map_or(own, |part| sub(own, part))
 }
 
-/// Records that a tooltip hid at `now`, which starts the [`GRACE`]. A component that ran earlier in this pass has not
-/// seen it, so the next pass is asked for: a tooltip that goes without a fade asks for none itself.
+/// Records that a tooltip hid at `now`, which starts the [`GRACE`]. A component that ran earlier in this pass sees it in
+/// the next one, which the end of the tooltip's layer asks for.
 fn note_hidden(ctx: &egui::Context, now: f64) {
     pass_state::with::<Grace, _>(ctx, |grace| grace.0 = Some(now));
-    repaint::request_next_frame(ctx, pass::current_viewport(ctx));
 }
 
 fn overlay_motion() -> motion::MotionSpec {
