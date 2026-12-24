@@ -504,11 +504,11 @@ impl WindowHost {
         Some(WindowFacts { inner: facts.inner?, outer: facts.outer, scale: scale_of(&self.ctx, &facts), state: info.state, focused: facts.focused })
     }
 
-    /// Whether `viewport`'s window has OS focus, as its last pass began. It needs no window position, unlike
-    /// [`facts`](Self::facts). Where the platform does not tell the window's focus (the web), the focus of the pass's
-    /// input stands for it. A window that has run no pass is not focused. A memoized view that read it runs again when
-    /// the focus of the window the view is in changes, and not for another window's: read another window's focus outside
-    /// the view and pass it in.
+    /// Whether `viewport`'s window has OS focus, as it last reported. It needs no window position, unlike
+    /// [`facts`](Self::facts). Where the platform does not tell the window's focus (the web), the focus of the window's
+    /// last input stands for it. A window that has reported nothing yet is not focused; one the OS reports focused is,
+    /// also before its first pass. A memoized view that read it runs again when the focus of the window the view is in
+    /// changes, and not for another window's: read another window's focus outside the view and pass it in.
     pub fn focused(&self, viewport: ViewportId) -> bool {
         replay::note_input(&self.ctx, inputs::Input::Shell);
         let facts = PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.facts).flatten();

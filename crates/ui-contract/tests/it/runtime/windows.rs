@@ -7843,7 +7843,7 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     let focused = |on| ViewportInfo { focused: Some(on), ..ViewportInfo::default() };
     windows.root_info(focused(false));
     windows.child_info(focused(true));
-    assert!(!host.focused(child()), "a window that has run no pass has no focus");
+    assert!(!host.focused(child()), "a window that has reported nothing yet is not focused");
     for _ in 0..2 {
         frame();
     }
