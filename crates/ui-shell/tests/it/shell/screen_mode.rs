@@ -17,6 +17,7 @@ use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::windows::{Out, Windows};
 use egui::{Event, Key, Modifiers, Pos2, Rect, ViewportCommand, ViewportId, ViewportInfo};
 use std::sync::Arc;
+use std::time::Duration;
 
 const WINDOW: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(800.0, 600.0) };
 const SETTLED_FRAMES: usize = 3;
@@ -175,11 +176,10 @@ fn an_os_exit_after_an_unreported_exit_of_the_shell_is_followed_after_a_wait() {
     let (windows, mut mode) = in_full_screen_on_wayland();
     toggle(&windows, &mut mode);
     settle(&windows, &mut mode);
-    let settled = frame(&windows, &mut mode).root_repaint;
     windows.root_info(unplaced(false));
     let waiting = frame(&windows, &mut mode);
     assert_eq!((mode, screen_commands(&waiting)), (ScreenMode::FullScreen, vec![]), "the window may be on its way back");
-    assert!(waiting.root_repaint < settled, "an idle window wakes to end the wait: {:?}", waiting.root_repaint);
+    assert!(waiting.root_repaint < Duration::MAX, "an idle window wakes to end the wait");
     let mut sent = Vec::new();
     for _ in 0..LATER_FRAMES {
         sent.extend(screen_commands(&frame(&windows, &mut mode)));
@@ -200,14 +200,17 @@ fn an_os_exit_after_an_unreported_exit_of_the_shell_is_followed_after_a_wait() {
 }
 
 /// A window that stayed in full screen longer than the wait does not report the shell's exit any more, so the window
-/// system's own exit is followed at once.
+/// system's own exit is followed at once. An idle window wakes once to forget it.
 #[trial]
 fn an_unreported_exit_of_the_shell_is_forgotten_in_full_screen() {
     let (windows, mut mode) = in_full_screen_on_wayland();
     toggle(&windows, &mut mode);
+    settle(&windows, &mut mode);
+    assert!(frame(&windows, &mut mode).root_repaint < Duration::MAX, "the shell asks for the pass that forgets the exit");
     for _ in 0..LATER_FRAMES {
         frame(&windows, &mut mode);
     }
+    assert_eq!(frame(&windows, &mut mode).root_repaint, Duration::MAX, "and for none after it");
     windows.root_info(unplaced(false));
     frame(&windows, &mut mode);
     assert_eq!(mode, ScreenMode::Standard);
