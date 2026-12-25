@@ -733,6 +733,33 @@ mod tests {
         paths
     }
 
+    /// Round joins reach every point closer than the offset to a closed path, and no other.
+    #[test]
+    fn a_round_stroke_covers_the_points_within_its_reach() {
+        let mut rng = Lcg(11);
+        let (mut near, mut far) = (0, 0);
+        for mut path in offset_inputs() {
+            path.subpaths.retain(|s| s.anchors.len() > 1);
+            path.subpaths.iter_mut().for_each(|s| s.closed = true);
+            let segs = boxed_segments(&path.to_bezpath());
+            let Some(bounds) = segs.iter().map(|(b, _)| *b).reduce(|a, b| a.union(b)) else { continue };
+            let stroked = Stroked::new(&path.subpaths, Join::Round, 4.0);
+            for r in [0.05, 1.0, 5.0, 60.0] {
+                for _ in 0..200 {
+                    let around = bounds.inflate(r, r);
+                    let p = kurbo::Point::new(around.x0 + rng.next() * around.width(), around.y0 + rng.next() * around.height());
+                    // Points at the edge of the reach are left to rounding.
+                    let [inside, outside] = [r * (1.0 - 1e-6) - 1e-6, r * (1.0 + 1e-6) + 1e-6].map(|r| any_within_by_scan(&segs, p, r));
+                    if inside == outside {
+                        assert_eq!(stroked.covers(p, r), inside, "{p:?} within {r} of {path:?}");
+                        if inside { near += 1 } else { far += 1 }
+                    }
+                }
+            }
+        }
+        assert!(near > 1000 && far > 1000, "{near} {far}");
+    }
+
     #[test]
     fn offsets_with_the_tree_are_identical_to_offsets_with_the_scan() {
         let (mut checks, mut hits, mut misses) = (0, 0, 0);
