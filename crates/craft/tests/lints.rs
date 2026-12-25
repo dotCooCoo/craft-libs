@@ -5,6 +5,9 @@ use super::common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use syn::punctuated::Punctuated;
+use syn::{Meta, Token};
+
 /// The lints that keep a crate from stopping the app on a file it can't read.
 const NO_PANIC: [&str; 6] =
     ["clippy::unwrap_used", "clippy::expect_used", "clippy::panic", "clippy::unimplemented", "clippy::todo", "clippy::unreachable"];
@@ -81,55 +84,33 @@ fn target_roots(manifest: &toml::Table, sources: &BTreeSet<String>) -> BTreeSet<
     roots
 }
 
-/// What follows the block comment that `source` starts with, past the comments nested in it. `None` when it doesn't end.
-fn after_block_comment(source: &str) -> Option<&str> {
-    let mut rest = source.strip_prefix("/*")?;
-    let mut depth = 1;
-    while depth > 0 {
-        let end = rest.find("*/")?;
-        match rest.find("/*").filter(|start| *start < end) {
-            Some(start) => {
-                depth += 1;
-                rest = &rest[start + 2..];
-            }
-            None => {
-                depth -= 1;
-                rest = &rest[end + 2..];
-            }
-        }
-    }
-    Some(rest)
+/// The arguments of `meta` when it is a list named `name`, as `deny(a, b)` is.
+fn arguments(meta: &Meta, name: &str) -> Option<Vec<Meta>> {
+    let list = meta.require_list().ok().filter(|list| list.path.is_ident(name))?;
+    Some(list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).unwrap().into_iter().collect())
 }
 
-/// The attributes of the crate root `source`, without their brackets and white space: the `#![...]` before its first
-/// item, past any comments.
-fn root_attributes(source: &str) -> Vec<String> {
-    let mut attributes = Vec::new();
-    let mut rest = source.trim_start();
-    loop {
-        let after = if rest.starts_with("//") {
-            rest.split_once('\n').map(|(_, after)| after)
-        } else if rest.starts_with("/*") {
-            after_block_comment(rest)
-        } else {
-            rest.strip_prefix("#![").and_then(|attribute| attribute.split_once("]\n")).map(|(attribute, after)| {
-                attributes.push(attribute.split_whitespace().collect());
-                after
-            })
-        };
-        let Some(after) = after else { return attributes };
-        rest = after.trim_start();
-    }
+/// Whether the attribute `meta` denies every lint of [`NO_PANIC`].
+fn denies_every_lint(meta: &Meta) -> bool {
+    let name = |lint: &Meta| Vec::from_iter(lint.path().segments.iter().map(|part| part.ident.to_string())).join("::");
+    arguments(meta, "deny").is_some_and(|lints| {
+        let denied: Vec<_> = lints.iter().map(name).collect();
+        NO_PANIC.iter().all(|lint| denied.iter().any(|denied| denied == lint))
+    })
+}
+
+/// Whether `condition` is `not(test)`.
+fn is_not_test(condition: &Meta) -> bool {
+    arguments(condition, "not").is_some_and(|inner| matches!(&inner[..], [Meta::Path(path)] if path.is_ident("test")))
 }
 
 /// Whether the crate root `source` denies every lint of [`NO_PANIC`], outside its tests at least.
 fn denies_panics(source: &str) -> bool {
-    // A checkout on Windows can end the lines of a Rust source with CR LF.
-    root_attributes(&source.replace("\r\n", "\n")).iter().any(|attribute| {
-        attribute
-            .strip_prefix("deny(")
-            .or_else(|| attribute.strip_prefix("cfg_attr(not(test),deny("))
-            .is_some_and(|lints| NO_PANIC.iter().all(|lint| lints.trim_end_matches(')').split(',').any(|denied| denied == *lint)))
+    syn::parse_file(source).unwrap().attrs.iter().any(|attribute| {
+        let outside_tests = arguments(&attribute.meta, "cfg_attr").is_some_and(|given| {
+            given.split_first().is_some_and(|(condition, attributes)| is_not_test(condition) && attributes.iter().any(denies_every_lint))
+        });
+        outside_tests || denies_every_lint(&attribute.meta)
     })
 }
 
@@ -188,6 +169,10 @@ fn a_crate_root_denies_panics_only_with_every_lint() {
     assert!(denies_panics(&format!("/* A /* nested */ note. */\n#![deny({all})]\n")), "a nested comment ends with its outer one");
     assert!(!denies_panics(&format!("#[cfg(test)]\nmod tests {{\n    #![deny({all})]\n}}\n")), "a module's attribute is its own");
     assert!(!denies_panics(&format!("#![warn({all})]\n")), "a warning denies nothing");
+    assert!(denies_panics(&format!("#![deny({all})] // A note.\n")), "a comment after the attribute");
+    assert!(denies_panics(&format!("#![forbid(unsafe_code)] #![deny({all})]")), "the second attribute of a last line");
+    assert!(!denies_panics(&format!("#![doc = r#\"x]\n#![deny({all})]\n\"#]\n")), "a string denies nothing");
+    assert!(!denies_panics(&format!("#![cfg_attr(test, deny({all}))]\n")), "a denial in the tests alone");
 }
 
 /// Cargo can't override one workspace lint, so a crate that needs `unsafe` copies the table. A lint added to the

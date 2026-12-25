@@ -15,6 +15,10 @@ reads-every-member = true
 [lints]
 workspace = true
 
+# Above `[dependencies]`: the facade test adds a new crate's line right before `[features]`.
+[dev-dependencies]
+syn = { version = "2", features = ["full"] }
+
 [dependencies]
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
