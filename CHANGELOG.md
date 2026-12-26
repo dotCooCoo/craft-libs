@@ -2009,6 +2009,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockSpot::Row` (constructor `DockSpot::row`), `docking::frame::row_bands`, `register_row_band` and `RowBand`, and the
   constructor `DockPlacement::split_sized`.
 
+### craft-ui-canvas: an app can snap the rulers' zero point itself
+
+- `Rulers::origin_snap` takes a function from the point where a corner drag would put the zero point to the point to
+  use. The cross hairs, the X and Y readout, the ticks and `RulersOutput::zero` all have that point in the same pass. It
+  is for an app whose snap targets are not in the canvas's `Snap`.
+- Shift counts the ticks it snaps a corner drag to from where the drag began. When Shift was pressed after the canvas's
+  `Snap` had moved the zero point off the ticks, the drag kept that offset.
+
 ### craft-ui-canvas: the canvas rulers can report a double press on a strip
 
 - `Rulers::double_press_guide(false)` turns off the guide a double press on a ruler strip places.

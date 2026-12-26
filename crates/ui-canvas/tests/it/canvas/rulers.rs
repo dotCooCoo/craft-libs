@@ -743,6 +743,117 @@ fn a_corner_drag_the_host_cancelled_lands_nothing_at_its_release() {
     assert_eq!(*zero.borrow(), host, "the release after the host's change leaves the zero point where the host put it");
 }
 
+/// How far [`offset_canvas`]'s own snapping moves the zero point, in document units, off the rulers' ticks; the view
+/// shows them at 100%.
+const SNAPPED_BY: Vec2 = Vec2::new(37.25, 28.75);
+
+/// A canvas whose rulers edit `zero` and snap it [`SNAPPED_BY`] off where it would land, with the canvas's rect and how
+/// often that snapping was asked.
+fn offset_canvas(zero: &Rc<RefCell<Point>>) -> (Fixture, Rect, Rc<Cell<usize>>) {
+    let (rect, asked) = (Rc::new(Cell::new(Rect::NOTHING)), Rc::new(Cell::new(0)));
+    let (shown_zero, shown_rect, count) = (Rc::clone(zero), Rc::clone(&rect), Rc::clone(&asked));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        shown_rect.set(room);
+        let view = CanvasView::new(room, Point::new(f64::from(room.center().x), f64::from(room.center().y)), 1.0);
+        let snap = |at: Point| {
+            count.set(count.get() + 1);
+            Point::new(at.x + f64::from(SNAPPED_BY.x), at.y + f64::from(SNAPPED_BY.y))
+        };
+        let mut zero = shown_zero.borrow_mut();
+        let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero)).origin_snap(&snap);
+        Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |_, _| {});
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    (fixture, rect.get(), asked)
+}
+
+/// The app's own snapping moves the cross hairs in the pass that moves the pointer, and the release lands on the point
+/// they show. Over the corner the zero point is back at its start and the snapping is not asked.
+#[trial]
+fn the_apps_origin_snap_moves_the_cross_hairs_and_the_landing() {
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let (mut fixture, canvas, asked) = offset_canvas(&zero);
+    let (from, to) = (canvas.min + Vec2::splat(4.0), canvas.center());
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    assert_eq!(asked.get(), 0, "a press is no drag");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
+    let lines: Vec<[Pos2; 2]> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, .. } => Some(*points),
+            Shape::Path(path) => <[Pos2; 2]>::try_from(path.points.as_slice()).ok(),
+            _ => None,
+        })
+        .collect();
+    let upright = |x: f32| lines.iter().any(|[a, b]| (a.x - x).abs() < 1.0 && (b.x - x).abs() < 1.0 && (a.y - b.y).abs() > canvas.height() / 2.0);
+    let level = |y: f32| lines.iter().any(|[a, b]| (a.y - y).abs() < 1.0 && (b.y - y).abs() < 1.0 && (a.x - b.x).abs() > canvas.width() / 2.0);
+    let snapped = to + SNAPPED_BY;
+    assert!(upright(snapped.x) && level(snapped.y), "the cross hairs meet at the snapped point: {lines:?}");
+    assert!(!upright(to.x) && !level(to.y), "none stays at the pointer: {lines:?}");
+    let shown = *zero.borrow();
+
+    let before = asked.get();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    assert_eq!((*zero.borrow(), asked.get()), (Point::ZERO, before), "over the corner the zero point is back at its start");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
+    fixture.frame(vec![craft_ui::testing::pointer::release(to)]);
+    fixture.settle();
+    assert_ne!(shown, Point::ZERO);
+    assert_eq!(*zero.borrow(), shown, "the release lands where the cross hairs met");
+}
+
+/// Where a corner drag with Shift held lands the zero point, `by` off the canvas's middle first when given and then
+/// released in the middle.
+fn shift_drag_landing(by: Option<Vec2>) -> Point {
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let (mut fixture, canvas, _) = offset_canvas(&zero);
+    let (from, to) = (canvas.min + Vec2::splat(4.0), canvas.center());
+    fixture.hold(egui::Modifiers::SHIFT);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    for at in by.map(|by| to + by).into_iter().chain([to]) {
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+    }
+    fixture.frame(vec![craft_ui::testing::pointer::release(to)]);
+    fixture.settle();
+    *zero.borrow()
+}
+
+/// Shift counts the ticks from where the drag began, so a zero point the app snapped off them on the way does not move
+/// the later ones.
+#[trial]
+fn shift_keeps_its_ticks_after_the_apps_origin_snap_moved_the_zero_point() {
+    let straight = shift_drag_landing(None);
+    assert_ne!(straight, Point::ZERO);
+    assert_eq!(shift_drag_landing(Some(Vec2::new(60.0, 20.0))), straight);
+}
+
+/// A drag whose edit the host cancelled asks the app's snapping no more, so nothing the app shows for it stays.
+#[trial]
+fn a_cancelled_corner_drag_does_not_ask_the_apps_origin_snap() {
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let (mut fixture, canvas, asked) = offset_canvas(&zero);
+    let (from, to) = (canvas.min + Vec2::splat(4.0), canvas.center());
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
+    fixture.settle();
+    let host = Point::new(-5.0, -5.0);
+    *zero.borrow_mut() = host;
+    // The pass that finds the host's change cancels the edit.
+    fixture.frame(vec![]);
+    let before = asked.get();
+    assert_ne!(before, 0, "the running drag asked");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(to + Vec2::splat(10.0))]);
+    fixture.frame(vec![craft_ui::testing::pointer::release(to + Vec2::splat(10.0))]);
+    fixture.settle();
+    assert_eq!(asked.get(), before, "the cancelled drag does not");
+    assert_eq!(*zero.borrow(), host);
+}
+
 /// The strokes of the vertical cross hair that a corner drag shows in `mode` and `contrast`, in paint order, and the
 /// colour of the pasteboard under them.
 fn cross_hair_strokes(mode: craft_theme::Mode, contrast: craft_theme::Contrast) -> (Vec<Color32>, craft_theme::Rgba) {
