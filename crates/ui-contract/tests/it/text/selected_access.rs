@@ -2952,9 +2952,10 @@ fn a_refused_commit_after_a_cleared_composition_keeps_the_selected_text() {
     }
 }
 
-/// A replacement that is refused while text is composed over a selection keeps the selected text.
+/// A replacement that is refused ends the composition it came in, and the commit the input method still sends for that
+/// composition does not touch the selected text.
 #[trial]
-fn text_committed_after_a_replacement_a_utf16_budget_refuses_replaces_the_selection() {
+fn a_late_commit_of_a_composition_a_refused_replacement_ended_changes_nothing() {
     let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
     *value.borrow_mut() = "abc".into();
     fixture.settle();
@@ -2963,7 +2964,7 @@ fn text_committed_after_a_replacement_a_utf16_budget_refuses_replaces_the_select
     fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "Y".into(), active_range_chars: None })]).settle();
     fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("\u{1F600}"))).settle();
     fixture.frame(vec![Event::Ime(egui::ImeEvent::Commit("Y".into()))]).settle();
-    assert_eq!(&*value.borrow(), "Yc", "the text committed next replaces the selection");
+    assert_eq!(&*value.borrow(), "abc", "the composition had ended");
 }
 
 /// A selection request between a composition and its refused commit already recorded the composing text, which the
