@@ -331,10 +331,18 @@ impl<W: TransformWarp> TransformSession<W> {
         self.before.as_ref().unwrap_or(&self.draft).reading()
     }
 
+    /// How the fields and [`parts`](Self::parts) read the draft: a rectangle's half turn only with the
+    /// [paired readout](Self::paired_quarter_turn_readout); a leaned or distorted box reads its corners either way.
+    fn shown_reading(&self) -> Reading {
+        let mut reading = self.draft.reading();
+        reading.half_turn &= self.paired_quarter_turn_readout || !self.draft.state.is_square_cornered();
+        reading
+    }
+
     /// The row the fields edit.
     pub(super) fn row(&self) -> TransformRow {
         let mut row = TransformRow::new(self.draft.state, self.draft.skew_v);
-        (row.half_turn_scales, row.typed) = (self.draft.half_turn_scales, self.draft.typed_reading);
+        (row.half_turn_scales, row.typed) = (self.shown_reading().half_turn, self.draft.typed_reading);
         row
     }
 
@@ -414,7 +422,7 @@ impl<W: TransformWarp> TransformSession<W> {
     /// What the W, H, angle and skew fields read: factors and degrees. A leaned or distorted box reads from its corners
     /// after a drag ([`BoxState::reading_after`]), else as the fields were typed.
     pub fn parts(&self) -> Parts {
-        self.draft.state.parts_read(self.draft.frame, self.draft.reading())
+        self.draft.state.parts_read(self.draft.frame, self.shown_reading())
     }
 
     /// The current mode.

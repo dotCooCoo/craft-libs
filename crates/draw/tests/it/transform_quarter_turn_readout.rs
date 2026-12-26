@@ -257,3 +257,17 @@ fn a_flip_after_a_typed_skew_on_a_pair_reads_the_corners() {
     let [w, height, angle] = readout(&h);
     assert!((w - 100.0).abs() < 0.01 && (height + 100.0).abs() < 0.01 && angle.abs() < 0.01, "{w} {height} {angle}");
 }
+/// A negative size typed on a box turned past a quarter turn keeps its typed half-turn reading only with the opt-in:
+/// a default session reads the geometric decomposition, in the bar and in `parts`.
+#[trial]
+fn a_default_session_reads_a_mirrored_rectangle_geometrically() {
+    let mut h = host(false);
+    type_into(&mut h, "Angle", "120");
+    type_into(&mut h, "Width", "-50");
+    let raw = h.session.borrow().state().parts(FRAME, 0.0);
+    for (got, want) in readout(&h).into_iter().zip([raw.w * 100.0, raw.h * 100.0, raw.angle]) {
+        assert!((got - want).abs() < 0.01, "{got}/{want}");
+    }
+    let parts = h.session.borrow().parts();
+    assert!((parts.w - raw.w).abs() < 1e-9 && (parts.h - raw.h).abs() < 1e-9 && (parts.angle - raw.angle).abs() < 1e-9, "{parts:?}");
+}
