@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
     COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
-    THREAD_JOBS, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    THREAD_JOBS, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -25,7 +25,14 @@ const RULES: [(&str, &str, &[usize]); 11] = [
     (NAME_COUNT, "name-count.rs", &[8, 19, 20, 26, 28, 37, 39, 40, 42, 52, 54, 58, 66, 68, 73, 75]),
     (VISIBLE_CENTER, "visible-center.rs", &[11, 20, 25, 27, 28, 29, 30, 31, 33, 35, 42, 44, 46, 48, 50, 52]),
     (WINDOW_OS, "window-os.rs", &[6, 15, 22, 29, 54, 70, 79, 88, 105, 113, 123]),
-    (WHEEL_FOCUS, "wheel-focus.rs", &[10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191]),
+    (
+        WHEEL_FOCUS,
+        "wheel-focus.rs",
+        &[
+            10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191, 201, 216, 227, 237, 251, 261, 270, 273, 294, 297, 301, 324, 328, 332, 346,
+            351, 356, 372, 383, 393, 396, 417, 436, 441,
+        ],
+    ),
 ];
 
 fn fixture(dir: &str, name: &str) -> String {
@@ -68,6 +75,13 @@ fn a_root_that_sends_the_wheel_by_the_pointer_passes() {
     assert_eq!(hits(&src.replace(".pointer_scoped_field_wheel(true)", ""), &[]), [(WHEEL_FOCUS, 8)]);
     assert_eq!(hits(&src.replace("(true)", "(false)"), &[]), [(WHEEL_FOCUS, 8)]);
     assert_eq!(hits(&src.replace("(true)", "(pointer_scoped)"), &[]), []);
+}
+
+#[test]
+fn a_root_that_sends_the_wheel_by_the_pointer_covers_its_own_tests() {
+    let src = fixture("reject", "wheel-focus-by-pointer.rs");
+    assert_eq!(hits(&src, &[]), [(WHEEL_FOCUS, 19)]);
+    assert_eq!(hits(&src.replace("= scoped()", "= mount(Rig::scoped)"), &[]), [(WHEEL_FOCUS, 19)]);
 }
 
 #[test]
@@ -321,6 +335,18 @@ fn a_held_folder_marker_needs_a_reason() {
     let src = |marker: &str| format!("fn f(held: &Dir) {{\n    {marker}\n    std::fs::read(held.path().join(\"a\"));\n}}\n");
     assert_eq!(hits_at(OWN, &src("// test/held-folder: allow(the system reads fonts by path)")), []);
     assert_eq!(hits_at(OWN, &src("// test/held-folder: allow()")), [(TEST_MARKER, 2), (HELD_FOLDER, 3)]);
+}
+
+/// The rule reads code outside tests, except that of `craft_atomic` itself.
+#[test]
+fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "unflushed.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), [9, 13, 23, 29, 34, 35, 40, 45, 46, 47].map(|line| (UNFLUSHED, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    assert_eq!(found("reject", "crates/atomic/src/lib.rs"), []);
+    assert_eq!(hits(&fixture("reject", "unflushed.rs"), &[]), []);
 }
 
 #[test]
