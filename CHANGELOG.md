@@ -117,6 +117,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `Wheel::touch_center` is the middle of a touch's fingers.
 - `PageView` ignores `trackpad_rotate`: its pages do not turn.
 
+### craft-color-ui: a hue picked with no color set is that color, not black
+
+- `ColorWheel`, `ColorArea` and `ColorStrip` with a mixed value start from pure red. A click on the ring or the hue strip
+  gives the hue at full saturation and brightness, where it gave black. The fields and strips of the HSB, Lab and OKLCH
+  modes, some of which were drawn black, show the colors a pick gives. The RGB modes start from black, as before.
+
 ### craft-theme: text contrast counts the alpha of a translucent color
 
 - `ensure_contrast` measures a translucent color as it shows over its background. One that is too faint there
