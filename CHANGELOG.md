@@ -180,6 +180,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A window that closes in a discarded pass counts as closed at the end of the pass that takes its place. Apps change
   nothing.
 
+### craft-behavior, craft-ui-contract: an app can draw its own pointers
+
+- `PaintedCursor::drawn` shows an app icon as the whole pointer: its dark parts in the mark color, its white parts in the
+  halo's color and nothing added round it, in a box of the size the app names, from 1 to 256 points wide.
+  `PaintedCursor::drawn_beside` draws the library's own crosshair or arrow on top of an icon's marks.
+- `PointerGlyph::HollowArrow` is the hollow arrow for those marks and for `PaintedCursor::pointer_tool`.
+- `HandPointers` in `RootEnv::values` replaces the library's open and closed hand with two app icons, in the view tools
+  too. Apps that set none keep the library's hand.
+
 ### craft-ui-contract: a held key toggles something in a list once
 
 - The key of a toggle column (`ToggleColumn::key`, and so `LayersPanel::lock_key` and `visibility_key`) flips its column
