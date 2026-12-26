@@ -3449,7 +3449,7 @@ fn each_palettes_popovers_keep_their_order_when_the_app_regains_focus() {
         popovers.push(popup.expect("the next popover shows in a window"));
     }
     let check_order = |when| {
-        for (palette, pair) in palettes.into_iter().zip(popovers.chunks_exact(2)) {
+        for (palette, pair) in palettes.into_iter().zip(popovers.as_chunks::<2>().0) {
             assert!(windows.in_front(pair[0], palette) && windows.in_front(pair[1], pair[0]), "{when}: both popovers are in order above {palette:?}");
         }
     };
