@@ -17,6 +17,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FullWindowCanvas::cancel` ends the gesture on a full-window canvas, with the momentary tools the canvas keeps. An app
   that calls `ToolHost::cancel` with the id of a `FullWindowCanvas` should call it instead.
 
+### craft-ui-contract: right-to-left text keeps its first letter at the right edge
+
+- In a right-to-left interface, text as wide as its column could lose its first letter at the right edge: the longest
+  form label lost its alef, and wrapped captions lost the edge of a letter. Such a line now starts a pixel or two further
+  left, inside the edge, and shows both ends wherever the pixels of its column hold them. A line without right-to-left
+  letters moves only as far as its own first letter allows. The measured size stays the same. Apps change nothing.
+
+### craft-suite-account, craft-atomic: a lock file is not opened through a link
+
+- A symbolic link in place of a lock file is refused, so the file it names is neither opened nor created. The account
+  store sets its lock file's length on every change, and through a link that cut the linked file to 64 bytes or fewer.
+  A lock file that is a hard link still locks, and its length stays as it is.
+- `craft_atomic::open_lock_file` and `open_lock_file_with` open a lock file this way, and `is_only_name` tells whether
+  an open file is the one at a path and has no second name. craft-ai, craft-artcraft-account, craft-asr, craft-flags,
+  craft-font-store, craft-ipc, craft-media-catalog, craft-pcraft-bundle, craft-platform, craft-settings,
+  craft-theme-store and craft-xtask open their lock files with them.
+- On Unix, craft-ipc sets the mode of its lock file through the open file, and refuses one that is a hard link.
+- `adopt_legacy_recovery` returns the new folder when a link is in place of `recovery-migration.lock`, since an earlier
+  version can hold its lock through that link and still move the old folder.
+
 ### craft-ui-contract: a web page's screen reader hears which popup a control opens
 
 - The web build's accessibility elements carry `aria-haspopup` with the kind of popup (menu, listbox, tree, grid or
@@ -438,6 +458,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
   that file gives.
 
+### craft-ai-core: the days and times of the history are worked out with jiff instead of chrono
+
+- `Day::to_days`, `Day::from_days` and the functions of `history::report` that give a day or a time find the day with
+  jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They return the same values and text as before, the CSV
+  export included, and the public API is the same.
+
 ### craft-doc-binary: the dates of a `.doc` are worked out with jiff instead of chrono
 
 - `read` and `write` convert the creation and save times of a document and the times of its tracked changes with jiff,
@@ -599,6 +625,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
+
+### craft-draw: Shift keeps a dragged path segment straight
+
+- With Shift held, a segment dragged under `BezierOverlay` moves along an axis when the drag is less than 30° from it,
+  and along a 45° diagonal otherwise, as an anchor does. It followed the pointer before.
 
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
@@ -1659,6 +1690,17 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `WindowSpec::owned` applies to a document window at the palette level too.
 - A native dialog (`craft-dialogs`) blocks the other windows of its parent on Windows while it is open. Before, a click on
   a window beside it brought that window in front of the dialog.
+
+### craft-ui-contract: AltGr counts as Ctrl+Alt for shortcuts on Windows
+
+- On a Windows layout with AltGr, a key pressed with AltGr outside typing runs the command of Ctrl+Alt and that key, and
+  a shortcut recorder records that chord. Before, it ran the command of the bare key. Fields and document editors still
+  type the layout's characters with it. A symbol the layout types with AltGr is still the symbol's own key, for the
+  shortcut recorder too, while nothing binds the Ctrl+Alt chord.
+- On every platform, a window whose dialog or popup is shown in a window of its own now treats the focus leaving that
+  dialog or popup window as its own loss of focus, and lets go of the keys held at that moment. This applies when the
+  focus goes neither to the owning window nor to another such window of it, for example to another application. Before,
+  the owning window was not told.
 
 ### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
 
@@ -2722,7 +2764,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - `ArtboardOverlay`: under rules without `multi_select`, several selected boards have no handles. A drag of a label, the
   content or an edge of one of them moves them all. Every selected board is exposed as selected in the accessibility
-  tree, not only the active one.
+  tree, not only the active one. A resize that began stays followed to its release or cancel when the selection grows
+  to several boards before the press ends. It ends in `Cancel` when its board is locked, or the number of boards or the
+  name at its index changes, before then.
 
 ### craft-draw: a drag with a path tool keeps the cursor of its press
 
@@ -3702,6 +3746,13 @@ even when the embedding binary disables defaults.
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
 
+### craft-media: a media file opens without blocking on every Unix system
+
+- `FileReader` opens a file with `O_NONBLOCK` on every Unix system. It did so on Linux, Android, macOS, iOS and the BSDs
+  only: on another one, such as illumos or Solaris, a clip that a named pipe had replaced made the open wait for a
+  writer. It is now refused there too. The flag comes from `libc`, a new dependency on Unix. The public API is the same,
+  and apps change nothing.
+
 ### craft-media: the sample description an MP4 track decodes
 
 - `isobmff::Track::decoded_entry` is the sample description `Track::codec_params` describes: the first sample's,
@@ -4156,6 +4207,17 @@ Breaking (migrate as shown):
 - `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
 - Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
   could close the dialog with the value from before the edit.
+
+### craft-text: the style options can check typed values as a character style's options do
+
+- `TextStyleOptions::checked_entries()`: size and leading shown in points go down to 0.01 pt, automatic leading reads
+  "(Auto)" and takes a typed `Auto`, a typed tracking is rounded to a whole number, and Shift+Up and Shift+Down add ten to
+  a size as it is. `TextStyleOptionsOutput::out_of_range` and `invalid_size` report a clamped number and refused text for
+  the host's alerts. Without the call the editor is unchanged.
+- `NumberField::shift_adds_ten()`: Shift+Up and Shift+Down add ten steps without going to a multiple of ten first; every
+  other key steps as before.
+- An options bar's number field (`NumberField::bar_steps`) reads Ctrl from the arrow's own press, not from the modifiers
+  held when the pass ends. `Intents::take_pressed_move` (hidden from the docs) gives a move with its press's modifiers.
 
 ### craft-text: the style options editor can set kerning, case, position and Roman alignment
 
