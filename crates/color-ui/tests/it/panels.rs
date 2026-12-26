@@ -3071,16 +3071,19 @@ struct PlainDrag(PlainColor);
 
 const PLAIN_SWATCHES: [(&str, PlainColor); 3] = [("None", PlainColor::None), ("Black", PlainColor::Black), ("White", PlainColor::White)];
 
-/// Shows the guide with the test's state and collects plain swatch clicks. White drags nothing.
+/// Shows the guide in a panel's body with the test's state and collects plain swatch clicks. White drags nothing.
 fn plain_guide(state: &Rc<RefCell<(HarmonyPanelState, HarmonyPicked)>>, plain: &Rc<RefCell<Vec<PlainColor>>>) -> Fixture {
     let (held, seen) = (Rc::clone(state), Rc::clone(plain));
     Fixture::new(move |ui| {
         let mut held = held.borrow_mut();
         let (state, picked) = &mut *held;
-        let out = HarmonyPanel::new(Bind::bound(state), Bind::bound(picked), RED)
-            .plain_colors()
-            .plain_payload(|plain| (plain != PlainColor::White).then_some(PlainDrag(plain)))
-            .show(ui);
+        let shown = craft_ui::sections::Panel::new("Color Guide").show(ui, |ui, _| {
+            HarmonyPanel::new(Bind::bound(&mut *state), Bind::bound(&mut *picked), RED)
+                .plain_colors()
+                .plain_payload(|plain| (plain != PlainColor::White).then_some(PlainDrag(plain)))
+                .show(ui)
+        });
+        let Some(out) = shown.inner else { return };
         if let Some(plain) = out.plain {
             assert!(!out.set_base && out.chosen.is_none(), "a plain swatch click reports only the swatch");
             seen.borrow_mut().push(plain);
@@ -3181,7 +3184,7 @@ fn the_color_guides_plain_swatches_drag_the_hosts_payload() {
 /// apart from each other. A click still reaches them.
 #[trial]
 fn the_color_guides_plain_swatches_end_the_rules_row_or_take_their_own() {
-    for (scale, width, one_line) in [(1.0, 320.0, true), (1.0, 280.0, true), (1.0, 140.0, false), (2.0, 640.0, true)] {
+    for (scale, width, one_line) in [(1.0, 480.0, true), (1.0, 280.0, true), (1.0, 140.0, false), (2.0, 640.0, true)] {
         let state = Rc::new(RefCell::new((HarmonyPanelState::default(), HarmonyPicked::default())));
         let plain = Rc::new(RefCell::new(Vec::new()));
         let mut fixture = plain_guide(&state, &plain);
@@ -3200,6 +3203,7 @@ fn the_color_guides_plain_swatches_end_the_rules_row_or_take_their_own() {
             let swatch_gap = black.rect.left() - none.rect.right();
             assert!((rule_gap - swatch_gap).abs() <= 1.0, "Rule and the swatches have equal gaps at {width}: {rule_gap}, {swatch_gap}");
             assert!((white.rect.right() - strip.rect.right()).abs() <= 1.0, "White ends where the strip does at {width}");
+            assert!(width - white.rect.right() < white.rect.width(), "the row spans the panel at {width}: {:?}", white.rect);
         } else {
             assert!(rule.rect.bottom() < none.rect.top() && none.rect.bottom() < strip.rect.top(), "a row between the two at {width}");
         }
