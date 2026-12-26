@@ -80,7 +80,8 @@ pub enum WindowsTextCursor {
 
 /// The icons an app draws the hand with, open and closed, in place of the library's hand: every
 /// [`PaintedCursor::Hand`] and [`PaintedCursor::Grabbing`], a view tool's included, shows them as
-/// [`PaintedCursor::Drawn`] does. The default is the library's hand, which also shows for an icon that is missing. Set this in `RootEnv::values`.
+/// [`PaintedCursor::Drawn`] does. The default is the library's hand, which also shows
+/// for a missing icon, an invalid side or a hotspot outside the box. Set this in `RootEnv::values`.
 #[derive(Clone, Debug, Default, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 pub struct HandPointers {
     /// The open and the closed hand.

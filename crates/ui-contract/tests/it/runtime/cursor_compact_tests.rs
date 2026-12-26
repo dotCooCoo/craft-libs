@@ -291,6 +291,8 @@ fn a_painted_compact_cursor_lies_on_the_windows_pixels() {
 /// A mark on its own white ground, below and right of the point (14, 14) of a 48-unit box, and the same mark hollow.
 const MARK: &str = concat!("zz_i25678_", "mark");
 const HOLLOW_MARK: &str = concat!("zz_i25678_", "hollow_mark");
+/// A black square that fills its box.
+const WHOLE_BOX: &str = concat!("zz_i25678_", "whole_box");
 const DRAWN_ICONS: craft_ui::primitives::AppIcons = craft_ui::primitives::AppIcons::new(
     "i25678-drawn-pointers",
     None,
@@ -305,6 +307,7 @@ const DRAWN_ICONS: craft_ui::primitives::AppIcons = craft_ui::primitives::AppIco
             b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\">\
 <path d=\"M30 30H42V42H30Z\" fill=\"#000\"/><path d=\"M33 33H39V39H33Z\" fill=\"#fff\"/></svg>",
         ),
+        (WHOLE_BOX, b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\"><path d=\"M0 0H48V48H0Z\" fill=\"#000\"/></svg>"),
     ],
 );
 const DRAWN_SIDE: f32 = 48.0;
@@ -344,16 +347,37 @@ fn a_drawn_pointer_is_its_icon_with_nothing_added() {
 #[trial]
 fn an_unusable_drawn_pointer_falls_back_to_the_solid_arrow() {
     craft_ui::primitives::register_app_icons(&DRAWN_ICONS);
-    let image = |cursor: &PaintedCursor| image_of(&linux(), 1.0, root(ToolCursorSize::Compact), cursor);
-    let arrow = image(&PaintedCursor::arrow(false));
     let missing = PaintedCursor::drawn(IconId::new(concat!("zz_i25678_", "none")), DRAWN_SIDE, DRAWN_HOTSPOT);
-    assert!(image(&missing) == arrow, "a missing icon");
-    let plain = image(&PaintedCursor::Crosshair);
-    for side in [0.0, -48.0, 1.0e-40, 0.5, f32::NAN, f32::INFINITY, 257.0, 1.0e6] {
-        let standalone = PaintedCursor::drawn(IconId::new(MARK), side, DRAWN_HOTSPOT);
-        assert!(image(&standalone) == arrow, "a box of {side}");
-        let with = image(&PaintedCursor::drawn_beside(PointerGlyph::Crosshair, IconId::new(MARK), side, DRAWN_HOTSPOT));
-        assert_eq!(reach(&plain), reach(&with), "a box of {side}");
+    let sides = [0.0, -48.0, 1.0e-40, 0.5, 7.9, f32::NAN, f32::INFINITY, 256.1, 1.0e6].map(|side| (side, Vec2::ZERO));
+    let hotspots = [Vec2::splat(1.0e6), Vec2::new(-1.0, 14.0), Vec2::new(14.0, 48.1), Vec2::new(f32::NAN, 14.0)].map(|at| (DRAWN_SIDE, at));
+    for (size, scale) in [(ToolCursorSize::Standard, 1.0), (ToolCursorSize::Compact, 1.0), (ToolCursorSize::Compact, 2.0)] {
+        let image = |cursor: &PaintedCursor| image_of(&linux(), scale, root(size), cursor);
+        let (arrow, plain) = (image(&PaintedCursor::arrow(false)), image(&PaintedCursor::Crosshair));
+        assert!(image(&missing) == arrow, "{size:?} at {scale}: a missing icon");
+        for (side, hotspot) in sides.into_iter().chain(hotspots) {
+            let standalone = PaintedCursor::drawn(IconId::new(MARK), side, hotspot);
+            assert!(image(&standalone) == arrow, "{size:?} at {scale}: a box of {side} with the hotspot {hotspot:?}");
+            let with = image(&PaintedCursor::drawn_beside(PointerGlyph::Crosshair, IconId::new(MARK), side, hotspot));
+            assert_eq!(reach(&plain), reach(&with), "{size:?} at {scale}: a box of {side} with the hotspot {hotspot:?}");
+        }
+    }
+}
+
+/// The smallest box is drawn, with the hotspot on either corner of it, and no larger compact than standard.
+#[trial]
+fn the_smallest_drawn_pointer_is_no_larger_when_compact() {
+    craft_ui::primitives::register_app_icons(&DRAWN_ICONS);
+    for hotspot in [Vec2::ZERO, Vec2::splat(8.0)] {
+        for scale in SCALES {
+            let cursor = PaintedCursor::drawn(IconId::new(WHOLE_BOX), 8.0, hotspot);
+            let [standard, compact] = [ToolCursorSize::Standard, ToolCursorSize::Compact].map(|size| {
+                let image = image_of(&linux(), scale, root(size), &cursor);
+                assert!(image != image_of(&linux(), scale, root(size), &PaintedCursor::arrow(false)), "{size:?} at {scale}: the icon shows");
+                let [left, up, right, down] = reach(&image);
+                (right + left, down + up)
+            });
+            assert!(compact.0 <= standard.0 && compact.1 <= standard.1, "{hotspot:?} at {scale}: {compact:?} is over {standard:?}");
+        }
     }
 }
 

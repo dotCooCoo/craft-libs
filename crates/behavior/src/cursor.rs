@@ -341,15 +341,15 @@ pub enum PaintedCursor {
     /// halo's color, with no halo added round it. The white lies under the whole drawing, so draw a dark part on a white
     /// one; an icon with a single ink takes the mark color. The icon brings its own outline and never flips with the reading
     /// direction. With a `pointer`, the icon is only the marks beside that pointer, which goes on top.
-    /// A missing icon, invalid side or non-finite hotspot leaves the supplied pointer by itself, or shows a solid arrow
-    /// if no pointer was supplied.
+    /// A missing icon, an invalid side or a hotspot outside the box leaves the supplied pointer by itself, or shows a solid
+    /// arrow if no pointer was supplied.
     #[non_exhaustive]
     Drawn {
         /// The icon.
         icon: IconId,
-        /// The side of the icon's square box, in points. A valid side is at least 1 and at most 256.
+        /// The side of the icon's square box, in points. A valid side is at least 8 and at most 256.
         side: f32,
-        /// The point of the box that sits on the pointer, in points from its top left.
+        /// The point of the box that sits on the pointer, in points from its top left. It lies in the box or on its edge.
         hotspot: Vec2,
         /// The pointer the icon's marks belong to, its own point on the hotspot.
         pointer: Option<PointerGlyph>,

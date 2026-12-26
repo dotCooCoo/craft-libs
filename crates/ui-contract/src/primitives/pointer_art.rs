@@ -776,12 +776,13 @@ fn icon_on_halo(pen: &Pen, rect: Rect, icon: SvgIcon) {
     pen.push(Mark::Icon(rect, marks.unwrap_or(icon), pen.fill));
 }
 
-/// The widest box an app's own pointer is drawn in, in points: a wider one costs a texture of the window's size.
-const MAX_DRAWN_SIDE: f32 = 256.0;
+/// The sides of the box an app's own pointer is drawn in, in points. In a smaller one a compact icon would end up at the
+/// least size it is drawn at, larger than the standard one, and a wider one costs a texture of the window's size.
+const DRAWN_SIDES: std::ops::RangeInclusive<f32> = 8.0..=256.0;
 
-/// Whether an app's own pointer can be drawn in a box of `side` points with `hotspot` on the pointer.
+/// Whether an app's own pointer can be drawn in a box of `side` points with the box's point `hotspot` on the pointer.
 fn drawable(side: f32, hotspot: Vec2) -> bool {
-    (1.0..=MAX_DRAWN_SIDE).contains(&side) && hotspot.is_finite()
+    DRAWN_SIDES.contains(&side) && Rect::from_min_size(Pos2::ZERO, Vec2::splat(side)).contains(hotspot.to_pos2())
 }
 
 fn drawn_is_usable(env: &Env, cursor: &PaintedCursor) -> bool {
