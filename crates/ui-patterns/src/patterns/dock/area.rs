@@ -14,7 +14,7 @@ use crate::docking::stack::{StackSection, StackSections, section_heights};
 use crate::docking::tree::FrameRules;
 use crate::docking::{
     Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, forget_flyouts, native, open_requests,
-    place_flyouts,
+    place_flyouts, released_in_place,
 };
 use crate::docking::{
     ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
@@ -3171,11 +3171,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             drag::amend::<GroupDrag<P>>(&ctx, |drag| (drag.source, drag.fitted) = (Some(size), stepped));
         }
         // A tear-off inside the window is a release no spot took: it floats only with `float_on_empty_drop`.
+        // On the side edge the panel's own column stands at, the drop changes nothing and the panel stays.
         let torn =
             output.torn_off.as_ref().and_then(|torn| scene.panel(torn.grabbed).map(|panel| (panel, torn.pointer))).filter(|(panel, pointer)| {
                 scene.permissions(panel).movable
                     && scene.permissions(panel).floatable
                     && (scene.config.float_on_empty_drop || !ui.ctx().content_rect().contains(*pointer))
+                    && !released_in_place(ui.ctx(), scene.dock, *pointer, scene.layout, panel, &|panel| scene.permissions(panel))
             });
         // A group in an OS window reports the pointer in that window's points. Its panel floats in an OS window too,
         // which goes on the desktop where it was let go, also outside the main window, at the panel's own float size,
