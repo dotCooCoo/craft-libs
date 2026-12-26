@@ -1779,6 +1779,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
 
+### craft-font-store: a failed install leaves the files of other programs, and keeps the fonts it replaced
+
+- When an install failed after another program had put its own file in a new font's place, undoing the install deleted or
+  replaced that file. It now stays. The font that was installed before is then kept under `.removing/`, and the error
+  names the path. Before, a font that could not go back was deleted with the temporary folder.
+- A failed removal no longer puts a file back over one that another program made in its place meanwhile. The file taken
+  out stays under `.removing/`, and the error names the path.
+- Files go back without replacing anything also on volumes that have no hard links.
+
 ### craft-font-store: files are read and moved in the folder the store holds
 
 - For a family an app made, installs and removals read the files through the folder they hold open, as they already moved
