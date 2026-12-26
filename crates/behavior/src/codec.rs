@@ -1104,7 +1104,7 @@ mod tests {
             // The number next to either end ends in a zero at eleven places, which is not written.
             (NumberCodec::new(Reader::new(), 11), &(100_000_000.0..=120_000_000.0), 110_000_000.123_456_78),
             // So do the eight numbers next to either of these ends.
-            (NumberCodec::new(Reader::new(), 11), &(100_000_000.000_001_22..=120_000_000.000_000_06), 100_000_000.000_001_356),
+            (NumberCodec::new(Reader::new(), 11), &(100_000_000.000_001_22..=120_000_000.000_000_06), 100_000_000.000_001_36),
             // The low end's f32 is below it, and one place more rounds to the next f32.
             (single.clone(), &(100_000.003..=200_000.0), 100_000.125),
             // Only one number in some twenty has the last decimal, so it can be further from the ends.
