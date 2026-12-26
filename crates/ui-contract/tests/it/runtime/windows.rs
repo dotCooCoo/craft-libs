@@ -6950,13 +6950,19 @@ fn a_palette_gives_no_focus_back_while_the_app_is_inactive() {
 }
 
 /// The app becomes active in the pass that shows a palette again, after the main window's pass has read that it is not. That
-/// older report ends no focus return: the main window asks for the focus once the palette has it, also when the palette
-/// takes it in a pass with such a report. When the user leaves the app after that pass, the return ends, and the main
-/// window does not ask once the app is active again.
+/// older report ends no focus return: the main window asks for the focus once the palette has it. It also asks when the app
+/// becomes active only in the pass in which the palette takes the focus. When the user leaves the app after the pass that
+/// found it active, the return ends, and the main window does not ask once the app is active again, also when that is in
+/// the pass in which the palette takes the focus.
 #[trial]
 fn a_report_from_before_a_palette_was_shown_again_ends_no_focus_return() {
-    for (leaves, takes_early, asked) in [(false, false, 1), (false, true, 1), (true, false, 0)] {
-        let case = format!("leaves the app: {leaves}, the palette takes the focus under an old report: {takes_early}");
+    for (active_as_shown, takes_early, leaves, asked) in
+        [(true, false, false, 1), (false, true, false, 1), (true, true, false, 0), (true, false, true, 0)]
+    {
+        let case = format!(
+            "active in the pass that shows the palette: {active_as_shown}, the palette takes the focus under an inactive report: {takes_early}, \
+             leaves the app: {leaves}"
+        );
         let system = Arc::new(FakeSystem::new());
         let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
         let activates = Cell::new(false);
@@ -6972,7 +6978,7 @@ fn a_report_from_before_a_palette_was_shown_again_ends_no_focus_return() {
         system.set_app_active(Some(true));
         let tool = builder_titled(&after_frames(4, || frame(false, true)), "tool").0;
         after_frames(3, || frame(true, false));
-        activates.set(true);
+        activates.set(active_as_shown);
         let shown = (0..3).any(|_| {
             system.set_app_active(Some(false));
             frame(false, true).commands.contains(&(tool, ViewportCommand::Visible(true)))
@@ -6980,6 +6986,7 @@ fn a_report_from_before_a_palette_was_shown_again_ends_no_focus_return() {
         assert!(shown, "premise: {case}: the main window restored: the palette is shown again");
         let mut back = 0;
         if takes_early {
+            activates.set(true);
             system.set_app_active(Some(false));
             windows.focus(tool);
             back += focus_requests(&frame(false, false), ViewportId::ROOT);
@@ -6993,6 +7000,72 @@ fn a_report_from_before_a_palette_was_shown_again_ends_no_focus_return() {
         windows.focus(tool);
         back += (0..4).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum::<usize>();
         assert_eq!(back, asked, "{case}: how often the main window asks for the focus");
+    }
+}
+
+/// A popup window that has the focus closes in a pass that began with a report of an inactive app, and the app is active by
+/// then. The window it was opened from asks for the focus once the next report finds the app active. It does not when that
+/// report finds the app inactive, when a deferred window whose own pass has not run since has the focus by then, or when
+/// the popup window opens again.
+#[trial]
+fn a_popup_window_closed_under_an_old_report_gives_its_focus_back_after_the_next_one() {
+    let other = ViewportId::from_hash_of("deferred window");
+    for (leaves, taken, reopens, asked) in [(false, false, false, 1), (true, false, false, 0), (false, true, false, 0), (false, false, true, 0)] {
+        let case = format!("leaves the app: {leaves}, another window takes the focus: {taken}, the popup opens again: {reopens}");
+        let system = Arc::new(FakeSystem::new());
+        let shell = ShellInfo::default().os(Os::Windows).backend(Backend::X11).caps(Caps::native(Os::Windows));
+        let windows = Windows::with(InstallSpec::new(shell, system.clone()));
+        windows.child_info(focus(false));
+        let (open, activates, deferred, closed) = (Cell::new(false), Cell::new(false), Cell::new(false), RefCell::new(Vec::new()));
+        let frame = || {
+            let mut is_open = open.get();
+            windows.root_info(focus(false));
+            windows.frame(vec![], vec![], |ui| {
+                if activates.take() {
+                    system.set_app_active(Some(true));
+                }
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    let sheet = Sheet { common: Common::new(), props: menu_layer(), open: Some(Bind::bound(&mut is_open)), closed: &closed };
+                    sheet.id_salt("popup").show(ui, |_, _| {});
+                });
+                // The root's input lists a window only once its own pass has run in a frame.
+                if deferred.get() {
+                    ui.ctx().show_viewport_deferred(other, ViewportBuilder::default(), |_, _| {});
+                } else {
+                    ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+                }
+            })
+        };
+        system.set_app_active(Some(true));
+        let palette = builder_titled(&after_frames(4, frame), "tool").0;
+        let popup_in = |out: &Out| out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, palette, other].contains(id));
+        windows.focus(palette);
+        after_frames(3, frame);
+        open.set(true);
+        let Some(popup) = popup_in(&after_frames(2, frame)) else { panic!("premise: {case}: the layer shows in a popup window") };
+        windows.focus(popup);
+        after_frames(2, frame);
+        deferred.set(true);
+        assert_eq!(popup_in(&after_frames(2, frame)), Some(popup), "premise: {case}: the popup window is open with the focus");
+        open.set(false);
+        activates.set(true);
+        system.set_app_active(Some(false));
+        let closing = frame();
+        assert_eq!(popup_in(&closing), None, "premise: {case}: the popup window closed");
+        assert_eq!(focus_requests(&closing, palette), 0, "{case}: the palette waits for the next report");
+        if leaves {
+            system.set_app_active(Some(false));
+            assert_eq!(focus_requests(&frame(), palette), 0, "{case}: the app is inactive: the palette does not ask");
+        }
+        if taken {
+            windows.focus(other);
+        }
+        open.set(reopens);
+        system.set_app_active(Some(true));
+        let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
+        assert_eq!(popup_in(&outs[0]).is_some(), reopens, "premise: {case}: whether the popup window shows");
+        let back: usize = outs.iter().map(|out| focus_requests(out, palette)).sum();
+        assert_eq!(back, asked, "{case}: how often the palette asks for the focus");
     }
 }
 

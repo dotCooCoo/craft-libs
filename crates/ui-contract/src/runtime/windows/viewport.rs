@@ -1069,7 +1069,7 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
             return;
         }
         if reported_inactive(ctx) {
-            shared(ctx, |shared| shared.focus_owed.push((opener, Some(viewport))));
+            shared(ctx, |shared| shared.focus_owed.push((opener, Some((viewport, shared.activity_reports)))));
             crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
             return;
         }
@@ -1087,15 +1087,25 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
 /// focus and every popup window that opens or closes in the frame is known. The focus stays where it is when the opener
 /// closed too, when the opener of a popup window that had no focus yet is no popup window, when the user presses another
 /// window, when another popup window is taking the focus, when a window the popup was not opened from has it, when a native
-/// dialog holds the input, or when the system reports the app inactive. The window of a modal that blocks the opener gets
-/// the focus in its place. A minimized window, or one that a minimized opener or OS owner hides, gets none: the focus
-/// would restore it.
+/// dialog holds the input, or when the system reports the app inactive. When the app became active after the report under
+/// which the popup window closed, the next root pass decides with a new report. The window of a modal that blocks the
+/// opener gets the focus in its place. A minimized window, or one that a minimized opener or OS owner hides, gets none: the
+/// focus would restore it.
 pub(super) fn settle_owed_focus(ctx: &Context, open: &[ViewportId]) {
-    let owed = shared(ctx, |shared| std::mem::take(&mut shared.focus_owed));
+    let mut owed = shared(ctx, |shared| std::mem::take(&mut shared.focus_owed));
     // A native dialog is none of the `open` windows, so its focus shows in none of their reports.
     let native_dialog = crate::runtime::frame::external_modal_open(ctx);
     // The user can have switched to another app since the report this root pass began with.
-    if owed.is_empty() || native_dialog || reported_inactive(ctx) || active_now(ctx) == Some(false) {
+    if owed.is_empty() || native_dialog || active_now(ctx) == Some(false) {
+        return;
+    }
+    if reported_inactive(ctx) {
+        let reports = shared(ctx, |shared| shared.activity_reports);
+        owed.retain(|(_, had)| had.is_some_and(|(_, at)| at == reports));
+        if !owed.is_empty() {
+            shared(ctx, |shared| shared.focus_owed.extend(owed));
+            crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
+        }
         return;
     }
     let now = crate::runtime::egui::pass::now(ctx);
@@ -1108,6 +1118,8 @@ pub(super) fn settle_owed_focus(ctx: &Context, open: &[ViewportId]) {
         let pressed: Vec<ViewportId> = recent.map(|(window, _, _)| *window).collect();
         (opening, pressed)
     });
+    // A deferred window can have taken the focus since its own last pass.
+    let listed = viewports::reported(ctx);
     // Only an open popup window has an opener.
     let opener_of = |window: ViewportId| PerViewport::<Record>::with_existing(ctx, window, |record| record.opener).flatten();
     for (opener, had) in owed.into_iter().filter(|(opener, had)| open.contains(opener) && (had.is_some() || opener_of(*opener).is_some())) {
@@ -1117,11 +1129,10 @@ pub(super) fn settle_owed_focus(ctx: &Context, open: &[ViewportId]) {
             openers.push(window);
             next = opener_of(window);
         }
-        let has_focus = |window: &ViewportId| {
-            PerViewport::<Record>::with_existing(ctx, *window, |record| record.facts.is_some_and(|facts| facts.focus_reported)).unwrap_or(false)
-        };
-        // The closed popup window's last report of the focus is no other window's.
-        let mut others = open.iter().filter(|window| !openers.contains(window) && had != Some(**window));
+        let has_focus = |window: &ViewportId| super::newest_facts(ctx, *window, &listed).is_some_and(|facts| facts.focus_reported);
+        // The closed popup window's last report of the focus is no other window's. One that opened again since counts.
+        let closed = had.map(|(popup, _)| popup).filter(|popup| opener_of(*popup).is_none());
+        let mut others = open.iter().filter(|window| !openers.contains(window) && closed != Some(**window));
         let elsewhere = others.any(|window| opening.contains(window) || has_focus(window));
         let to = crate::runtime::overlay::modal_viewport_among(ctx, opener, open).unwrap_or(opener);
         if minimized_with_owner(ctx, crate::runtime::egui::root::target(ctx, to))

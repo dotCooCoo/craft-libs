@@ -236,8 +236,9 @@ pub(crate) struct Shared {
     focus_handoff: Option<(Option<ViewportId>, f64)>,
     /// The windows whose popup windows closed before the end of the root pass could settle where the focus goes
     /// ([`viewport::settle_owed_focus`]), each with its popup window if that one reported the focus: it closed while the
-    /// system reported the app inactive. The focus was still on its way to one that did not.
-    focus_owed: Vec<(ViewportId, Option<ViewportId>)>,
+    /// system reported the app inactive, after that many reports ([`Shared::activity_reports`]). The focus was still on its
+    /// way to one that did not.
+    focus_owed: Vec<(ViewportId, Option<(ViewportId, u64)>)>,
     /// The popup windows that opened to take the OS focus, each with the pass time until which the focus may still be
     /// moving between it and its opener ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window closes or is no longer
     /// shown, or its wait is over. A focus the window reports does not end the wait: the window can lose it again. The
