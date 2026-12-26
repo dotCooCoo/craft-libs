@@ -291,6 +291,7 @@ impl State {
         self.last_row_sets = std::mem::take(&mut self.row_sets);
         self.last_docs = std::mem::take(&mut self.docs);
         self.open.clear();
+        self.opener_left.clear();
         self.body_from.clear();
         self.body_end.clear();
         self.slots.clear();
@@ -456,11 +457,20 @@ impl State {
             self.own_arrival = asked.then(|| stop.key());
             // A focus move that an app command's key made shows where the focus went.
             self.visible |= asked && self.keyed;
-            self.tab_into = self.tab_into.filter(|(_, opener)| *opener == stop.key());
+            self.leave_openers(Some(stop.key()));
         }
         self.focused.insert(stop.root, stop.key());
         self.focus_now = Some(stop.root);
         vec![focus_act(stop)]
+    }
+
+    /// The focus moved to the stop `to`, or with `None` to an app's own widget: an opener it left hands no Tab over
+    /// (`tab_into`), also where the focus comes back to it before the scope it opened closes in this pass.
+    fn leave_openers(&mut self, to: Option<StopKey>) {
+        self.tab_into = self.tab_into.filter(|(_, opener)| Some(*opener) == to);
+        let scopes = &self.scopes;
+        let left = self.open.iter().map(|(scope, _)| *scope).filter(|scope| scopes.get(scope).is_some_and(|rec| rec.opener != to));
+        self.opener_left.extend(left);
     }
 
     /// Notes `rec` as the member its row last held the focus at, where its outermost roving group makes each row a Tab
@@ -817,7 +827,7 @@ impl State {
                 self.revealed = Some(key);
                 self.awaited = Some(key);
                 self.focus_now = Some(key.0);
-                self.tab_into = None;
+                self.leave_openers(None);
                 vec![Act::Focus(key.0, Default::default())]
             }
         }
@@ -1381,7 +1391,7 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         }
         None => {
             // The body holds only fields: the focus stays on the opener, and the next Tab from there enters the scope.
-            if initial == Initial::Control && !entries.is_empty() {
+            if initial == Initial::Control && !entries.is_empty() && !state.opener_left.contains(&scope) {
                 state.tab_into = opener.map(|opener| (scope, opener));
             }
             Vec::new()

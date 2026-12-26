@@ -337,6 +337,8 @@ pub(crate) struct State {
     /// A scope with `Initial::Control` that opened with only fields in its body, and the opener that kept the focus: the
     /// next Tab from the opener enters the scope. Dropped once the focus leaves the opener or the scope goes.
     pub(super) tab_into: Option<(Id, StopKey)>,
+    /// The scopes from whose opener the focus moved in the running pass while they were open: they hand no Tab over.
+    pub(super) opener_left: Vec<Id>,
     pub(super) seen: FastMap<Id, u64>,
     /// A scope moved focus to its initial stop in the running pass.
     pub(super) entered: bool,
