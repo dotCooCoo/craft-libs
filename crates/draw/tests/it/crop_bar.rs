@@ -152,25 +152,26 @@ fn w_with_the_other_decimal_mark_keeps_its_leading_number_and_resolution_still_g
 struct Swap {
     settings: CropSettings,
     tool: CropTool,
+    document: CropDocument,
 }
 
 #[trial]
 fn the_swap_button_uses_the_space_there_is_and_a_second_click_gives_the_frame_back() {
     // photocraft#32929: each click fitted the swapped ratio inside the frame, which got smaller every time.
-    let host = Rc::new(RefCell::new(Swap { settings: CropSettings::default(), tool: CropTool::new() }));
-    let shown = Rc::clone(&host);
     let canvas = Size::new(800.0, 500.0);
     let document = CropDocument::new(CropDocKey::new(1), canvas, 72.0);
+    let host = Rc::new(RefCell::new(Swap { settings: CropSettings::default(), tool: CropTool::new(), document }));
+    let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let units = Env::of(ui).units();
         let mut held = shown.borrow_mut();
-        let Swap { settings, tool } = &mut *held;
+        let Swap { settings, tool, document } = &mut *held;
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
-            let Some(change) = CropBar::new(settings, &document).show(ui).ratio else { return };
+            let Some(change) = CropBar::new(settings, document).show(ui).ratio else { return };
             if change.swapped {
-                tool.swap_frame(settings, &document, &units);
+                tool.swap_frame(settings, document, &units);
             } else {
-                tool.refit(settings, &document, &units, change.editing);
+                tool.refit(settings, document, &units, change.editing);
             }
         });
     });
@@ -178,16 +179,23 @@ fn the_swap_button_uses_the_space_there_is_and_a_second_click_gives_the_frame_ba
     (size.width, size.height) = (Some(CropLength::new(300.0, UnitKind::Pixels)), Some(CropLength::new(200.0, UnitKind::Pixels)));
     let fitted = CropBox::upright(Rect::new(200.0, 0.0, 600.0, 500.0));
     let moved = CropBox::upright(Rect::new(40.0, 0.0, 790.0, 500.0));
+    // A frame fitted to a selection is not the untouched one: only the canvas counts.
+    let selection = Rect::new(150.0, 100.0, 650.0, 400.0);
+    let in_selection = CropBox::upright(Rect::new(280.0, 100.0, 520.0, 400.0));
     // Delete Cropped Pixels is on, the default: a frame that turns past the canvas is not cut to it.
     assert!(host.borrow().settings.delete_pixels);
-    // The frame, its ratio, and whether the frame is the untouched one the ratio fitted to the canvas.
-    for (ratio, frame, untouched) in
-        [(CropRatio::sides(4.0, 5.0), fitted, true), (CropRatio::sides(3.0, 2.0), moved, false), (CropRatio::Size, moved, false)]
-    {
+    // The ratio, the frame, the selection, and whether the frame is the untouched one the ratio fitted to the canvas.
+    for (ratio, frame, selection, untouched) in [
+        (CropRatio::sides(4.0, 5.0), fitted, None, true),
+        (CropRatio::sides(3.0, 2.0), moved, None, false),
+        (CropRatio::Size, moved, None, false),
+        (CropRatio::sides(4.0, 5.0), in_selection, Some(selection), false),
+    ] {
         {
             let mut host = host.borrow_mut();
             host.settings.ratio = ratio;
             host.settings.size = size.clone();
+            host.document = document.selection(selection);
             // A new tool: the swap a case before remembers would answer this one's first click.
             host.tool = CropTool::new();
             host.tool.crop_to(frame);
@@ -206,6 +214,7 @@ fn the_swap_button_uses_the_space_there_is_and_a_second_click_gives_the_frame_ba
             assert!((now.height - canvas.height).abs() < 1e-6, "{ratio:?}: the untouched frame fills the canvas again, got {once:?}");
         } else {
             assert!((once.center() - frame.center()).hypot() < 1e-6, "{ratio:?}: turned about its centre, got {once:?}");
+            assert!((now.width - was.height).abs() < 1e-6, "{ratio:?}: turned, not refitted, got {once:?}");
         }
         assert_eq!(click(), frame, "{ratio:?}: the second click gives the frame back");
     }

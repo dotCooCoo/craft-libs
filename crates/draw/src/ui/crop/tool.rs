@@ -144,6 +144,17 @@ impl<'a> CropInput<'a> {
     }
 }
 
+/// One swap of the bar: the frames before and after it, the ratio it gave the frame and the document and canvas size
+/// they are on.
+#[derive(Clone, Copy, Debug)]
+struct LastSwap {
+    key: CropDocKey,
+    size: Size,
+    before: CropBox,
+    after: CropBox,
+    ratio: f64,
+}
+
 /// The Crop tool, kept by the app while the tool is picked and between picks.
 ///
 /// ```ignore
@@ -214,10 +225,9 @@ pub struct CropTool {
     view: Option<CanvasView>,
     /// The view the last pass saw, kept for a refused image-mode commit.
     seen_view: Option<CanvasView>,
-    /// The frames before and after the bar's last swap ([`swap_frame`](Self::swap_frame)), so the next one gives
-    /// the first back, and the document and canvas size they are on. A resized canvas, a refit and a Reset end the
-    /// sequence.
-    swapped: Option<(CropDocKey, Size, CropBox, CropBox)>,
+    /// The bar's last swap ([`swap_frame`](Self::swap_frame)), so the next one gives the frame before it back. Another
+    /// document, a resized canvas, a refit and a Reset end the sequence.
+    swapped: Option<LastSwap>,
     /// The name of a box step made by a key, from the words of the last pass.
     step: Arc<str>,
 }
@@ -486,38 +496,43 @@ impl CropTool {
     /// ([`CropRatioChange::swapped`](super::CropRatioChange::swapped)); `settings` are the swapped ones. A frame that
     /// is the largest one of the ratio in the canvas becomes the largest one of the swapped ratio there; any other
     /// frame is turned about its centre, also past the canvas and with Delete Cropped Pixels on, so it never gets
-    /// smaller (photocraft#32929, measured). A second swap gives the first frame back. One box step, and what
+    /// smaller (photocraft#32929, measured). While the frame is still the one the last swap made, swapping the ratio
+    /// back gives the frame before that swap, also one of another ratio (after a box Undo). One box step, and what
     /// [`refit`](Self::refit) returns.
     pub fn swap_frame(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units) -> Option<CropEvent> {
         self.end_nudges();
         let (Some(frame), Some(ratio), false) = (self.session.frame(), settings.ratio_value(document, units), self.dragging) else {
             return self.refit(settings, document, units, false);
         };
-        let fits = |frame: &CropBox| {
-            let rect = frame.rect.abs();
-            ((rect.width() / rect.height()) / ratio - 1.0).abs() < 1e-6
-        };
-        // An Undo steps the frame back but not the ratio, so the frame can already have the swapped ratio, and the
-        // frame before the last swap can have another one.
-        if fits(&frame) {
-            return self.refit(settings, document, units, false);
-        }
-        let next = match self.swapped {
-            Some((key, size, before, after)) if key == document.key && size == document.size && after == frame && fits(&before) => before,
-            _ => match untouched_swap(&frame, ratio, document) {
-                Some(next) => next,
-                None => {
-                    let turned = frame.swapped();
-                    CropBox::new(fitted_ratio(turned.rect, ratio)?, turned.angle)
+        let close = |a: f64, b: f64| (a / b - 1.0).abs() < 1e-6;
+        // The frame the last swap made, and the ratio swapped back: the frame before it returns, also when it had another
+        // ratio than the one swapped from (a box Undo steps the frame back, not the ratio).
+        let back = self
+            .swapped
+            .filter(|last| last.key == document.key && last.size == document.size && last.after == frame && close(ratio, last.ratio.recip()));
+        let next = match back {
+            Some(last) => last.before,
+            None => {
+                let rect = frame.rect.abs();
+                // An Undo can leave a frame that already has the swapped ratio.
+                if close(rect.width() / rect.height(), ratio) {
+                    return self.refit(settings, document, units, false);
                 }
-            },
+                match untouched_swap(&frame, ratio, document) {
+                    Some(next) => next,
+                    None => {
+                        let turned = frame.swapped();
+                        CropBox::new(fitted_ratio(turned.rect, ratio)?, turned.angle)
+                    }
+                }
+            }
         };
         self.session.show_frame();
         // The next typed or scrubbed ratio fits from the swapped frame.
         self.session.ratio_base(false);
         let event = self.session.set(next, false, &self.step);
         self.synced = None;
-        self.swapped = Some((document.key, document.size, frame, next));
+        self.swapped = Some(LastSwap { key: document.key, size: document.size, before: frame, after: next, ratio });
         Some(CropEvent::Frame(event))
     }
 
@@ -795,6 +810,10 @@ impl CanvasTool for CropToolPass<'_> {
         if let Some(dropped) = self.tool.session.for_document(document.key) {
             self.tool.reset();
             self.push(CropEvent::Discard(dropped));
+        }
+        // Also without a Discard (a box Undo back to the default frame): the last swap does not wait for its document.
+        if self.tool.swapped.is_some_and(|last| (last.key, last.size) != (document.key, document.size)) {
+            self.tool.swapped = None;
         }
         let dragging = self.tool.dragging;
         let ratio = self.input.settings.ratio_value(document, &cx.units());
