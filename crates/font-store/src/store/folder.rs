@@ -14,7 +14,7 @@ use std::time::SystemTime;
 use cap_primitives::fs::Metadata;
 
 mod dir;
-pub(super) use dir::Dir;
+pub(crate) use dir::Dir;
 
 /// The names a temporary folder is under in the store: `.staging/<id>` or `.removing/<id>`.
 pub(super) const STAGE_NAMES: usize = 2;
