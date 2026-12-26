@@ -1390,6 +1390,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
 
+### craft-ui-shell: a thin dock band for the options bar
+
+- `AppShell::options_dock_band` sets how many points in from an edge a drop still docks the options bar. A thin line along
+  the edge marks it, in place of the area the docked bar takes. Without the call the band stays as high as the bar.
+
 ### craft-ui-patterns, craft-behavior: a divider drag in a dock column is one undo step
 
 - `DockAreaOutput::edit` reports a drag of the divider between two groups of a column, of a column's or flyout's edge, or
