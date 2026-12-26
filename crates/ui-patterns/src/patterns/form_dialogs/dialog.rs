@@ -282,9 +282,9 @@ pub struct ParamDialogOutput {
     pub result: Option<ParamResult>,
     /// The rows' output of this pass, with the colour, path and eyedropper requests; `None` when the dialog is closed.
     pub rows: Option<ParamRowsOutput>,
-    /// OK was pressed over the emptied text of a row that alerts when empty ([`Param::alert_when_empty`]), in this pass:
-    /// the row has its value back and the dialog stays open. The host shows the invalid-entry alert
-    /// ([`Alert::invalid_entry`]).
+    /// OK, or an extra button that accepts the values, was pressed over the emptied text of a row that alerts when empty
+    /// ([`Param::alert_when_empty`]), in this pass: the row has its value back and the dialog stays open. The host shows
+    /// the invalid-entry alert ([`Alert::invalid_entry`]).
     pub emptied: Option<RangeAlert>,
     /// The values after the pass when they differ from the binding's or the dialog opened in this pass: a `values`
     /// binding that does not write through applies them, the opening snapshot included.

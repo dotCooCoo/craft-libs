@@ -418,7 +418,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     }
 
     /// While the body has `refuses` set, a pick of OK or of an accepting extra button leaves the dialog open and files
-    /// no answer; [`FormOutput::ok_refused`] says so. The buttons stay enabled, so the pick is still reported.
+    /// no answer; [`FormOutput::ok_refused`] says so. The buttons stay enabled, so the pick is still reported. A close
+    /// guard the caller sets through `shaped` replaces this one: when it lets the pick close the dialog, the pick
+    /// answers with the values and nothing is refused.
     pub(super) fn refuses_ok(mut self, refuses: Rc<Cell<bool>>) -> Self {
         self.refuses_ok = Some(refuses);
         self
@@ -807,7 +809,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             _ => false,
         };
         let accepting_pick = picked == Some(0) || accepting_extra;
-        let ok_refused = accepting_pick && refuses_ok.is_some_and(|refuses| refuses.get());
+        // A replacing close guard (`shaped`) that lets the pick close the dialog decides: the pick answers with the
+        // values, and no refusal is reported for a dialog that is gone.
+        let ok_refused = accepting_pick && closed.is_none() && refuses_ok.is_some_and(|refuses| refuses.get());
         if ok_refused {
             accepts.set(false);
         }

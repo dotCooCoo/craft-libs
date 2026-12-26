@@ -2004,7 +2004,11 @@ fn enter_on_a_value_past_a_rows_range_alerts_and_keeps_the_dialog_open() {
 /// Warp Text (photocraft#32429): a range row that alerts when empty beside one that does not.
 fn bend(fields: &mut DialogFields) -> ParamDialog<'_> {
     let range = || ParamKind::range(-100.0, 100.0, 50.0, craft_ui::value_drag::SliderScale::Linear);
-    let params = vec![Param::new("bend", "Bend", range()).alert_when_empty(), Param::new("plain", "Plain", range())];
+    let params = vec![
+        Param::new("bend", "Bend", range()).alert_when_empty(),
+        Param::new("pop", "Pop", range()).popup_slider().alert_when_empty(),
+        Param::new("plain", "Plain", range()),
+    ];
     ParamDialog::new("bend", "Warp Text", params).values(Bind::bound(fields))
 }
 
@@ -2054,6 +2058,15 @@ fn ok_over_an_emptied_row_alerts_and_keeps_the_dialog_open() {
         assert!(matches!(answer(), Some((DialogResult::Ok(_), _))), "the next OK by {way} answers");
 
         open(&mut fixture);
+        empty(&mut fixture, "Pop");
+        ok(&mut fixture, by_enter);
+        assert!(answer().is_none(), "OK by {way} over a popup slider row answers nothing");
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("pop")).flatten(), Some(50.0), "{way}: the popup row's old value is back");
+        assert_eq!((alert(), alert()), (Some(true), Some(false)), "{way}: one alert for the popup row");
+        ok(&mut fixture, by_enter);
+        assert!(matches!(answer(), Some((DialogResult::Ok(_), _))), "the next OK by {way} answers over the popup row");
+
+        open(&mut fixture);
         empty(&mut fixture, "Plain");
         ok(&mut fixture, by_enter);
         assert!(matches!(answer(), Some((DialogResult::Ok(_), _))), "OK by {way} over a row without the option answers");
@@ -2066,6 +2079,32 @@ fn ok_over_an_emptied_row_alerts_and_keeps_the_dialog_open() {
     empty(&mut fixture, "Bend");
     click(&mut fixture, "Cancel");
     assert!(matches!(answer(), Some((DialogResult::Cancel, _))), "Cancel closes the dialog");
+}
+
+/// `bend` with a close guard of the caller's that lets every pick close the dialog.
+fn bend_guarded(fields: &mut DialogFields) -> ParamDialog<'_> {
+    bend(fields).shaped(|dialog| dialog.close_guard(|_, _| true))
+}
+
+// A close guard set through `shaped` replaces the refusal: the OK it lets close answers with the restored value, and
+// no alert is raised for the closed dialog.
+#[trial]
+fn a_replacement_close_guard_lets_ok_over_an_emptied_row_answer() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "bend", DialogFields::new(), bend_guarded));
+    fixture.idle(6);
+    let field =
+        fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Bend")).expect("the Bend field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+    fixture.key(Key::Backspace, Modifiers::NONE).idle(2);
+    let button = fixture.by_label("OK").expect("the OK button");
+    fixture.click(&button).settle();
+    let answer = host.borrow_mut().take_keyed::<HostedParamDialog>();
+    let Some((DialogResult::Ok(result), _)) = answer else { panic!("the guard let OK close the dialog with its answer") };
+    assert_eq!(result.fields.number("bend"), Some(50.0), "the answer holds the old value");
+    assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), None, "the closed dialog holds no alert");
 }
 
 /// An empty value past 2^53, which an f64 would round.
