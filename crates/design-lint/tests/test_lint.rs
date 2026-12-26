@@ -249,6 +249,26 @@ fn a_local_with_a_literal_stands_for_the_literal() {
     assert_eq!(hits("family:regular", "root.join(name)", "root.join(\"family:regular/a\")"), reported);
 }
 
+#[test]
+fn a_joined_literal_can_lead_out_of_the_held_folder_or_stay_at_it() {
+    let hits = |read: &str| hits_at(OWN, &format!("fn f(held: &Folder) {{\n{read}\n}}\n"));
+    for out in ["/other", "../other", "D:/other"] {
+        assert_eq!(hits(&format!("std::fs::read(held.path().join(\"{out}\").join(\"a\"));")), [], "{out}");
+        assert_eq!(hits(&format!("std::fs::read(held.path().join(Path::new(\"{out}\")).join(\"a\"));")), [], "{out}");
+        assert_eq!(hits(&format!("let name = \"{out}\";\nstd::fs::read(held.path().join(name).join(\"a\"));")), [], "{out}");
+        assert_eq!(hits(&format!("let name = PathBuf::from(\"{out}\");\nlet same = &name;\nstd::fs::read(held.path().join(same));")), [], "{out}");
+    }
+    // The folder of a field is not held at such a path either.
+    let field =
+        "struct Commit {\nfolder: Folder,\n}\nimpl Commit {\nfn f(&self) {\nlet name = NAME;\nstd::fs::read(self.folder.path().join(name));\n}\n}\n";
+    assert_eq!(hits_at(OWN, &field.replace("NAME", "\"/other\"")), []);
+    assert_eq!(hits_at(OWN, &field.replace("NAME", "\"other\"")), [(HELD_FOLDER, 7)]);
+    // An empty name adds nothing to the path.
+    assert_eq!(hits("std::fs::read(held.path().join(\"\").join(\"a\"));"), [(HELD_FOLDER, 2)]);
+    assert_eq!(hits("let name = \"\";\nstd::fs::read(held.path().join(name).join(\"a\"));"), [(HELD_FOLDER, 3)]);
+    assert_eq!(hits("held.path().join(\"\").is_dir();\nlet name = \"\";\nheld.path().join(name).is_dir();"), []);
+}
+
 /// A function of the file is found by each form of its path, and `self` as an argument is not one of the paths.
 #[test]
 fn a_function_of_the_file_is_followed_from_each_form_of_call() {

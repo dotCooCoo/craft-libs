@@ -22,6 +22,9 @@ const OPENS: [&str; 3] = ["open_folder", "open_or_create_folder", "open_stage"];
 const KEEPS_VALUE: [&str; 7] = ["expect", "inspect_err", "map_err", "ok", "ok_or", "ok_or_else", "unwrap"];
 /// The methods that give the same path in another form.
 const SAME_PATH: [&str; 7] = ["as_os_str", "as_path", "as_ref", "borrow", "clone", "to_owned", "to_path_buf"];
+/// What the path of a local starts with when its literal leads out of a folder it is joined to, and what the joined path
+/// then starts with. No other path starts so.
+const OUT: &str = "../";
 /// The methods of a path that look at the disk.
 const PATH_READS: [&str; 10] =
     ["canonicalize", "exists", "is_dir", "is_file", "is_symlink", "metadata", "read_dir", "read_link", "symlink_metadata", "try_exists"];
@@ -538,7 +541,8 @@ impl<'a> Scan<'a> {
     fn made(&self, e: &Expr) -> Made {
         let folders = opened(e);
         if folders.is_empty() {
-            return Made::Path(self.place(value(e)));
+            let e = value(e);
+            return if leads_out(e) { Made::Out } else { Made::Path(self.place(e)) };
         }
         Made::Holder(folders.into_iter().filter_map(|folder| self.place(folder)).collect())
     }
@@ -547,6 +551,7 @@ impl<'a> Scan<'a> {
         let place = match made {
             Made::Path(Some(place)) => place,
             Made::Path(None) => self.new_place(),
+            Made::Out => format!("{OUT}{}", self.new_place()),
             Made::Holder(folders) => {
                 let place = self.new_place();
                 self.hold(format!("{place}.path()"), &place);
@@ -572,11 +577,7 @@ impl<'a> Scan<'a> {
                 Member::Unnamed(_) => None,
             },
             Expr::Call(c) => match peel(&c.func) {
-                Expr::Path(p) if c.args.len() == 1 => {
-                    let path = segments(&p.path);
-                    let path: Vec<&str> = path.iter().map(String::as_str).collect();
-                    matches!(path[..], [.., "Path", "new"] | [.., "PathBuf", "from"]).then(|| self.place(&c.args[0])).flatten()
-                }
+                Expr::Path(p) if c.args.len() == 1 && is_path_new(&p.path) => self.place(&c.args[0]),
                 _ => None,
             },
             Expr::MethodCall(m) => {
@@ -597,11 +598,20 @@ impl<'a> Scan<'a> {
 
     /// The path of `name` in the folder at the path `from`; `None` for a literal that can lead out of the folder.
     fn joined(&self, from: &str, name: &Expr) -> Option<String> {
-        let name = match peel(name) {
-            Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. }) => literal(&text.value())?,
-            name => self.argument(name),
-        };
-        followed(format!("{from}/{name}"))
+        if leads_out(name) {
+            return None;
+        }
+        let name = self.argument(name);
+        if name.is_empty() {
+            // `folder.join("")` is the folder.
+            return Some(from.to_owned());
+        }
+        if from.is_empty() {
+            return Some(name);
+        }
+        // The path is in no folder that `from` is in, and it is the same one each time.
+        let out = if name.starts_with(OUT) { OUT } else { "" };
+        followed(format!("{out}{from}/{name}"))
     }
 
     /// What a method of a path takes, as text. A local stands for the value it has here, so that a name which was given
@@ -677,18 +687,38 @@ impl<'a> Scan<'a> {
 /// What a local is bound to: a path, if it is known, or what holds the folder at one of the known paths.
 enum Made {
     Path(Option<String>),
+    /// A literal that leads out of a folder it is joined to.
+    Out,
     Holder(Vec<String>),
 }
 
-/// The path of a string literal, part by part: `"a"/"b"` for `a/b`, as [`Scan::joined`] writes the parts one by one.
-/// `None` for one that starts at the root or at a drive, that goes to a parent, or that is empty.
+/// Whether an expression is a literal for which [`literal`] gives no path, also as a `Path`: `"/other"`,
+/// `Path::new("../other")`.
+fn leads_out(e: &Expr) -> bool {
+    match peel(e) {
+        Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. }) => literal(&text.value()).is_none(),
+        Expr::Call(c) if c.args.len() == 1 => matches!(peel(&c.func), Expr::Path(p) if is_path_new(&p.path)) && leads_out(&c.args[0]),
+        Expr::MethodCall(m) if m.args.is_empty() => SAME_PATH.iter().any(|name| m.method == *name) && leads_out(&m.receiver),
+        _ => false,
+    }
+}
+
+/// Whether a path names `Path::new` or `PathBuf::from`.
+fn is_path_new(path: &syn::Path) -> bool {
+    let path = segments(path);
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
+    matches!(path[..], [.., "Path", "new"] | [.., "PathBuf", "from"])
+}
+
+/// The path of a string literal, part by part: `"a"/"b"` for `a/b`, as [`Scan::joined`] writes the parts one by one. It
+/// is empty for `""`. `None` for one that starts at the root or at a drive, or that goes to a parent.
 fn literal(text: &str) -> Option<String> {
     let drive = text.get(1..2) == Some(":");
     if text.starts_with(['/', '\\']) || drive || text.split('/').any(|part| part == "..") {
         return None;
     }
     let parts: Vec<String> = text.split('/').filter(|part| !part.is_empty()).map(|part| format!("{part:?}")).collect();
-    (!parts.is_empty()).then(|| parts.join("/"))
+    Some(parts.join("/"))
 }
 
 /// A path made from others, unless it is longer than [`MAX_PLACE`]: `path = path.join(&path)` doubles it each time.
