@@ -422,8 +422,8 @@ fn the_recent_row_stands_over_the_pickers_and_keeps_its_place_and_cell_size() {
     assert_eq!(rect(&fx, &name(RECENT)), recent, "zooming the grid leaves the row alone");
 }
 
-/// A host may show the panel in a memoized view that does not follow the panel's own settings: PhotoCraft's floating
-/// panel kept the old recent row after Enter until the pointer moved.
+/// A host may show the panel in a memoized view that does not follow the panel's own settings, as PhotoCraft does: the
+/// old recent row stayed until the next input reached the panel, here the release of Enter.
 #[trial]
 fn a_used_glyph_is_in_the_recent_row_of_a_memoized_panel_without_more_input() {
     #[derive(MemoProps)]
@@ -440,6 +440,7 @@ fn a_used_glyph_is_in_the_recent_row_of_a_memoized_panel_without_more_input() {
     }
     const USED: char = 'ā';
     let mut settings = GlyphsPanelSettings::default();
+    settings.recent = vec!['€'.to_string()];
     let mut fx = Fixture::new(move |ui| {
         MemoView::new("glyphs", Host { version: 0, settings: &mut settings }, host).show(ui);
     });
@@ -452,7 +453,8 @@ fn a_used_glyph_is_in_the_recent_row_of_a_memoized_panel_without_more_input() {
     assert!(!in_row(&fx), "the glyph is in the grid only");
     let used = fx.by_label(&name(USED)).expect("a cell of the grid");
     fx.click(&used).frame(vec![Event::PointerGone]).settle();
-    fx.key(egui::Key::Enter, egui::Modifiers::NONE);
+    let held = Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    fx.frame(vec![held]);
     for _ in 0..4 {
         fx.frame(Vec::new());
     }
