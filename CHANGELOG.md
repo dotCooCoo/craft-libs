@@ -2404,8 +2404,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 ### craft-ui-canvas: an app can snap the rulers' zero point itself
 
-- `Rulers::origin_snap` takes a function from the point where a corner drag would put the zero point, and the view on
-  screen, to the point to use. The cross hairs, the X and Y readout, the ticks and `RulersOutput::zero` all have that
+- `Rulers::origin_snap` takes a function (`OriginSnap`) from the point where a corner drag would put the zero point, and
+  the view on screen, to the point to use. The cross hairs, the X and Y readout, the ticks and `RulersOutput::zero` all have that
   point in the same pass. It is for an app whose snap targets are not in the canvas's `Snap`.
 - Shift counts the ticks it snaps a corner drag to from where the drag began. When Shift was pressed after the canvas's
   `Snap` had moved the zero point off the ticks, the drag kept that offset.

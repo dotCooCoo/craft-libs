@@ -332,6 +332,10 @@ fn round_zero(p: Point) -> Point {
     Point::new(round(p.x), round(p.y))
 }
 
+/// The app's own snapping of the zero point ([`Rulers::origin_snap`]): from the document point where a corner drag would
+/// put it, and the view on screen, to the document point to use.
+pub type OriginSnap<'a> = &'a dyn Fn(Point, &CanvasView) -> Point;
+
 /// The place the units menu hangs from.
 #[derive(Clone, Copy, Default)]
 struct MenuAt(Option<Pos2>);
@@ -418,7 +422,7 @@ pub struct Rulers<'a> {
     /// zero point goes back to its start. If the point or its screen position is not finite, the zero point lands
     /// where it would without the app's snapping.
     #[prop]
-    origin_snap: Option<&'a dyn Fn(Point, &CanvasView) -> Point>,
+    origin_snap: Option<OriginSnap<'a>>,
     /// The face; unset, the scope's component set picks it ([`RulerFace::of`]).
     #[style_key]
     #[prop]
