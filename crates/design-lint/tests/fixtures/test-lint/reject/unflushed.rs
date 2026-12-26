@@ -40,3 +40,10 @@ pub trait Saves {
         craft_atomic::atomic_write(path, b"")
     }
 }
+
+pub fn passes_on_from_a_wildcard(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let _: () = (craft_atomic::atomic_write(path, bytes)?);
+    _ = craft_atomic::atomic_write(path, bytes)?;
+    _ = crate::after(craft_atomic::atomic_write(path, bytes)?)();
+    Ok(())
+}

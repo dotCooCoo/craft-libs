@@ -26,6 +26,10 @@ pub fn save_cache(path: &Path, bytes: &[u8]) {
         io::Write::write_all(file, b"cache")?;
         io::Write::write_all(file, bytes)
     });
+    let _ = (craft_atomic::atomic_write(path, bytes));
+    let _ = (craft_atomic::atomic_write(path, bytes)).ok();
+    let _: io::Result<()> = craft_atomic::atomic_write(path, bytes);
+    _ = craft_atomic::atomic_write(path, bytes);
 }
 
 pub fn save_through(write: &dyn Fn(&Path, &[u8]) -> io::Result<()>, path: &Path) -> io::Result<()> {

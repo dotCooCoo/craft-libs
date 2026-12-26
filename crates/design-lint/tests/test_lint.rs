@@ -132,7 +132,7 @@ fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
     let found = |dir: &str, path: &str| -> Vec<_> {
         analyze_tests(&fixture(dir, "unflushed.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
     };
-    assert_eq!(found("reject", "crates/x/src/lib.rs"), [9, 13, 23, 29, 34, 35, 40].map(|line| (UNFLUSHED, line)));
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), [9, 13, 23, 29, 34, 35, 40, 45, 46, 47].map(|line| (UNFLUSHED, line)));
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
     assert_eq!(found("reject", "crates/atomic/src/lib.rs"), []);
     assert_eq!(hits(&fixture("reject", "unflushed.rs"), &[]), []);

@@ -103,6 +103,15 @@ impl<'ast> Visit<'ast> for AtomicWrites {
     }
 }
 
+/// Whether the pattern is `_`, also with a type (`let _: io::Result<()> = ..`).
+fn is_wildcard(pat: &Pat) -> bool {
+    match pat {
+        Pat::Wild(_) => true,
+        Pat::Type(typed) => is_wildcard(&typed.pat),
+        _ => false,
+    }
+}
+
 struct Calls<'a> {
     writes: &'a AtomicWrites,
     findings: Vec<Finding>,
@@ -112,7 +121,12 @@ impl Calls<'_> {
     /// Reads an expression whose value is dropped: a write there reports nothing, and one in its arguments can.
     fn visit_discarded(&mut self, e: &Expr) {
         match e {
-            Expr::Call(call) => call.args.iter().for_each(|arg| self.visit_expr(arg)),
+            Expr::Paren(inner) => self.visit_discarded(&inner.expr),
+            Expr::Group(inner) => self.visit_discarded(&inner.expr),
+            Expr::Call(call) => {
+                self.visit_expr(&call.func);
+                call.args.iter().for_each(|arg| self.visit_expr(arg));
+            }
             Expr::MethodCall(call) if call.method == "ok" => self.visit_discarded(&call.receiver),
             Expr::MethodCall(call) if WRITES.iter().any(|name| call.method == name) => {
                 self.visit_expr(&call.receiver);
@@ -141,9 +155,14 @@ impl<'ast> Visit<'ast> for Calls<'_> {
     // `let _ = atomic_write(..);` reports nothing; `let _ = atomic_write(..)?;` does.
     fn visit_local(&mut self, local: &'ast syn::Local) {
         match &local.init {
-            Some(init) if matches!(local.pat, Pat::Wild(_)) => self.visit_discarded(&init.expr),
+            Some(init) if is_wildcard(&local.pat) => self.visit_discarded(&init.expr),
             _ => visit::visit_local(self, local),
         }
+    }
+
+    // `_ = atomic_write(..);` drops the value as the `let` does.
+    fn visit_expr_assign(&mut self, e: &'ast syn::ExprAssign) {
+        if matches!(*e.left, Expr::Infer(_)) { self.visit_discarded(&e.right) } else { visit::visit_expr_assign(self, e) }
     }
 
     fn visit_expr_call(&mut self, e: &'ast ExprCall) {
