@@ -217,7 +217,9 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_
 /// (photocraft#31463).
 #[trial]
 fn each_number_field_reports_a_clamped_value_and_on_request_text_that_is_no_number() {
+    use craft_behavior::EditEvent;
     use craft_text::ui::character::ParagraphChange;
+    use craft_ui::runtime::env::UnitKind;
     use egui::{Key, Modifiers};
 
     type Change = fn(f32) -> ParagraphChange;
@@ -244,7 +246,11 @@ fn each_number_field_reports_a_clamped_value_and_on_request_text_that_is_no_numb
                 };
                 let out = ParagraphControls::new("Paragraph", &values).invalid_entries(asks).show(ui);
                 let mut sink = sink.borrow_mut();
-                sink.0.extend(out.edits.iter().filter_map(|event| event.value().copied()));
+                // The typed number is proposed live (`Update`) before Enter commits it.
+                sink.0.extend(out.edits.iter().filter_map(|event| match event {
+                    EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(*after),
+                    _ => None,
+                }));
                 sink.1.extend(out.out_of_range);
                 sink.2.extend(out.invalid_entry);
             });
@@ -258,7 +264,7 @@ fn each_number_field_reports_a_clamped_value_and_on_request_text_that_is_no_numb
                 let [report] = clamped.as_slice() else { panic!("{case}: one report, got {clamped:?}") };
                 let limit = if number > 0.0 { *report.range.end() } else { *report.range.start() };
                 assert_eq!((report.typed, report.kept), (number, limit), "{case}: the report names the entry and the nearest limit");
-                assert!(report.unit.is_some() || report.unit_kind.is_some(), "{case}: the report names the unit");
+                assert_eq!(report.unit_kind, Some(UnitKind::Points), "{case}: the report names the field's unit");
                 assert_eq!(*edits, [change(limit as f32)], "{case}: the limit commits, once");
                 assert!(invalid.is_empty(), "{case}: a number is no invalid entry: {invalid:?}");
             } else {
