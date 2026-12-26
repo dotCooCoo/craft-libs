@@ -235,8 +235,9 @@ impl craft_atomic::AtomicFs for NoDirSync {
 fn a_file_in_a_folder_that_cannot_be_flushed_is_written() {
     let dir = temp_dir("unflushed");
     let path = dir.join(STATE_FILE);
-    write_atomic_with(&NoDirSync, &path, &state_json(Saved { mode: Mode::Software, failures: 1 })).unwrap();
-    assert_eq!(state_of(&dir), saved(Mode::Software, 1));
+    // The one mode that every system reads back.
+    write_atomic_with(&NoDirSync, &path, &state_json(Saved { mode: Mode::Default, failures: 1 })).unwrap();
+    assert_eq!(state_of(&dir), saved(Mode::Default, 1));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

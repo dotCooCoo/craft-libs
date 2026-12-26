@@ -1001,9 +1001,11 @@ impl<'ast> Visit<'ast> for Walk<'_> {
             Item::Mod(i) => i.attrs.as_slice(),
             Item::Impl(i) => &i.attrs,
             Item::Macro(i) => &i.attrs,
+            Item::Const(i) => &i.attrs,
+            Item::Static(i) => &i.attrs,
             _ => &[],
         };
-        let (test, system) = (usize::from(attrs.iter().any(is_test_attr)), usize::from(attrs.iter().any(cfg_names_a_system)));
+        let (test, system) = (usize::from(is_test_code(attrs)), usize::from(attrs.iter().any(cfg_names_a_system)));
         self.test += test;
         self.system += system;
         let owner = match item {
@@ -1019,7 +1021,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
-        let test = usize::from(f.attrs.iter().any(is_test_attr));
+        let test = usize::from(is_test_code(&f.attrs));
         self.test += test;
         visit::visit_item_fn(self, f);
         self.test -= test;
@@ -1027,11 +1029,15 @@ impl<'ast> Visit<'ast> for Walk<'_> {
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
+        let test = usize::from(is_test_code(&f.attrs));
+        self.test += test;
         visit::visit_impl_item_fn(self, f);
+        self.test -= test;
     }
 
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
-        let outer = std::mem::replace(&mut self.test_trait, item.attrs.iter().any(is_test_attr));
+        let outer = self.test_trait;
+        self.test_trait |= is_test_code(&item.attrs);
         visit::visit_item_trait(self, item);
         self.test_trait = outer;
     }
@@ -1041,7 +1047,10 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if let Some(block) = f.default.as_ref().filter(|_| self.test == 0 && !self.test_trait) {
             self.function(&f.attrs, &Visibility::Inherited, &f.sig, f.span(), block);
         }
+        let test = usize::from(is_test_code(&f.attrs));
+        self.test += test;
         visit::visit_trait_item_fn(self, f);
+        self.test -= test;
     }
 
     fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
@@ -1072,10 +1081,19 @@ fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| is_test_harness(a) || a.path().segments.last().is_some_and(|s| s.ident == "trial"))
 }
 
+/// Whether the attributes of an item or a function make it, and what is inside it, test code.
+fn is_test_code(attrs: &[Attribute]) -> bool {
+    is_test_fn(attrs) || attrs.iter().any(is_test_attr)
+}
+
 impl Walk<'_> {
     fn function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span, block: &Block) {
         let is_test = is_test_fn(attrs);
-        if self.test == 0 && !is_test && !attrs.iter().any(is_test_attr) {
+        if self.test == 0 && !is_test_code(attrs) {
+            // A function inside a method of a test trait is no more read than the method.
+            if self.test_trait {
+                return;
+            }
             let unflushed = self.facts.atomic_writes.as_ref().map(|writes| writes.check(block)).unwrap_or_default();
             if !unflushed.is_empty() {
                 self.functions.push(function_lines(attrs, vis, sig, span));

@@ -62,6 +62,48 @@ trait Saves {
     fn save(&self, path: &Path) -> io::Result<()> {
         craft_atomic::atomic_write(path, b"")
     }
+
+    fn save_new(&self, path: &Path) -> io::Result<()> {
+        use craft_atomic::write_new;
+
+        fn put(path: &Path) -> io::Result<()> {
+            craft_atomic::atomic_write(path, b"")
+        }
+        put(path).and_then(|()| write_new(path, b""))
+    }
+}
+
+pub struct Store;
+
+impl Store {
+    #[cfg(test)]
+    fn save(&self, path: &Path) -> io::Result<()> {
+        use craft_atomic::write_new;
+
+        fn put(path: &Path) -> io::Result<()> {
+            craft_atomic::atomic_write(path, b"")
+        }
+        put(path).and_then(|()| write_new(path, b""))
+    }
+}
+
+pub trait Files {
+    #[cfg(test)]
+    fn save(&self, path: &Path) -> io::Result<()> {
+        use craft_atomic::write_new;
+
+        fn put(path: &Path) -> io::Result<()> {
+            craft_atomic::atomic_write(path, b"")
+        }
+        put(path).and_then(|()| write_new(path, b""))
+    }
+}
+
+#[cfg(test)]
+fn save_in_a_test(path: &Path) -> io::Result<()> {
+    use craft_atomic::write_new;
+
+    write_new(path, b"")
 }
 
 #[cfg(test)]

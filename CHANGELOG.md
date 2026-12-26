@@ -318,9 +318,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   file of such a start, so it no longer counts as a failed start.
 - `DirectoryBundleWriter::save_directory` succeeds when only the folder of the manifest or of a preview could not be
   flushed. The new `DirectoryBundleWriter::unflushed` then returns `true`, and an app can warn that the save may not
-  survive a power loss. The log says so too. After an unflushed manifest, the previous objects and
-  previews stay for the next save to collect. An object that could not be flushed still fails the save before the
-  manifest is replaced, and the next save flushes the folder of an object it finds in place.
+  survive a power loss. The log says so too. After an unflushed manifest, the previous objects stay, and the next save
+  collects them and the previews that the bundle no longer has. An object that could not be flushed still fails the
+  save before the manifest is replaced, and the next save flushes the folder of an object it finds in place. A new
+  `tiles` or `blobs` folder is flushed into the bundle folder before the manifest is written, and the save fails when it
+  can't be.
 - `fetch::extract` and `fetch_pinned` go on to the next file, and `report::write` no longer fails a passing gate. Each
   prints a warning.
 

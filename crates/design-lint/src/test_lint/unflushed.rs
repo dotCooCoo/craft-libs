@@ -7,9 +7,8 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprCall, ExprMethodCall, Item, Macro, Pat};
 
-use super::{UNFLUSHED, Words, finding, imports, macro_args};
+use super::{UNFLUSHED, Words, finding, imports, is_test_code, macro_args};
 use crate::report::Finding;
-use crate::rules::is_test_attr;
 
 /// The functions of `craft_atomic`, and the methods of its `WriteOptions`, that write a file and flush its folder.
 const WRITES: [&str; 11] = [
@@ -60,16 +59,36 @@ impl AtomicWrites {
 }
 
 impl<'ast> Visit<'ast> for AtomicWrites {
-    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
-        if !module.attrs.iter().any(is_test_attr) {
-            visit::visit_item_mod(self, module);
+    // An import in test code is not visible outside it.
+    fn visit_item(&mut self, item: &'ast Item) {
+        let attrs = match item {
+            Item::Const(i) => i.attrs.as_slice(),
+            Item::Fn(i) => &i.attrs,
+            Item::Impl(i) => &i.attrs,
+            Item::Mod(i) => &i.attrs,
+            Item::Static(i) => &i.attrs,
+            Item::Trait(i) => &i.attrs,
+            Item::Use(i) => &i.attrs,
+            _ => &[],
+        };
+        if !is_test_code(attrs) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        if !is_test_code(&f.attrs) {
+            visit::visit_impl_item_fn(self, f);
+        }
+    }
+
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        if !is_test_code(&f.attrs) {
+            visit::visit_trait_item_fn(self, f);
         }
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        if item.attrs.iter().any(is_test_attr) {
-            return;
-        }
         for (parent, name, local) in imports(&item.tree, "") {
             if parent != "craft_atomic" {
                 continue;

@@ -430,11 +430,10 @@ impl DirectoryBundleWriter {
         let mut stats = DirectoryStats::default();
         let mut flushed: HashSet<PathBuf> = HashSet::new();
 
+        // First, since `safe_target` makes a missing folder without flushing it.
+        ensure_object_directories(files, &root, bundle.entries.keys())?;
         for (path, bytes) in bundle.entries.iter().filter(|(path, _)| is_object_path(path)) {
             let target = safe_target(&root, path)?;
-            if let Some(parent) = target.parent() {
-                ensure_directory(parent)?;
-            }
             refuse_symlink(&target)?;
             if let Some(signature) = file_signature(&target)? {
                 let cached = self.verified.get(path).is_some_and(|entry| entry.signature == signature);
@@ -635,14 +634,31 @@ fn flush_directory(files: &dyn craft_atomic::AtomicFs, folder: &Path) -> Result<
     }
 }
 
-fn ensure_directory(path: &Path) -> Result<()> {
+/// Makes the folders of the objects among `paths` that are missing, and flushes their entries in `root`: the manifest must
+/// not outlast them. A folder whose entry could not be flushed is removed, so that the next save makes it again. An empty
+/// one can be left from a save that ended before the flush, so it is flushed too.
+fn ensure_object_directories<'a>(files: &dyn craft_atomic::AtomicFs, root: &Path, paths: impl Iterator<Item = &'a String>) -> Result<()> {
+    let kinds: HashSet<&str> = paths.filter(|path| is_object_path(path)).filter_map(|path| path.split_once('/')).map(|(kind, _)| kind).collect();
+    for kind in kinds {
+        let folder = root.join(kind);
+        let new = ensure_directory(&folder)? || fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none());
+        if new && let Err(error) = flush_directory(files, root) {
+            let _ = fs::remove_dir(&folder);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Makes the folder at `path` when it is missing; `true` when this call made it.
+fn ensure_directory(path: &Path) -> Result<bool> {
     refuse_symlink(path)?;
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(metadata) if metadata.is_dir() => Ok(false),
         Ok(_) => Err(Error::InvalidBundle(format!("{} is not a directory", path.display()))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir(path).map_err(io_error)?;
-            Ok(())
+            Ok(true)
         }
         Err(error) => Err(io_error(error)),
     }
@@ -828,6 +844,25 @@ mod tests {
         let bundle = DirectoryBundle::open(&root, Limits::default()).unwrap();
         assert_eq!(bundle.manifest().unwrap(), br#"{"revision":1}"#);
         assert_eq!(bundle.object(&first).unwrap(), b"first");
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_new_object_folder_that_cannot_be_flushed_into_the_bundle_fails_the_save() {
+        let root = std::env::temp_dir().join(format!("craft-bundle-folder-flush-{}", std::process::id())).join("document.pcraft");
+        let _ = fs::remove_dir_all(&root);
+        let mut writer = DirectoryBundleWriter::default();
+        // An earlier save ended before it flushed the folder. The second save makes it again, and still has to flush it.
+        fs::create_dir_all(root.join(craft_pcraft_format::TILES_DIR)).unwrap();
+        for _ in 0..2 {
+            let failed = writer.save_directory_with(&NoDirSync("document.pcraft"), &root, next());
+            assert!(matches!(failed, Err(Error::Io(_))));
+            assert!(!root.join(craft_pcraft_format::TILES_DIR).exists());
+            assert!(!root.join(craft_pcraft_format::MANIFEST).exists());
+        }
+        writer.save_directory(&root, next()).unwrap();
+        assert!(!writer.unflushed());
+        assert_eq!(DirectoryBundle::open(&root, Limits::default()).unwrap().manifest().unwrap(), br#"{"revision":2}"#);
         fs::remove_dir_all(root.parent().unwrap()).unwrap();
     }
 }
