@@ -4,6 +4,81 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-markdown, craft-flow, craft-html, craft-odf: a quoted list item keeps its further paragraphs
+
+- Markdown import: a further paragraph of a list item in a block quote, and a quote in a list item, were joined to the
+  last item before them with a line break, so one after a sublist became text of the sublist. Each is now an unnumbered
+  paragraph of its own item in the Quote style.
+- `craft_flow::continues_list` also gives the level of a `Kind::Quote` paragraph whose `item` is set, so the list goes on
+  after it. Markdown, HTML and OpenDocument export write it as a quote inside its item. No call changes.
+
+### craft-png, craft-gif, craft-zip: an output that failed gets no more writes
+
+- `craft_png::write_8bit` and `write_16bit`, `craft_gif::write::AnimationWriter` and `craft_zip::Writer::to_writer` make no
+  more calls to the caller's output once one has failed. They wrote the end of the file to it after the error, when the
+  encoder inside was dropped.
+- After such a failure `AnimationWriter` and `craft_zip::Writer` return an error from every later call. An entry of
+  `craft_zip::Writer::add_with` whose closure fails by itself can still be added again.
+- `craft_zip::Writer` makes a write the destination interrupted (`ErrorKind::Interrupted`) again. At the end of a deflated
+  entry it failed the archive.
+- No signature changes.
+
+### craft-ui-contract: a tooltip as tall as its room stands clear of the pointer
+
+- A rich tooltip body that takes all the room it is offered and lies under the mouse pointer is laid out again in the room
+  past the pointer, also in a palette's own tooltip window. It stayed at the control, partly covered. A body that would
+  get less than half of its room there stays at the control, as before, and so does one whose own height is more than the
+  room past the pointer. No call changes.
+
+### craft-pathops: gap bridges do not count toward a merge's segment limit
+
+- `FaceMerger::with_gap` and `with_gap_report` count only the art's own segments toward `SHAPE_BUILDER_MAX_SEGMENTS`, as
+  the Shape Builder does. The temporary bridges counted too, so art just under the limit had its faces found in the
+  planar map and then united from their outlines, which can leave a hairline gap or a spur where they met.
+
+### craft-ui-contract: a window kept above its owner is listed before it in every case
+
+- `WindowHost::viewport_at`, `viewports_at` and `viewports_under` list a window that the window system keeps above its
+  owner before that owner also while neither has had the focus. The smaller of the two came first, so a drag for the
+  front window could drop in a main window behind a larger document window.
+- On X11, raising a window over a focused document window that belongs to the main window leaves the main window where it
+  is in that order. It could be listed before a document window that lies over it.
+- For tests, `craft_ui::testing::windows::own_windows_on_x11` marks the app's floating document windows as belonging to
+  the main window with no X server.
+
+### craft-svg, craft-pdf: embedded SVGs share the style sheet limits
+
+- The style sheets of the SVG documents embedded in a drawing's `<image>` data URLs may together come to what those of
+  one document may: 4,000,000 rules and declarations, each declaration counted once for every selector of its rule,
+  100,000,000 rules put in order again, and 5,000,000 selector tests along parents and siblings. Each document had as
+  much for itself. The drawing around them keeps its own, and apps change nothing. This holds for `ImageResolver`,
+  `image_resolver`, `ValidatedImageResolver` and `tree::EmbeddedAllowance`, and so for craft-pdf's `write::svg`.
+- An embedded SVG that needs more than the ones before it left is left out. `ImageUsage` counts it in
+  `svg_limit_images` and `svg_resource_limit_images`. One with more rules and declarations than are left uses up the
+  rest, so the styled ones after it are left out too, before their style sheets are read. The selector tests stop at
+  those that are left, so an SVG that takes more also counts there when it takes too many on its own.
+- The caller's own style sheet, `usvg::Options::style_sheet`, counts for each embedded SVG. The selector tests count at
+  each read: `ValidatedImageResolver` reads a document again when it repairs an image URL in it.
+
+### craft-suite-account: a token refresh does not undo `Store::forget`
+
+- `Store::forget` moves the account's row to its next generation when it clears the token. A token refresh that was under
+  way stored its token, and the account was signed in again. It now gets `Error::StaleGeneration`, unless `forget`
+  returned an error. The row stays on the list, and an app that kept the account from before the call reads it again
+  before its next `update_token`.
+- When the list can be read and not written, or has no room for the change, the token is cleared and `forget` returns
+  `Error::Io`. A refresh from before the call can still store its token then, so an app calls `forget` again.
+- When the keychain refuses, `forget` puts the list back, and the account and its refreshes go on as before. If the list
+  cannot be put back, the token stays and the account's refreshes get `Error::StaleGeneration`.
+- When only the last write of the list fails, `forget` returns `Ok`, and `update_token` returns `Error::StaleGeneration`
+  also for an account that was read again. In both cases another `forget`, a `discard` or a sign-in ends that.
+- `forget` takes the accounts lock in every folder. When another app holds it for too long, that is `Error::Io` and the
+  token stays. Before, only a folder with a sign-in from an earlier build waited for the lock.
+- `migrate::adopt` returns `Error::StaleGeneration`, and leaves the session file for the next call, when another app calls
+  `forget` for a listed account before `adopt` has looked at the list for the last time. It stored the token of the file
+  in the same call, or deleted the file when the keychain had just answered that the token was there. A `forget` after
+  that last look is as one after `adopt`: the answer is `Adopted::Taken` and the file is gone.
+
 ### craft-ui-contract, craft-behavior: a content-sized `Grid` with a fill column keeps to its room
 
 - A `Grid` without `fill_width` that has a `Content` column and a fill column measured wider than its room by its
@@ -13,11 +88,37 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `GridCursor::settling` makes a cursor for a sweep that sizes the grid. `GridCursor::settled_end` tells where its
   cells end in the next pass, `GridCursor::taken` what a cell takes of the flow meanwhile, and `GridCursor::overhang`
   records content that runs past the cell last placed.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
   without comparing it each time. With a 15 MB font, the conversion used to stop with "the program runs too long" after
   about 13,000 new characters and sizes, or 5,000 on wasm32. No call changes.
+
+### craft-metafile: CGM circles, wide characters, clear cells and font names are read as the file gives them
+
+- `parse_cgm` draws a CIRCULAR ARC 3 POINT that ends where it starts as the whole circle through its middle point. It
+  drew a line of no length. The outline of a whole circle closed as a pie has its radius once.
+- Text is as many times wider as its CHARACTER ORIENTATION base vector is longer than its up vector.
+- Cells of the TRANSPARENT CELL COLOUR are clear. They were drawn in that color.
+- Font names are read as UTF-8 or UTF-16 when BEGIN METAFILE's string designates one, so a name with letters outside
+  ASCII finds its font.
+
+### craft-svg, craft-ui-contract: an icon's style rules match its own stroke widths
+
+- An icon of an app set or a pack with a stroke width of its own keeps the parts that its style sheet picks by
+  `stroke-width`, as in `path[stroke-width='2']`. The rules were matched against the widths scaled to the drawn size,
+  so they missed parts or took others. No call changes.
+- Such an icon draws up to the 1 MiB an icon may have. One just below it was refused when its scaled widths were
+  longer than the ones in the file. Scaled widths are no longer rounded to three decimals.
+- `Preflight::parse_with_scaled_strokes` in `craft_svg::tree` gives the tree of a drawing with its `stroke-width`
+  attributes multiplied by a factor.
+
+### craft-pathops: smoothing simple closed paths takes less time at low levels
+
+- `smooth_level`, `smooth_level_with_origin` and `smooth_part` smooth a closed path on a grid of up to 65,536 cells. When
+  its samples need fewer cells than the grid has, at most two for each sample, only those are smoothed, as for open
+  paths. The results are the same within rounding.
 
 ### craft-ui-widgets, craft-ui-patterns: a stacked slider row shows its reset dot
 
@@ -34,6 +135,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
   The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
+
+### craft-pathops: art with many anchors on one upright line takes less time
+
+- The Pathfinder, Live Paint, Shape Builder and `adjacency` results land on the anchors of the paths they come from. Each
+  result anchor was compared with the input anchors at its x one after another, over a billion comparisons for 65,000 of
+  them on one upright line. It is now compared with the few near it. The results do not change.
 
 ### craft-theme-editor: two browser tabs keep each other's theme drafts
 
@@ -84,6 +191,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   the rest of the record.
 - `Layout::block_record` and `DimAssoc::dimension` are no longer the record's owner. A record without a subclass marker
   gave its first group 330, and a LAYOUT with a marker but no 330 after it gave its dictionary; that one now gives `None`.
+
+### craft-control-protocol: a reply that fails to send is not written again
+
+- After a failed write, `send` returns the error without another write. It wrote the buffered rest of the reply a second
+  time, so a client that had stopped reading held a socket with a write timeout for a second timeout. If that write went
+  through, the client got a reply with a part missing. No call changes.
 
 ### craft-mesh: a PLY point cloud keeps the name of its texture
 
@@ -192,6 +305,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   returned `Some(false)` for them.
 - In a browser on a Mac, a key held with Cmd still acts at each repeat: the browser reports no release of a key while Cmd
   is held, so a repeat looks like a second press.
+
+### craft-pathops: the gap search holds one list of the crossings near a loose end
+
+- The gap searches (`find_gaps`, `try_find_gaps`, `find_gaps_with_report`, Live Paint and Shape Builder) no longer list
+  the crossings of two paths before measuring them, which took 32 more bytes for each crossing. They measure a place
+  where an open path meets the end of a gap once, however many other places it is compared with. The results do not
+  change.
 
 ### craft-ui-contract: a held Enter or Space flips a toggle, a disclosure or a popup once
 
@@ -442,6 +562,7 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - The events of the list are dropped. Content-Aware Fill and Select and Mask do not show the limit that refused it.
   In Content-Aware Fill, Liquify, and Select and Mask, a stroke or drag goes on unless the list picked another tool.
   If it did, the gesture ends as after any tool switch. In Vanishing Point, a drag under way always goes on.
+
 ### Dialogs: a refused `ui.dialog.set` list leaves the other hosted dialogs as they were
 
 - When one of these dialogs refuses a field of a list, everything the fields before it changed goes back: Create Shape,
