@@ -166,14 +166,20 @@ fn a_first_line_field_takes_the_first_line_however_text_comes_in() {
         ("inserted by assistive technology", |id, text| access(id, Action::ReplaceSelectedText, text)),
     ];
     for (way, event) in ways {
-        for (text, kept) in
-            [("one\ntwo\nthree", "one"), ("one\r\ntwo", "one"), ("one\u{2028}two", "one"), ("a\tb\nc", "a\tb"), ("\ntwo\nthree", " two three")]
-        {
+        for (text, kept) in [
+            ("one\ntwo\nthree", "one"),
+            ("one\r\ntwo", "one"),
+            ("one\u{2028}two", "one"),
+            ("\u{2029}two", " two"),
+            ("a\tb\nc", "a\tb"),
+            ("\ntwo\nthree", " two three"),
+        ] {
             assert_eq!(entered(LineBreaks::FirstLine, |id| event(id, text)), kept, "{text:?} {way}");
         }
     }
     let composing = |text: &str| Event::Ime(egui::ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None });
     let (cut, plain) = (entered(LineBreaks::FirstLine, |_| composing("one\ntwo")), entered(LineBreaks::Field, |_| composing("one")));
+    assert_ne!(plain, "Old", "text still composed when the field ends enters");
     assert_eq!(cut, plain, "text still composed when the field ends");
     let pasted = entered(LineBreaks::Field, |_| Event::Paste("one\ntwo".to_owned()));
     assert_eq!(pasted, "one two", "without the option a paste keeps every line");

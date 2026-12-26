@@ -1289,7 +1289,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-layers, craft-ui-contract, craft-ui-widgets: a rename can keep only the first line of entered text
 
 - `LineBreaks::FirstLine` is new: a single-line field takes only the first line of typed, pasted, composed or dictated
-  text, so no line break gets in. The Unicode line and paragraph separators and next line end a line too. Text that
+  text, so no line break gets in. Vertical tab, form feed and the Unicode line ends count as breaks too. Text that
   starts with a line break gets spaces for its breaks.
 - `LayersPanel::rename_first_line(true)` switches it on for the name field, and `rename_first_line` does so for the rename
   editor of a `List`, a `Table` or a `TileGrid`. Without the call nothing changes.

@@ -2900,6 +2900,41 @@ fn a_composition_a_utf16_budget_refuses_gives_the_selection_back() {
     }
 }
 
+/// Some platforms clear the composing text right before they commit it. A commit refused then gives the selected text back.
+#[trial]
+fn a_refused_commit_after_a_cleared_composition_keeps_the_selected_text() {
+    let composed = |composing: &str| Event::Ime(egui::ImeEvent::Preedit { text: composing.into(), active_range_chars: None });
+    let commit = || Event::Ime(egui::ImeEvent::Commit("\u{1F600}".into()));
+    let frames = [vec![vec![composed("\u{1F600}"), composed(""), commit()]], vec![vec![composed("\u{1F600}")], vec![composed(""), commit()]]];
+    for frames in frames {
+        let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+        *value.borrow_mut() = "abc".into();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, 2, 0)).settle();
+        for events in frames {
+            fixture.frame(events).settle();
+        }
+        assert_eq!(&*value.borrow(), "abc");
+        let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+        assert_eq!(selection, Some((2, 0)));
+    }
+}
+
+/// A replacement that is refused while text is composed over a selection keeps the selected text.
+#[trial]
+fn a_replacement_a_utf16_budget_refuses_leaves_a_composition() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "abc".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 0, 2)).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "Y".into(), active_range_chars: None })]).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("\u{1F600}"))).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Commit("Y".into()))]).settle();
+    assert_eq!(&*value.borrow(), "Yc", "the composition goes on and its commit replaces the selection");
+}
+
 /// A selection request between a composition and its refused commit already recorded the composing text, which the
 /// refusal then adds to and does not take away.
 #[trial]

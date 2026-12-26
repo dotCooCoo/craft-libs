@@ -650,7 +650,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
-    /// The name field keeps only the first line of typed, pasted or dictated text. Off, a pasted line break becomes a
+    /// The name field keeps only the first line of typed, pasted or dictated text, and text that starts with a line break
+    /// gets spaces for its breaks. A name that holds a break already opens with it. Off, a pasted line break becomes a
     /// space.
     pub fn rename_first_line(mut self, on: bool) -> Self {
         self.rename_first_line = on;

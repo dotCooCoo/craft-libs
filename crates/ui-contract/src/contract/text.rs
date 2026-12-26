@@ -594,8 +594,7 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
         } else if let Some(text) = text_access::requested_insert(&request)
             && !read_only
         {
-            insert_access(&ctx, state, widget, decl, place, edits, text);
-            selected = true;
+            selected |= insert_access(&ctx, state, widget, decl, place, edits, &text);
         }
         let current = displayed(state, &decl.shown);
         let mut saved = state.access_edits.as_deref().cloned().unwrap_or_default();
@@ -611,6 +610,8 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
     selected
 }
 
+/// Replaces the selection with `text` for an AccessKit request and commits the draft. Returns false, with the draft, its
+/// selection and a composition as they were, when none of `text` fits the UTF-16 budget.
 fn insert_access(
     ctx: &egui::Context,
     state: &mut TextState,
@@ -618,15 +619,28 @@ fn insert_access(
     decl: &TextPart,
     place: Option<usize>,
     edits: &mut Vec<Splice>,
-    text: String,
-) {
-    end_composition(ctx, state, widget, decl, place, edits);
-    let text = adapter::entered(&text, &decl.options);
+    text: &str,
+) -> bool {
+    let text = adapter::entered(text, &decl.options);
     let insert = if decl.options.multiline() { text.into_owned() } else { text.replace(['\n', '\r'], " ") };
     let filtered: String = insert.chars().filter(|c| (decl.filter)(*c)).collect();
     if filtered != insert {
         crate::runtime::frame::refuse(ctx);
     }
+    apply_ime_before(ctx, state, widget, decl, place, false, edits);
+    let base = state.draft.as_deref().unwrap_or(&decl.shown);
+    let end = base.chars().count();
+    let replaced = state.preedit.as_ref().map_or_else(
+        || {
+            let (caret, anchor) = adapter::selection(ctx, widget).unwrap_or((end, end));
+            caret.min(anchor)..caret.max(anchor)
+        },
+        |preedit| preedit.replaced(base),
+    );
+    if utf16_insert(base, replaced, &filtered, decl.options.max_utf16_units).is_none() {
+        return false;
+    }
+    end_composition(ctx, state, widget, decl, place, edits);
     if let Some(limit) = decl.options.limit {
         // The resolver drops the characters the codec rejects, so they take no room under the limit. The
         // selection moves with the characters the cleanup keeps.
@@ -664,12 +678,12 @@ fn insert_access(
     let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
     let room = decl.options.limit.map_or(usize::MAX, |limit| limit.saturating_sub(end - (hi - lo)));
     let insert: String = filtered.chars().take(room).collect();
-    // Text none of which fits the UTF-16 budget is refused, and the edit goes on.
-    let Some(insert) = utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units) else { return };
+    let Some(insert) = utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units) else { return false };
     edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
     state.draft = Some(adapter::replace_selected(ctx, widget, base, insert, decl.options.max_utf16_units));
     state.dirty = true;
     state.end = Some(End::Blur);
+    true
 }
 
 /// The text the part shows over the draft (or `shown`, the value's own text): the composing text of the input method

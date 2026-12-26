@@ -66,7 +66,7 @@ impl Preedit {
     /// The characters of `draft` the composing text is shown in place of; empty, at its place, when there are none. The
     /// component or the app can put another text under a running composition: the composing text is then shown in place of
     /// all of it, or of none when it stood in place of a part.
-    fn replaced(&self, draft: &str) -> std::ops::Range<usize> {
+    pub(crate) fn replaced(&self, draft: &str) -> std::ops::Range<usize> {
         if draft == self.draft {
             return self.at..self.at + self.over;
         }
@@ -641,6 +641,9 @@ pub(crate) fn apply_ime(
         let end = text.chars().count();
         text_edit::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)))
     };
+    // The characters a composition stood over, where they were and whether the selection ran backwards, once an empty
+    // update ended it: some platforms send one right before the commit, which may then be refused.
+    let mut cleared: Option<(String, usize, bool)> = None;
     for edit in edits {
         let mut kept = None;
         let edit = match edit {
@@ -679,7 +682,12 @@ pub(crate) fn apply_ime(
                         .and_then(|saved| saved.after_preedit_replacement(change));
                     text_edit::discard_display_cursor(ctx, widget);
                 }
+                cleared = None;
                 if composing.is_empty() {
+                    if !replaced.is_empty() && old.is_some() {
+                        let over = text.chars().skip(replaced.start).take(replaced.len()).collect();
+                        cleared = Some((over, replaced.start, backwards));
+                    }
                     changed |= state.preedit.take().is_some_and(|preedit| drop_replaced(ctx, &preedit, text, widget));
                 } else {
                     state.preedit =
@@ -690,6 +698,7 @@ pub(crate) fn apply_ime(
             EditorInput::Text(typed) => {
                 let first_change = changes.len();
                 let composed_from = composed_from.take();
+                let cleared = cleared.take();
                 let preedit = state.preedit.take();
                 let end = text.chars().count();
                 let at = preedit.as_ref().map(|p| p.replaced(text)).map_or_else(|| selection(text), |replaced| (replaced.start, replaced.end));
@@ -714,6 +723,15 @@ pub(crate) fn apply_ime(
                         // characters it was shown in place of keeps them selected.
                         Some(from) => changes.truncate(from),
                         None => changes.push(Splice::replacement(lo, removed, hi - lo)),
+                    }
+                } else if let Some((over, start, backwards)) = cleared {
+                    let (at, end) = (byte_of(text, start), start + over.chars().count());
+                    text.insert_str(at, &over);
+                    let (caret, anchor) = if backwards { (start, end) } else { (end, start) };
+                    text_edit::select(ctx, widget, anchor, caret);
+                    match composed_from {
+                        Some(from) => changes.truncate(from),
+                        None => changes.push(Splice::replacement(start, 0, end - start)),
                     }
                 }
                 if let Some((caret, anchor)) = kept {
@@ -741,6 +759,7 @@ pub(crate) fn apply_ime(
                     state.preedit.as_ref().is_some_and(|preedit| saved.span == preedit.span(text)) && saved.matches_draft((caret, anchor))
                 });
                 composed_from = None;
+                cleared = None;
                 let first_change = changes.len();
                 // The input method deletes two stretches, not one: `[lo - gone_before, lo)` before the selection and
                 // `[hi, hi + gone_after)` after it. The characters between the stretches remain selected.
