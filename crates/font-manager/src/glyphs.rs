@@ -650,7 +650,7 @@ impl<'a> GlyphsPanel<'a> {
             font_changed = face_family != held_family || face_style != held_style;
             if font_changed {
                 // The recents over the lists are drawn already, in the face before the pick.
-                ctx.request_repaint();
+                craft_ui::runtime::frame::request_repaint(&ctx);
             }
             let face = (face_family.as_str(), face_style.as_str());
 
@@ -812,10 +812,9 @@ impl<'a> GlyphsPanel<'a> {
                     state.recent.retain(|g| *g != glyph);
                     state.recent.insert(0, glyph);
                     state.recent.truncate(RECENT_LIMIT);
-                    if !used_in_row {
-                        *cx.memory::<RecentToStart>() = RecentToStart(true);
-                        ctx.request_repaint();
-                    }
+                    *cx.memory::<RecentToStart>() = RecentToStart(!used_in_row);
+                    // The row is drawn already, with the recents before this one.
+                    craft_ui::runtime::frame::request_repaint(&ctx);
                 }
                 activated_out = Some(cell);
             }

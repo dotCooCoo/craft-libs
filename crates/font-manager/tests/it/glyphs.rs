@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use craft_font_manager::glyphs::{CellInfo, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings};
-use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, MemoProps, MemoView, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Room, trial};
@@ -420,6 +420,43 @@ fn the_recent_row_stands_over_the_pickers_and_keeps_its_place_and_cell_size() {
     fx.settle();
     assert!(rect(&fx, &name(FIRST)).width() > first.width(), "the grid is zoomed");
     assert_eq!(rect(&fx, &name(RECENT)), recent, "zooming the grid leaves the row alone");
+}
+
+/// A host may show the panel in a memoized view that does not follow the panel's own settings: PhotoCraft's floating
+/// panel kept the old recent row after Enter until the pointer moved.
+#[trial]
+fn a_used_glyph_is_in_the_recent_row_of_a_memoized_panel_without_more_input() {
+    #[derive(MemoProps)]
+    struct Host<'a> {
+        version: u64,
+        #[memo_props(covered_by = "version", reason = "the settings are the panel's own, which asks for a run itself")]
+        settings: &'a mut GlyphsPanelSettings,
+    }
+    fn host(host: &mut Host<'_>, ui: &mut egui::Ui) {
+        let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
+        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *host.settings))
+            .can_insert(true)
+            .show(ui);
+    }
+    const USED: char = 'ā';
+    let mut settings = GlyphsPanelSettings::default();
+    let mut fx = Fixture::new(move |ui| {
+        MemoView::new("glyphs", Host { version: 0, settings: &mut settings }, host).show(ui);
+    });
+    fx.room(egui::vec2(320.0, 420.0)).settle();
+    // The row stands over the grid, so its cell of the glyph is found first.
+    let in_row = |fx: &Fixture| {
+        let rect = |label: &str| fx.by_label(label).unwrap_or_else(|| panic!("missing {label}")).rect;
+        rect("Recently Used").contains_rect(rect(&name(USED)))
+    };
+    assert!(!in_row(&fx), "the glyph is in the grid only");
+    let used = fx.by_label(&name(USED)).expect("a cell of the grid");
+    fx.click(&used).frame(vec![Event::PointerGone]).settle();
+    fx.key(egui::Key::Enter, egui::Modifiers::NONE);
+    for _ in 0..4 {
+        fx.frame(Vec::new());
+    }
+    assert!(in_row(&fx), "the recent row shows the used glyph");
 }
 
 #[trial]
