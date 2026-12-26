@@ -1593,7 +1593,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 let room_height = if resizable && !sizing { room.y.min((ui.clip_rect().bottom() - ui.cursor().min.y).max(0.0)) } else { room.y };
                 // The class column beside the list can be higher than the whole rows that fit. Hiding it keeps the
                 // menu's height.
-                let column = classes_room.filter(|_| has_filters && !chips).map_or(0.0, |column| column.y.min(room.y));
+                let column = classes_room.filter(|_| has_filters && !chips).map_or(0.0, |column| column.y.min(room_height));
                 let beside = if resizable && !sizing { room_height } else { column };
                 let height = list_size.height_beside(room_height, sample_size.row, beside, slots.len());
                 // An opened list brings the current row into view until its height stands: the first passes can still

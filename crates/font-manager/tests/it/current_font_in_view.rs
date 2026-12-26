@@ -69,7 +69,8 @@ fn the_opened_list_shows_the_current_font_whole_and_fills_its_height() {
             }
         }
         let foot = shown_rows(&mut fx, "Plain").iter().map(|clip| clip.bottom()).fold(0.0, f32::max);
-        let classes = fx.by_label("Decorative").expect("the class column").rect.bottom();
+        // A small window lists only the first classes.
+        let classes = fx.by_label("Decorative").or_else(|| fx.by_label("All Classes")).expect("the class column").rect.bottom();
         assert!(foot + 1.0 >= classes, "{preview:?} in {window}: the rows end at {foot}, beside classes down to {classes}");
 
         // A current font among the recents is at the top already, so the list stays there.
