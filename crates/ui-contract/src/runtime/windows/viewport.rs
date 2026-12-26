@@ -566,12 +566,15 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settlin
         }
     }
     let pressed = pressed_lately(ctx, viewport);
-    // The root pass that ends asked the system: the palette still reports a focus it lost to another app.
-    let inactive = waits && reported_inactive(ctx);
+    // The root pass that ends asked the system: the palette still reports a focus it lost to another app. When the app
+    // became active after that, the next root pass decides.
+    let reports = shared(ctx, |shared| shared.activity_reports);
+    let reported_away = waits && reported_inactive(ctx);
     let newest = reported.iter().find(|(id, _)| *id == viewport).map(|(_, facts)| *facts);
     let back = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let FocusBack { to, due, .. } = record.focus_back?;
+        let FocusBack { to, due, active_at, .. } = record.focus_back?;
         let elsewhere = reported.iter().any(|(id, facts)| *id != viewport && *id != to && facts.focus_reported);
+        let inactive = reported_away && active_at != Some(reports);
         let focused = newest.or(record.facts).is_some_and(|facts| facts.focus_reported);
         if now > due || elsewhere || pressed || inactive || (waits && !focused) {
             record.focus_back = None;
@@ -579,7 +582,7 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settlin
         }
         record.focus_back.take_if(|_| focused)
     });
-    let Some(FocusBack { to, due, .. }) = back else { return };
+    let Some(FocusBack { to, due, active_at, .. }) = back else { return };
     // A window that closed gets no focus.
     let Some((_, facts)) = reported.iter().find(|(id, _)| *id == to) else { return };
     // Neither does one blocked by a modal that opened in this frame.
@@ -599,7 +602,7 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settlin
         crate::runtime::egui::repaint::request_of(ctx, to);
         return;
     }
-    return_focus(ctx, to, viewport, facts, due);
+    return_focus(ctx, to, viewport, facts, (due, active_at));
 }
 
 /// Whether the system reported the app inactive in the last root pass. In the pass of a deferred window the report can be
@@ -640,7 +643,7 @@ pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, fac
     let elsewhere = newest.iter().any(|(window, facts)| ![viewport, from].contains(window) && facts.focus_reported);
     let palette = newest.iter().find(|(window, _)| *window == from).map(|(_, facts)| *facts).or_else(|| recorded(from));
     if !elsewhere && palette.is_some_and(|facts| facts.focus_reported) && !pressed_lately(ctx, from) {
-        return_focus(ctx, viewport, from, facts, due);
+        return_focus(ctx, viewport, from, facts, (due, None));
     }
 }
 
@@ -650,9 +653,13 @@ pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, fac
 /// one. A palette in a deferred window is not shown in every frame: the root's input lists it. While the app is inactive,
 /// no return stays pending for the own pass of its window. One whose palette has not taken the focus yet ends once the
 /// app was active with the palette shown and is not any more: the app may not be active yet as it is restored. A report of
-/// an inactive app from before the palette was shown in this pass ends none.
+/// an inactive app from before the palette was shown in this pass ends none. A press in the palette ends the pending return
+/// here too: the window's own pass can come frames later.
 pub(super) fn settle_focus_returns(ctx: &Context, windows: &[ViewportId], settling: Settling<'_>) {
+    let pending: Vec<ViewportId> = shared(ctx, |shared| shared.focus_return_pending.iter().map(|(_, from, _)| *from).collect());
+    let pressed: Vec<ViewportId> = pending.into_iter().filter(|from| pressed_lately(ctx, *from)).collect();
     let (active, reports) = shared(ctx, |shared| {
+        shared.focus_return_pending.retain(|(_, from, _)| !pressed.contains(from));
         if shared.system_active == Some(false) {
             shared.focus_return_pending.clear();
         }
@@ -675,8 +682,8 @@ pub(super) fn settle_focus_returns(ctx: &Context, windows: &[ViewportId], settli
 /// Gives the focus back to `to`, whose current facts are `facts`, from the palette `from` if no modal blocks it and no
 /// native dialog holds the input. While a minimized window hides `to` or the last root pass found the app inactive, the
 /// return waits for the end of a root pass ([`settle_focus_returns`]), until the pass time `due`. It ends when the app
-/// became inactive after that root pass.
-fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewports::Facts, due: f64) {
+/// became inactive after that root pass, or after it was active at `active_at` ([`FocusBack::active_at`]).
+fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewports::Facts, (due, active_at): (f64, Option<u64>)) {
     // A window minimized again gets no focus: the focus would restore it.
     if facts.minimized {
         return;
@@ -691,13 +698,15 @@ fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewpor
     }
     // The user has switched to another app since the last root pass: a palette that has the focus once the app is active
     // again is the window the user chose.
-    if !reported_inactive(ctx) && active_now(ctx) == Some(false) {
+    let (active, reports) = (active_now(ctx), shared(ctx, |shared| shared.activity_reports));
+    if active == Some(false) && (!reported_inactive(ctx) || active_at == Some(reports)) {
         return;
     }
     // The focus would restore the minimized window too. One that is just being restored tells it in its own pass, which may
     // still come in this frame. While the app is inactive, the palette can report a focus it lost to another app.
     if reported_inactive(ctx) || minimized_with_owner(ctx, crate::runtime::egui::root::target(ctx, to)) {
-        PerViewport::<Record>::with(ctx, from, |record| record.focus_back = Some(FocusBack { to, due, active_at: None, waits: true }));
+        let active_at = (active == Some(true)).then_some(reports);
+        PerViewport::<Record>::with(ctx, from, |record| record.focus_back = Some(FocusBack { to, due, active_at, waits: true }));
         crate::runtime::egui::repaint::request_after(ctx, ViewportId::ROOT, super::FOCUS_RETURN_POLL_SECONDS);
         return;
     }
@@ -1048,8 +1057,11 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
         if crate::runtime::frame::external_modal_open(ctx) || minimized_with_owner(ctx, crate::runtime::egui::root::target(ctx, opener)) {
             return;
         }
-        // The popup window can report a focus it lost to another app.
-        if reported_inactive(ctx) || active_now(ctx) == Some(false) {
+        // The popup window can report a focus it lost to another app. The window the user comes back to keeps the focus.
+        if active_now(ctx) == Some(false) {
+            return;
+        }
+        if reported_inactive(ctx) {
             shared(ctx, |shared| shared.focus_owed.push((opener, Some(viewport))));
             crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
             return;
