@@ -109,6 +109,8 @@ struct Shared {
     asks: RefCell<VecDeque<FocusTarget>>,
     /// Whether the body shows a button before the field.
     button: Cell<bool>,
+    /// Whether the body leaves the field out.
+    fieldless: Cell<bool>,
 }
 
 /// A flyout's body that holds only a text field over the shared text, until a test shows the button before it.
@@ -124,7 +126,9 @@ impl DockPanels<usize> for FieldBody {
         if self.0.button.get() {
             Button::new("Options").show(ui);
         }
-        TextField::new("Search", Bind::bound(&mut *self.0.text.borrow_mut())).show(ui);
+        if !self.0.fieldless.get() {
+            TextField::new("Search", Bind::bound(&mut *self.0.text.borrow_mut())).show(ui);
+        }
     }
 }
 
@@ -193,6 +197,17 @@ fn tab_enters_at_a_button_the_body_puts_before_its_field() {
     fixture.key(Key::Tab, Modifiers::NONE).idle(2);
     let focus = focus_rect(&fixture);
     assert!(focus.is_some_and(|rect| button.contains(rect.center())), "Tab goes to the button at {button:?}, not to {focus:?}");
+}
+
+/// With the field gone again before the next Tab, Tab goes on to the next icon, not to the flyout's header.
+#[trial]
+fn tab_goes_on_from_the_icon_once_the_field_is_gone() {
+    let (mut fixture, icons, shared) = opened_by_enter();
+    shared.fieldless.set(true);
+    fixture.settle();
+    assert!(fixture.by_label("Search").is_none(), "the body shows no field");
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    assert!(on_icon(&fixture, icons[2]), "Tab goes on to the next icon, not to {:?}", focus_rect(&fixture));
 }
 
 /// Once the focus has left the icon, Tab from it goes on to the next icon as in any open flyout.

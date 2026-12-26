@@ -624,9 +624,14 @@ impl State {
         if let Some((scope, opener)) = self.tab_into.take()
             && forward
             && self.stop_of_focus().is_some_and(|rec| rec.stop.key() == opener)
-            && let Some(first) = entries.iter().map(Entry::arrival).find(|rec| self.in_scope(rec.scope, Some(scope))).cloned()
         {
-            return self.focus_stop(first);
+            // With its fields gone, a button of its header or footer is no place to enter it.
+            let mut inside = entries.iter().map(Entry::arrival).filter(|rec| self.in_scope(rec.scope, Some(scope)));
+            if let Some(first) = inside.next()
+                && (first.stop.text || inside.any(|rec| rec.stop.text))
+            {
+                return self.focus_stop(first.clone());
+            }
         }
         let top = current.as_ref().and_then(|rec| rec.stop.group).map(|group| self.last().outermost(group));
         let Some(mut next) = cycle(&entries, current.as_ref(), top, forward) else { return Vec::new() };
