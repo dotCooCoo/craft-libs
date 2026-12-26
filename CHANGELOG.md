@@ -1817,6 +1817,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
 
+### craft-font-store: a Language pack can be removed from a store on a Windows network share
+
+- `remove_language_pack` gave an error on Windows when the font store was on a network share, also on one with a drive
+  letter, and the pack stayed. The later cleanup of a removed pack's files did not work there either.
+
 ### craft-font-store: files are read and moved in the folder the store holds
 
 - For a family an app made, installs and removals read the files through the folder they hold open, as they already moved
