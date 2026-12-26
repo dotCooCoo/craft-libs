@@ -1823,6 +1823,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `ArtboardTool`: while a board is drawn, Shift makes it a square of the drag's shorter side. Under rules with
   `multi_select`, where a Shift press draws a marquee, drawing is unchanged.
 
+### craft-draw: Alt draws an artboard from its centre
+
+- `ArtboardTool`: while a board is drawn, Alt makes the press point the board's centre. With Shift as well, the board is
+  a square round that point, except under rules with `multi_select`, where a Shift press draws a marquee.
+
 ### craft-draw: Add Anchor's ⌥ drag from an anchor copies its subpath
 
 - Under `BezierTool::AddAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, as one from
