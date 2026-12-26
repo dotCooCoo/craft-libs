@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: page keys scroll a dialog from its buttons
+
+- Page Up, Page Down, Home and End scroll the body of a dialog or another layer while a control of its header, end
+  region or footer has the focus. A dialog opens with the focus on its default button, so the keys did nothing in a
+  long list until the user pressed Tab into it. A control that uses the keys itself keeps them. Apps change nothing.
+- Home and End in a text field, and Page Up and Page Down in one of several lines, move its caret only. They no longer
+  scroll the body around the field.
+
 ### craft-ui-contract: Tab enters a flyout that holds only text fields
 
 - A flyout whose panel holds only text fields opens with the focus on its icon, and the next Tab now goes to the first
