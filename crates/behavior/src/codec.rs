@@ -747,9 +747,14 @@ impl NumberCodec {
             let next = from + place.copysign(to - from);
             next == from || (single && next as f32 == from as f32)
         };
+        if !loses(end, other) {
+            return None;
+        }
+        // The first power that holds `place` counts: a number beside it can be longer than one beside `end`.
+        let mut lost = true;
         std::iter::once((end, other))
             .chain(powers.map(|power| (power, end)))
-            .take_while(|&(from, to)| loses(from, to))
+            .take_while(|&(from, to)| std::mem::replace(&mut lost, loses(from, to)))
             .filter_map(|(from, to)| self.longest_beside(from, to))
             .max_by_key(|number| self.length(*number))
     }
@@ -1048,13 +1053,16 @@ mod tests {
         let below = -200_000.0..=-100_000.0;
         for (codec, range, shown) in [
             (twelve.clone(), &large, 123_456.125),
-            (twelve.clone(), &large, 123_456.123_456_789_01),
-            (twelve.clone(), &below, -123_456.123_456_789_01),
-            (twelve.clone().truncate_display(11), &large, 123_456.123_456_789_01),
+            (twelve.clone(), &large, 123_456.123_456_789),
+            (twelve.clone(), &below, -123_456.123_456_789),
+            (twelve.clone().truncate_display(11), &large, 123_456.123_456_789),
             (single.clone(), &large, 123_456.125),
             // Numbers further from zero show fewer decimals, so the longest text is not beside an end.
             (single.clone(), &(-1_000_000.0..=1_000_000.0), -123_456.125),
-            (twelve.clone(), &(800_000_000_000_000.0..=1_200_000_000_000_000.0), 1_000_000_000_000_000.125),
+            (twelve.clone(), &(800_000_000_000_000.0..=1_200_000_000_000_000.0), 1e15 + 0.125),
+            // 1e16 is too large for a fraction, and 1e15 holds one place.
+            (NumberCodec::new(Reader::new(), 1), &(0.0..=1e16), 1e15 + 0.125),
+            (NumberCodec::new(Reader::new(), 1), &(-1e16..=0.0), -1e15 - 0.125),
             // The number next to either end ends in a zero at eleven places, which is not written.
             (NumberCodec::new(Reader::new(), 11), &(100_000_000.0..=120_000_000.0), 110_000_000.123_456_78),
         ] {
