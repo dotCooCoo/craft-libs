@@ -1,8 +1,8 @@
 //! What the transform fields read of a leaned or distorted box (storytold/photocraft#28330). The numbers were measured in
 //! the reference application on a 500 by 300 box at 200, 200.
 
-use craft_behavior::geometry::quad::{BoxState, Parts};
-use craft_behavior::kurbo::{Rect, Vec2};
+use craft_behavior::geometry::quad::{BoxState, Homography, Parts};
+use craft_behavior::kurbo::{Point, Rect, Vec2};
 use craft_behavior::{Anchor9, EditEvent, GestureId, Mixed};
 use craft_draw::ui::transform::{TransformEdit, TransformPreset, TransformRow, TransformSession};
 use craft_ui::testing::trial;
@@ -225,17 +225,24 @@ fn a_typed_v_skew_of_a_distorted_box_stays_when_the_box_is_only_turned() {
 
 #[trial]
 fn a_typed_v_skew_of_a_distorted_box_stays_when_the_box_is_only_scaled() {
-    // About its centre a distorted box scales in the document, about any other point through its perspective.
-    let cases = [Anchor9::Centre, Anchor9::TopLeft].into_iter().flat_map(|at| [(1.5, 1.0), (1.0, 0.6), (-0.8, 1.3)].map(|by| (at, by)));
-    for (at, (kx, ky)) in cases {
+    // About its reference point a distorted box scales in the document, from its opposite side through its perspective.
+    let ways = [(Anchor9::Centre, false), (Anchor9::TopLeft, false), (Anchor9::TopLeft, true)];
+    let cases = ways.into_iter().flat_map(|way| [(1.5, 1.0), (1.0, 0.6), (-0.8, 1.3)].map(|by| (way, by)));
+    for ((at, in_perspective), (kx, ky)) in cases {
         let mut s = session();
         let mut distorted = offset(s.state(), [(100.0, 50.0), STAY, STAY, STAY]);
         distorted.pivot = distorted.point_at(at);
         drag_to(&mut s, &[distorted]);
         type_fields(&mut s, |to| to.skew_v = 10.0);
-        let scaled = s.state().scaled_about_pivot(kx, ky);
+        let scaled = if in_perspective {
+            let map = Homography::unit_to_quad(s.state().quad).unwrap();
+            let quad = [(0.0, 0.0), (kx, 0.0), (kx, ky), (0.0, ky)].map(|(x, y)| map.apply(Point::new(x, y)));
+            BoxState::new(quad, s.state().pivot)
+        } else {
+            s.state().scaled_about_pivot(kx, ky)
+        };
         drag_to(&mut s, &[scaled]);
-        assert_eq!(s.skew_v(), 10.0, "scaled by {kx} and {ky} about {at:?}");
+        assert_eq!(s.skew_v(), 10.0, "scaled by {kx} and {ky} about {at:?}, in perspective: {in_perspective}");
         // A corner pulled out of the scaled box leans it anew.
         drag(&mut s, [STAY, STAY, (90.0, 40.0), STAY]);
         assert_eq!(s.skew_v(), 0.0, "distorted after a scale by {kx} and {ky} about {at:?}");
