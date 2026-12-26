@@ -12,6 +12,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Home and End in a text field, and Page Up and Page Down in one of several lines, move its caret only. They no longer
   scroll the body around the field.
 
+### craft-ui-patterns: a slow preferences window still scrolls to the setting it opens at
+
+- `PreferencesState::pick_result` scrolls to the setting's row also when the first passes of the window take longer than
+  the two seconds the row stays highlighted. The highlight ended before the scroll began, and the page stayed at its
+  top. Apps change nothing.
+
 ### craft-ui-contract: Tab enters a flyout that holds only text fields
 
 - A flyout whose panel holds only text fields opens with the focus on its icon, and the next Tab now goes to the first
