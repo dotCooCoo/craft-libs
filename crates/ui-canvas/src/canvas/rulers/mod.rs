@@ -413,9 +413,9 @@ pub struct Rulers<'a> {
     /// corner drag, its release too, passes the document point where the zero point would land (after Shift's ticks or
     /// the canvas's [`Snap`]) with the view on screen in this pass, whose zoom gives the app's snap distance, and takes
     /// the point this gives. The cross hairs, the readout, the ticks and [`RulersOutput::zero`] have that point in the
-    /// same pass; the zero point of the body's [`CanvasSpace`] has it from the next pass. It is asked before the body
-    /// is shown, only while the drag's edit is open and not while the pointer is over the corner, where the zero point
-    /// goes back to its start. A point that is not finite is left out.
+    /// same pass, while the body's [`CanvasSpace`] still has the zero point the pass began with. It is asked before
+    /// the body is shown, only while the drag's edit is open and not while the pointer is over the corner, where the
+    /// zero point goes back to its start. A point that is not finite is left out.
     #[prop]
     origin_snap: Option<&'a dyn Fn(Point, &CanvasView) -> Point>,
     /// The face; unset, the scope's component set picks it ([`RulerFace::of`]).
@@ -770,7 +770,15 @@ impl Component for Rulers<'_> {
             && let Some((direction, mods)) = cx.intents().take_nudge()
         {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-            cx.set(round_zero(Point::new(zero.x + f64::from(direction.x) * step, zero.y + f64::from(direction.y) * step)));
+            let mut at = round_zero(Point::new(zero.x + f64::from(direction.x) * step, zero.y + f64::from(direction.y) * step));
+            // The axis the key does not move keeps its exact value, as `origin_snap` may have put it on a target.
+            if direction.x == 0.0 {
+                at.x = zero.x;
+            }
+            if direction.y == 0.0 {
+                at.y = zero.y;
+            }
+            cx.set(at);
         }
 
         // Without the corner's menu the corner still senses the secondary click and takes the Menu key and Shift+F10,

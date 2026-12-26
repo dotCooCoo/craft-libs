@@ -841,6 +841,21 @@ fn shift_keeps_its_ticks_after_the_apps_origin_snap_moved_the_zero_point() {
     assert_eq!(shift_drag_landing(Some(Vec2::new(60.0, 20.0))), straight);
 }
 
+/// An arrow key on the focused corner moves one coordinate of the zero point; the other keeps the exact value a snap
+/// gave it.
+#[trial]
+fn an_arrow_key_keeps_the_zero_points_other_coordinate_exact() {
+    let zero = Rc::new(RefCell::new(Point::new(10.0, 12.3456)));
+    let (mut fixture, canvas, _) = offset_canvas(&zero);
+    fixture.click_at(canvas.min + Vec2::splat(4.0)).settle();
+    fixture.key(egui::Key::ArrowRight, egui::Modifiers::NONE).settle();
+    assert_eq!(*zero.borrow(), Point::new(11.0, 12.3456));
+    *zero.borrow_mut() = Point::new(10.0004, 12.0);
+    fixture.settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    assert_eq!(*zero.borrow(), Point::new(10.0004, 13.0));
+}
+
 /// The app's snapping gets the view on screen: in the pass a pinch zooms during the drag, the zoomed one.
 #[trial]
 fn the_apps_origin_snap_gets_the_view_a_pinch_zoomed_in_the_same_pass() {

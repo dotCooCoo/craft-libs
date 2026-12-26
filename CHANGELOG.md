@@ -2016,6 +2016,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   point in the same pass. It is for an app whose snap targets are not in the canvas's `Snap`.
 - Shift counts the ticks it snaps a corner drag to from where the drag began. When Shift was pressed after the canvas's
   `Snap` had moved the zero point off the ticks, the drag kept that offset.
+- An arrow key on the focused corner of the rulers no longer rounds the coordinate of the zero point it does not move.
 - `Rulers::ticks` gives no ticks for values 2^53 ticks or more from the zero point. The tick numbers overflowed there,
   which panicked in builds with overflow checks.
 
