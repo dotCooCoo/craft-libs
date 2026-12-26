@@ -168,11 +168,12 @@ impl<P> Workspace<P> {
     }
 
     /// Notes that the dock area `by` shows this workspace in the frame `frame` of `viewport`, after it noted its heights,
-    /// if it did. An area the viewport showed in an earlier frame and no longer does stops counting as one that draws the
-    /// workspace, so the heights of the area that remains are used again.
+    /// if it did. `now` gives the frame number of another viewport, `None` for a closed one. An area whose viewport closed,
+    /// or ran a frame since without the area, stops counting as one that draws the workspace, so the heights of the area
+    /// that remains are used again.
     #[doc(hidden)]
-    pub fn note_area_shown(&self, by: u64, viewport: u64, frame: u64) {
-        self.rows.shown(by, viewport, frame);
+    pub fn note_area_shown(&self, by: u64, viewport: u64, frame: u64, now: impl Fn(u64) -> Option<u64>) {
+        self.rows.shown(by, viewport, frame, now);
     }
 
     /// The workspace with its arrangement replaced by `layout`, for a stored set whose saved arrangement is kept apart.

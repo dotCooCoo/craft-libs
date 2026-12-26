@@ -1377,18 +1377,26 @@ fn heights_drawn_by_two_areas_resize_no_row() {
     assert_heights(&workspace, &[(1, 440.0), (3, 360.0)], "closed");
 }
 
-/// One of two areas in a viewport is no longer shown: the heights of the one that remains are used again. While both
-/// show, or the other shows in another viewport, they are not.
+/// One of two areas is no longer shown, since its viewport shows something else or closed: the heights of the one that
+/// remains are used again. While both show, in one viewport or in two, they are not.
 #[test]
 fn an_area_no_longer_shown_leaves_the_heights_to_the_one_that_remains() {
-    for (name, viewport, last, canvas) in [("both shown", 0, 9, 440.0), ("gone", 0, 5, 604.0), ("another viewport", 1, 5, 440.0)] {
+    // With the frame the other viewport is in now.
+    let cases: [(&str, u64, u64, Option<u64>, f32); 5] = [
+        ("both shown", 0, 9, None, 440.0),
+        ("gone", 0, 5, None, 604.0),
+        ("another viewport, idle", 1, 5, Some(6), 440.0),
+        ("another viewport without the area", 1, 5, Some(7), 604.0),
+        ("another viewport, closed", 1, 5, None, 604.0),
+    ];
+    for (name, viewport, last, other_now, canvas) in cases {
         let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3], 0)).into_iter().next_back().unwrap();
         let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
         let open = [60.0, f32::INFINITY];
         workspace.note_row_heights(1, 404.0, ROW_GAP, vec![(1, 218.0, [120.0, f32::INFINITY]), (2, 60.0, open), (3, 118.0, open)]);
-        workspace.note_area_shown(1, viewport, last);
+        workspace.note_area_shown(1, viewport, last, |_| None);
         note(&workspace);
-        workspace.note_area_shown(0, 0, 10);
+        workspace.note_area_shown(0, 0, 10, |at| other_now.filter(|_| at == 1));
         workspace.apply(Action::close(2), false, row_permissions).unwrap();
         assert_heights(&workspace, &[(1, canvas)], name);
     }
@@ -1643,7 +1651,7 @@ fn an_edit_keeps_the_heights_of_two_areas_apart() {
         let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3, 4], 0)).into_iter().next_back().unwrap();
         let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
         note(&workspace);
-        workspace.note_area_shown(0, 0, 10);
+        workspace.note_area_shown(0, 0, 10, |_| None);
         let other = workspace.clone();
         other.note_row_heights(
             1,
@@ -1651,9 +1659,9 @@ fn an_edit_keeps_the_heights_of_two_areas_apart() {
             ROW_GAP,
             vec![(1, 218.0, [120.0, f32::INFINITY]), (2, 60.0, [60.0, f32::INFINITY]), (3, 118.0, [60.0, f32::INFINITY])],
         );
-        other.note_area_shown(1, 0, 9);
+        other.note_area_shown(1, 0, 9, |_| None);
         edit(&mut workspace);
-        other.note_area_shown(1, 0, 10);
+        other.note_area_shown(1, 0, 10, |_| None);
         // The first area draws again, the other has not yet.
         let fourth = if third == 4 { 3 } else { 4 };
         let open = [60.0, f32::INFINITY];
@@ -1663,7 +1671,7 @@ fn an_edit_keeps_the_heights_of_two_areas_apart() {
             ROW_GAP,
             vec![(1, canvas, [120.0, f32::INFINITY]), (2, 160.0, open), (third, 196.0, open), (fourth, 196.0, open)],
         );
-        workspace.note_area_shown(0, 0, 11);
+        workspace.note_area_shown(0, 0, 11, |_| None);
         workspace.apply(Action::close(2), false, row_permissions).unwrap();
         assert_heights(&workspace, &[(1, canvas), (third, 800.0 - canvas)], name);
     }

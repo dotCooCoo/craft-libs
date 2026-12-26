@@ -3431,7 +3431,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     scene.workspace.note_row_heights(scene.dock.value(), split.rect.height(), scene.sizes.gap, heights);
                 }
                 if let Some(pass) = crate::runtime::frame::running(ui.ctx()) {
-                    scene.workspace.note_area_shown(scene.dock.value(), pass.viewport.0.value(), pass.frame_nr);
+                    let host = WindowHost::of(ui.ctx());
+                    scene.workspace.note_area_shown(scene.dock.value(), pass.viewport.0.value(), pass.frame_nr, |id| host.frame_of(id));
                 }
             }
             let flow = Flow::new(split.rect, scene.rtl);

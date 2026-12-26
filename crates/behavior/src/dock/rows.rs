@@ -52,14 +52,20 @@ impl<P> RowNote<P> {
         noted.push(Noted { by: Some(area), shown, heights });
     }
 
-    /// `area` shows in the frame `frame` of `viewport`. The heights of the areas that viewport showed before its last
-    /// frame, and not since, go: those areas are gone, so they leave the heights to the ones that remain.
-    pub(super) fn shown(&self, area: u64, viewport: u64, frame: u64) {
+    /// `area` shows in the frame `frame` of `viewport`; `now` gives the frame number of a viewport, `None` for a
+    /// closed one. The heights of an area go when its viewport closed or ran a frame since without it: that area is gone,
+    /// so it leaves the heights to the ones that remain.
+    pub(super) fn shown(&self, area: u64, viewport: u64, frame: u64, now: impl Fn(u64) -> Option<u64>) {
         let mut noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(own) = noted.iter_mut().find(|note| note.by == Some(area)) {
             own.shown = Some((viewport, frame));
         }
-        noted.retain(|note| note.shown.is_none_or(|(at, last)| at != viewport || last.saturating_add(1) >= frame));
+        noted.retain(|note| {
+            note.shown.is_none_or(|(at, last)| {
+                let now = if at == viewport { Some(frame) } else { now(at) };
+                now.is_some_and(|now| last.saturating_add(1) >= now)
+            })
+        });
     }
 }
 
