@@ -479,6 +479,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They show the same UTC day as before, and the public API is
   the same.
 
+### craft-metadata: capture dates are checked with jiff instead of chrono
+
+- `DateTime` checks a day and counts its `unix_seconds` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543).
+  It accepts the same dates and returns the same values as before, years after 9999 included, and the public API is the
+  same.
+
 ### craft-drawingml: the days of date formats are worked out with jiff instead of chrono
 
 - `numfmt::format` and `numfmt::format_dated` find the day of a serial date with jiff, because chrono is unmaintained
