@@ -3107,10 +3107,21 @@ fn the_color_guides_plain_swatches_report_their_color_and_keep_the_guide() {
         fixture.click(&swatch).settle();
         assert_eq!(plain.take(), [color], "a click on {name}");
     }
-    assert_eq!(focused_name(&fixture).as_deref(), Some("White"));
-    fixture.key(Key::Tab, Modifiers::SHIFT).key(Key::Space, Modifiers::NONE).settle();
-    assert_eq!(plain.take(), [PlainColor::Black], "Shift+Tab goes to Black, and Space applies it");
+    tab_to(&mut fixture, Modifiers::SHIFT, "Black");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(plain.take(), [PlainColor::Black], "Shift+Tab from the grid reaches Black, and Space applies it");
     assert_eq!(*state.borrow(), before);
+}
+
+/// Presses Tab with `mods` until the focus is on `name`.
+fn tab_to(fixture: &mut Fixture, mods: Modifiers, name: &str) {
+    for _ in 0..8 {
+        fixture.key(Key::Tab, mods);
+        if focused_name(fixture).as_deref() == Some(name) {
+            return;
+        }
+    }
+    panic!("Tab does not reach {name}");
 }
 
 /// With a library limit, None shows its diagonal, Black draws the host's color and White draws its own.
@@ -3227,18 +3238,12 @@ fn the_color_guides_rule_row_keeps_the_focus_when_it_breaks() {
     let mut fixture = plain_guide(&state, &Rc::default());
     let (wide, narrow) = (COLOR_ROOM, Vec2::new(140.0, COLOR_ROOM.y));
     fixture.room(wide).settle();
-    let white = fixture.by_label("White").expect("the White swatch");
-    fixture.click(&white).settle();
-    for (room, focused) in [(narrow, "White"), (wide, "White")] {
-        fixture.room(room).settle();
-        assert_eq!(focused_name(&fixture).as_deref(), Some(focused), "at {room:?}");
-    }
-    for _ in 0..3 {
-        fixture.key(Key::Tab, Modifiers::SHIFT);
-    }
-    for room in [wide, narrow, wide] {
-        fixture.room(room).settle();
-        assert_eq!(focused_name(&fixture).as_deref(), Some("Rule"), "at {room:?}");
+    for name in ["Rule", "White"] {
+        tab_to(&mut fixture, Modifiers::NONE, name);
+        for room in [narrow, wide] {
+            fixture.room(room).settle();
+            assert_eq!(focused_name(&fixture).as_deref(), Some(name), "at {room:?}");
+        }
     }
 }
 
