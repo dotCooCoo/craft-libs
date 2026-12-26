@@ -535,6 +535,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `parse`, `parse_bytes` and `write` read the same birthdays and write the same text as before. A jiff date
   ends at 9999-12-31, which is also the last birthday `write` gives a card.
 
+### craft-mime: message dates are checked with jiff instead of chrono
+
+- `parse_date`, `format_date` and `write_mbox_message` check a day and find its weekday with jiff, because chrono is
+  unmaintained (RUSTSEC-2026-0543). They read and write the same dates as before, and the public API is the same.
+
 ### craft-pcap: packet times are written with jiff instead of chrono
 
 - `iso8601` writes a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same text as
