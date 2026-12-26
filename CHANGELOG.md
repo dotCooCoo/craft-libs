@@ -347,6 +347,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   larger `size.thumb.sample.lg` needs more. Whether an entry's setting is on or off shows beside the entry's name
   instead of after its switch.
 - `HelpMenu::whats_new(true)` adds What's New… to the Help menu. It runs `help.whatsNew`, as the button does.
+- `WhatsNewEntry::section` puts entries under a heading, for a list that is too long to read as one.
+- `WhatsNewPicture::decoded` takes a function that decodes the picture. The list calls it when the entry scrolls into
+  view, for the light or the dark picture in use.
 
 ### craft-ui-widgets: the caption of a mixed `Swatch` takes the place of its mark
 
