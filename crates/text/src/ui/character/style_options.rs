@@ -1,5 +1,6 @@
-//! `TextStyleOptions`: the body of the Character Style and Paragraph Style options dialogs, a name and one include
-//! check with a field per row.
+//! `TextStyleOptions`: the body of the Character Style and Paragraph Style options dialogs, a name and a field per row,
+//! with an include check on every row but the scale, Language and OpenType rows. The OpenType row's boxes always take
+//! input and never report [`StyleOptionsChange::Include`].
 
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed};
 use craft_theme::Srgba;
@@ -253,8 +254,11 @@ fn shares_line(row: StyleAttribute, next: StyleAttribute) -> bool {
     )
 }
 
-/// The options of a character or paragraph style: a name field, then one include check and field per row of `rows`.
-/// A row that is not included shows the inherited value and takes no input; every length row is in the type unit.
+/// The options of a character or paragraph style: a name field, then one field per row of `rows`, with an include
+/// check on every row but the scale, Language and OpenType rows. A row with a check that is not included shows the
+/// inherited value and takes no input; every length row is in the type unit. The [`StyleAttribute::OpenType`] row has
+/// a box per feature: they always take input, whether or not [`StyleOptionValues::included`] holds the row, and never
+/// report [`StyleOptionsChange::Include`].
 #[must_use = "show the editor with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct TextStyleOptions<'a> {
