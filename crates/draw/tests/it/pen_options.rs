@@ -39,4 +39,9 @@ fn curve_fit_keeps_one_decimal_and_reports_a_clamped_and_an_unreadable_entry() {
     }
     assert_eq!(state.borrow().clamped, [(11.0, 10.0), (0.0, 0.5)]);
     assert_eq!(state.borrow().restored.len(), 1, "only abc is no number");
+    // Letting go of the field by moving focus on commits too, with its alert.
+    let field = fixture.by_label("Curve Fit").expect("the Curve Fit field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("12.34").key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(state.borrow().fit, 10.0, "typed 12.34, then moved focus away");
+    assert_eq!(state.borrow().clamped, [(11.0, 10.0), (0.0, 0.5), (12.34, 10.0)]);
 }
