@@ -415,7 +415,8 @@ pub struct Rulers<'a> {
     /// the point this gives. The cross hairs, the readout, the ticks and [`RulersOutput::zero`] have that point in the
     /// same pass, while the body's [`CanvasSpace`] still has the zero point the pass began with. It is asked before
     /// the body is shown, only while the drag's edit is open and not while the pointer is over the corner, where the
-    /// zero point goes back to its start. A point that is not finite is left out.
+    /// zero point goes back to its start. If the point or its screen position is not finite, the zero point lands
+    /// where it would without the app's snapping.
     #[prop]
     origin_snap: Option<&'a dyn Fn(Point, &CanvasView) -> Point>,
     /// The face; unset, the scope's component set picks it ([`RulerFace::of`]).
@@ -563,7 +564,10 @@ impl<'a> Rulers<'a> {
             (doc.x, doc.y)
         };
         let at = round_zero(Point::new(x, y));
-        self.origin_snap.map(|snap| snap(at, &space.view)).filter(|snapped| snapped.is_finite()).unwrap_or(at)
+        self.origin_snap
+            .map(|snap| snap(at, &space.view))
+            .filter(|snapped| snapped.is_finite() && space.view.to_screen(*snapped).is_finite())
+            .unwrap_or(at)
     }
 
     /// Whether a double press on the strip `part` places a guide: as asked when its press began, through its release or

@@ -814,6 +814,37 @@ fn the_apps_origin_snap_moves_the_cross_hairs_and_the_landing() {
     assert_eq!(*zero.borrow(), shown, "the release lands where the cross hairs met");
 }
 
+/// A snap point whose screen position is infinite leaves the zero point at the same landing as a drag without it.
+#[trial]
+fn the_apps_origin_snap_is_ignored_when_the_screen_position_is_infinite() {
+    let drag_landing = |with_snap: bool| {
+        let (zero, rect) = (Rc::new(RefCell::new(Point::ZERO)), Rc::new(Cell::new(Rect::NOTHING)));
+        let (shown_zero, shown_rect) = (Rc::clone(&zero), Rc::clone(&rect));
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            shown_rect.set(room);
+            let view = CanvasView::new(room, Point::new(f64::from(room.center().x), f64::from(room.center().y)), 1.0);
+            let snap = |_: Point, _: &CanvasView| Point::new(1e40, 0.0);
+            let mut zero = shown_zero.borrow_mut();
+            let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero));
+            let rulers = if with_snap { rulers.origin_snap(&snap) } else { rulers };
+            Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |_, _| {});
+        });
+        fixture.room(Vec2::new(500.0, 400.0)).settle();
+        let canvas = rect.get();
+        let (from, to) = (canvas.min + Vec2::splat(4.0), canvas.center());
+        fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+        fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+        fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
+        fixture.frame(vec![craft_ui::testing::pointer::release(to)]);
+        fixture.settle();
+        *zero.borrow()
+    };
+    let unsnapped = drag_landing(false);
+    assert_ne!(unsnapped, Point::ZERO, "the drag moves the zero point");
+    assert_eq!(drag_landing(true), unsnapped, "the release lands where it would without the app's snapping");
+}
+
 /// Where a corner drag with Shift held lands the zero point, `by` off the canvas's middle first when given and then
 /// released in the middle.
 fn shift_drag_landing(by: Option<Vec2>) -> Point {
