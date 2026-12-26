@@ -594,26 +594,39 @@ impl<'a> Commit<'a> {
         failed
     }
 
+    /// Whether the file that was moved in is still there. One that was edited since isn't the store's to
+    /// delete either.
+    fn is_ours(&self, MovedIn { dest, installed, sha256, stamp, .. }: &MovedIn) -> bool {
+        *installed
+            && self.folder.file_stamp(dest) == *stamp
+            && regular_file_sha256(&self.folder, dest).is_ok_and(|there| there.as_ref() == Some(sha256))
+    }
+
+    /// Moves a new file to the temporary folder and gives its path there. One that can't move and that
+    /// replaced nothing is deleted. Runs `before_delete` when the move failed.
+    fn take_new_out(&self, moved: &MovedIn, before_delete: &dyn Fn()) -> Option<PathBuf> {
+        if !self.is_ours(moved) {
+            return None;
+        }
+        let name = moved.dest.file_name().unwrap_or_default().to_string_lossy();
+        let new = self.stage.dir.join(format!("{name}.new"));
+        if self.folder.move_out(&moved.dest, &self.opened, &new).is_ok() {
+            return Some(new);
+        }
+        before_delete();
+        // The manifest won't list it. Another program can have replaced it since the first look.
+        if moved.backup.is_none() && self.is_ours(moved) {
+            let _ = self.folder.remove_file(&moved.dest);
+        }
+        None
+    }
+
     /// Takes one new file out and puts back what it replaced. Gives each file that can't go back, as
     /// it is in the temporary folder.
     fn put_back(&self, moved: &MovedIn) -> Vec<(PathBuf, std::io::Error)> {
-        let MovedIn { dest, backup, installed, sha256, stamp } = moved;
+        let MovedIn { dest, backup, sha256, stamp, .. } = moved;
         let mut left = Vec::new();
-        // A new file that was edited since isn't the store's to delete either.
-        let ours = *installed
-            && self.folder.file_stamp(dest) == *stamp
-            && regular_file_sha256(&self.folder, dest).is_ok_and(|there| there.as_ref() == Some(sha256));
-        let mut aside = None;
-        if ours {
-            let name = dest.file_name().unwrap_or_default().to_string_lossy();
-            let new = self.stage.dir.join(format!("{name}.new"));
-            if self.folder.move_out(dest, &self.opened, &new).is_ok() {
-                aside = Some(new);
-            } else if backup.is_none() {
-                // The manifest won't list it.
-                let _ = self.folder.remove_file(dest);
-            }
-        }
+        let mut aside = self.take_new_out(moved, &|| {});
         // Another program can have put its file there since the first look. The number isn't compared: on
         // some file systems it changes with the name.
         let is_new = |path: &Path| {
@@ -677,3 +690,6 @@ impl Drop for Commit<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

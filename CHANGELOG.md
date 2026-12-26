@@ -1880,10 +1880,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - When an install failed after another program had put its own file in a new font's place, undoing the install deleted or
   replaced that file. It now stays. The font that was installed before is then kept under `.removing/`, and the error
-  names the path. Before, a font that could not go back was deleted with the temporary folder.
+  names the path. When `.removing/` can't be used, the font stays under `.staging/`, and the error says to move it soon,
+  because a later install deletes that folder. Before, a font that could not go back was deleted with the temporary
+  folder. The check and the move are separate steps, so a file that another program puts there between them can still be
+  lost, for example one with the same bytes and time as the new font.
 - A failed removal no longer puts a file back over one that another program made in its place meanwhile. The file taken
   out stays under `.removing/`, and the error names the path.
-- Files go back without replacing anything also on volumes that have no hard links.
+- Files also go back without replacing anything on volumes that have no hard links, where the system has a rename that
+  never replaces: on Windows, and on most file systems on Linux, Android and Apple systems. Elsewhere such a file stays
+  in the folder that the error names.
 
 ### craft-font-store: a Language pack can be removed from a store on a Windows network share
 

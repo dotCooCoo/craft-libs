@@ -111,6 +111,7 @@ impl Dir {
         if !there.is_dir() && !there.is_symlink() {
             return match self.hard_link(name, to, new) {
                 Ok(()) => {
+                    // The file is in its place. At worst its second name stays in the temporary folder.
                     let _ = self.remove_file(name);
                     Ok(())
                 }
