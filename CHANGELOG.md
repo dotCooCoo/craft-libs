@@ -501,6 +501,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
+### craft-text: the Paragraph fields show their names
+
+- Resting the pointer on the icon or the value of the indent and space fields of `ParagraphControls` shows the field's
+  name as its tooltip. The same `ParagraphWords` entry is its accessible name (photocraft#31467).
+
 ### craft-draw: Shift keeps a dragged path segment straight
 
 - With Shift held, a segment dragged under `BezierOverlay` moves along an axis when the drag is less than 30° from it,
