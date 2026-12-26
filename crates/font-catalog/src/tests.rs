@@ -717,7 +717,7 @@ fn a_font_read_without_a_table_gets_it_from_a_later_read() {
     let file = root.join("home/.local/share/fonts/Both.ttc");
     // Without its `OS/2` table the style names the weight: 400.
     let (one, two) = (font(&spec("One", "Regular", 700)), font(&spec("Two", "Regular", 500)));
-    let record = one[12..].chunks_exact(16).find(|record| record.starts_with(b"OS/2")).unwrap();
+    let record = one[12..].as_chunks::<16>().0.iter().find(|record| record.starts_with(b"OS/2")).unwrap();
     let os2 = 20 + u64::from(u32::from_be_bytes(record[8..12].try_into().unwrap()));
     let second = (20 + one.len()) as u64;
     write(&file, collection(&[one, two]));
@@ -741,7 +741,7 @@ fn reads_without_different_tables_of_a_font_join() {
     let one = font(&Spec { instances: vec![("Heavy", 900.0)], fs_type: 8, ..spec("One", "Regular", 700) });
     write(&file, &one);
     let table = |tag: &[u8]| {
-        let record = one[12..].chunks_exact(16).find(|record| record.starts_with(tag)).unwrap();
+        let record = one[12..].as_chunks::<16>().0.iter().find(|record| record.starts_with(tag)).unwrap();
         let start = u64::from(u32::from_be_bytes(record[8..12].try_into().unwrap()));
         start..start + 1
     };
@@ -773,7 +773,7 @@ fn a_family_is_changed_when_a_later_read_gives_a_missing_table() {
     let _remove = RemoveOnDrop(root.clone());
     let file = root.join("home/.local/share/fonts/Both.ttc");
     let one = font(&Spec { fs_type: 8, ..spec("One", "Regular", 400) });
-    let record = one[12..].chunks_exact(16).find(|record| record.starts_with(b"OS/2")).unwrap();
+    let record = one[12..].as_chunks::<16>().0.iter().find(|record| record.starts_with(b"OS/2")).unwrap();
     let os2 = 20 + u64::from(u32::from_be_bytes(record[8..12].try_into().unwrap()));
     let second = (20 + one.len()) as u64;
     write(&file, collection(&[one, font(&spec("Two", "Regular", 400))]));

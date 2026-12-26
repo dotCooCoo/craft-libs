@@ -368,7 +368,7 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
     assert_eq!(partly(&both[..half as usize], Fails::Never), one_face(false, false), "a file cut short stays so");
     // A font whose list of tables gives its names more bytes than the file has.
     let mut past_end = one.clone();
-    let name = 12 + one[12..].chunks_exact(16).position(|record| record.starts_with(b"name")).unwrap() * 16;
+    let name = 12 + one[12..].as_chunks::<16>().0.iter().position(|record| record.starts_with(b"name")).unwrap() * 16;
     let names_at = u32::from_be_bytes(one[name + 8..name + 12].try_into().unwrap());
     past_end[name + 12..name + 16].copy_from_slice(&(one.len() as u32).to_be_bytes());
     assert_eq!(partly(&past_end, Fails::Never), (vec![], false), "damaged, but read whole");
