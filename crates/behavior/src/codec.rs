@@ -728,9 +728,10 @@ impl NumberCodec {
         [Some(low), Some(high), inside(low, high), inside(high, low), longest(low, high), longest(high, low)].into_iter().flatten()
     }
 
-    /// The number with the longest text just inside `end` of the range to `other`, where one shown `place` rounds away
-    /// at `end`; `None` where it does not. Numbers get further apart as they grow, so a power of ten nearer to zero can
-    /// have more decimals beside it than `end`: each one in the range counts too, down to the first that holds `place`.
+    /// The number with the longest text just inside `end` of the range to `other`, where the numbers at `end` are further
+    /// apart than one shown `place`; `None` where they are not. Numbers get further apart as they grow, so a power of
+    /// ten nearer to zero can have more decimals beside it than `end`: each one in the range counts too, down to the
+    /// first that holds `place`.
     fn longest_inside(&self, end: f64, other: f64, place: f64) -> Option<f64> {
         let single = self.round_trip_f32;
         if !end.is_finite() || (single && !(end as f32).is_finite()) {
@@ -743,10 +744,7 @@ impl NumberCodec {
             .rev()
             .map(|digits| 10f64.powi(digits).copysign(end))
             .filter(|power| power.abs() < end.abs() && (end.min(other)..=end.max(other)).contains(power));
-        let loses = |from: f64, to: f64| {
-            let next = from + place.copysign(to - from);
-            next == from || (single && next as f32 == from as f32)
-        };
+        let loses = |from: f64, to: f64| self.gap_beside(from, to) > place;
         if !loses(end, other) {
             return None;
         }
@@ -760,19 +758,55 @@ impl NumberCodec {
     }
 
     /// The number with the longest text among the nearest ones to `from` on the side of `to`, up to `to`. The text of
-    /// any one of them can end in zeros that are not written.
+    /// any one of them can end in zeros that are not written, or need fewer decimals than its neighbour.
     fn longest_beside(&self, from: f64, to: f64) -> Option<f64> {
-        const NEAREST: usize = 8;
-        let step = |number: f64| match (self.round_trip_f32, to > from) {
-            (true, true) => f64::from((number as f32).next_up()),
-            (true, false) => f64::from((number as f32).next_down()),
-            (false, true) => number.next_up(),
-            (false, false) => number.next_down(),
+        // Exact decimals end in a zero for a few numbers in a row at most. A shortest spelling has all the decimals the
+        // gap calls for only now and then: where the gap is just under a power of ten (2^-10, 0.98 of 0.001), for one
+        // number in 43.
+        let (nearest, decimals) = if self.round_trip_f32 || self.truncate_display.is_some() {
+            let spelled = (-self.gap_beside(from, to).log10()).ceil().max(0.0) as usize;
+            (48, if self.round_trip_f32 { spelled } else { self.truncate_display.map_or(spelled, |places| spelled.min(places)) })
+        } else {
+            (8, self.decimals)
         };
-        std::iter::successors(Some(step(from)), |number| Some(step(*number)))
-            .take(NEAREST)
+        let mark = self.reader.decimal_separator();
+        let mut longest: Option<(usize, f64)> = None;
+        for number in std::iter::successors(Some(self.next_beside(from, to)), |number| Some(self.next_beside(*number, to)))
+            .take(nearest)
             .take_while(|number| (from.min(to)..=from.max(to)).contains(number))
-            .max_by_key(|number| self.length(*number))
+        {
+            let text = self.format(&Some(number));
+            let length = text.chars().count();
+            if longest.is_none_or(|(most, _)| length >= most) {
+                longest = Some((length, number));
+            }
+            // No number further on has more decimals.
+            if text.split_once(mark).is_some_and(|(_, fraction)| fraction.len() >= decimals) {
+                break;
+            }
+        }
+        longest.map(|(_, number)| number)
+    }
+
+    /// The number the codec reads `number` as: its f32 with [`round_trip_f32`](Self::round_trip_f32).
+    fn held(&self, number: f64) -> f64 {
+        if self.round_trip_f32 { f64::from(number as f32) } else { number }
+    }
+
+    /// The nearest number the codec can hold beside `from`, on the side of `to`.
+    fn next_beside(&self, from: f64, to: f64) -> f64 {
+        match (self.round_trip_f32, to > from) {
+            (true, true) => f64::from((from as f32).next_up()),
+            (true, false) => f64::from((from as f32).next_down()),
+            (false, true) => from.next_up(),
+            (false, false) => from.next_down(),
+        }
+    }
+
+    /// How far the numbers the codec can hold are apart at `from`, on the side of `to`.
+    fn gap_beside(&self, from: f64, to: f64) -> f64 {
+        let from = self.held(from);
+        (self.next_beside(from, to) - from).abs()
     }
 
     /// The characters the codec writes `number` with.
@@ -1065,6 +1099,12 @@ mod tests {
             (NumberCodec::new(Reader::new(), 1), &(-1e16..=0.0), -1e15 - 0.125),
             // The number next to either end ends in a zero at eleven places, which is not written.
             (NumberCodec::new(Reader::new(), 11), &(100_000_000.0..=120_000_000.0), 110_000_000.123_456_78),
+            // The low end's f32 is below it, and one place more rounds to the next f32.
+            (single.clone(), &(100_000.003..=200_000.0), 100_000.125),
+            // Only one number in some twenty has the last decimal, so it can be further from the ends.
+            (NumberCodec::new(Reader::new(), 8).truncate_display(8), &(7_747_011_248.915_469..=8_663_279_150.655_575), 8_004_233_218.647_696_5),
+            (twelve.clone().truncate_display(12), &(4_400_000_000_000.0..=8_700_000_000_000.0), 4_400_000_000_000.354_5),
+            (NumberCodec::new(Reader::new(), 4).round_trip_f32(true), &(8_200.0..=9_900.0), 8_200.354_5),
         ] {
             let (widest, text) = (codec.widest(range), codec.format(&Some(shown)));
             assert!(length(&widest) >= length(&text), "{range:?} is sized by {widest}, shorter than {text}");
