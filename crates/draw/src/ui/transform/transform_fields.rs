@@ -188,9 +188,9 @@ impl TransformRow {
         Self { state, skew_v, typed: false, half_turn_scales: false, flat: None }
     }
 
-    /// Whether the row carries the open box behind the flat box `state` is.
-    pub(super) fn carries_flat_box(&self) -> bool {
-        OpenRow::carried(self).is_some()
+    /// The open box the row carries, at the place of `state`; `None` when it is not the one behind `state`.
+    pub(super) fn carried_flat_box(&self) -> Option<FlatBox> {
+        OpenRow::carried(self)?.row().flat
     }
 }
 

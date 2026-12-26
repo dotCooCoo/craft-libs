@@ -1841,7 +1841,7 @@ fn an_undo_some_passes_after_the_app_ended_a_gesture_finds_the_earlier_flat_box(
 fn a_negative_length_mirrors_a_box_in_place_at_any_angle() {
     for angle in ["30", "90", "100", "-135"] {
         for (label, w, height) in [("Width", -1.0, 1.0), ("Height", 1.0, -1.0)] {
-            let mut h = harness();
+            let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), Config { keeps_row: true, ..plain() });
             h.type_into("Angle", angle);
             let before = h.row().state;
             h.type_into(label, "-100");
@@ -1864,7 +1864,7 @@ fn a_negative_length_mirrors_a_box_in_place_at_any_angle() {
 #[trial]
 fn a_flat_box_opens_mirrored_in_place_beyond_a_quarter_turn() {
     let pixels = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(true)), UnitKind::Pixels);
-    let config = Config { size_unit: SizeUnit::length(pixels, pixels), length_decimals: Some(|_| 8), ..plain() };
+    let config = Config { size_unit: SizeUnit::length(pixels, pixels), length_decimals: Some(|_| 8), keeps_row: true, ..plain() };
     let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
     h.type_into("Angle", "100");
     let before = h.row().state;

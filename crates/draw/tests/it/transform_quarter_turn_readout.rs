@@ -294,6 +294,20 @@ fn a_flat_box_moved_after_a_pair_of_turns_keeps_its_readout() {
     let (got, want) = (*h.session.borrow().state(), turned.moved(by));
     assert!((0..4).all(|i| got.quad[i].distance(want.quad[i]) < 1e-6), "{got:?} instead of {want:?}");
 }
+/// A field edit that changes nothing after a flat box was moved records no undo step: the next undo takes the move back.
+#[trial]
+fn an_edit_without_effect_on_a_moved_flat_box_records_no_step() {
+    let mut h = host_of(Rect::new(100.0, 200.0, 400.0, 200.0), false);
+    type_into(&mut h, "Width", "0");
+    let flat = *h.session.borrow().state();
+    let moved = flat.moved(craft_behavior::kurbo::Vec2::new(10.0, 5.0));
+    h.session.borrow_mut().apply(TransformEdit::Box(EditEvent::set(Mixed::Mixed, moved, "Move".into(), None)), 0.0);
+    h.fixture.settle();
+    type_into(&mut h, "Height", "50");
+    assert_eq!(*h.session.borrow().state(), moved, "a line has no height to scale");
+    assert!(h.session.borrow_mut().undo());
+    assert_eq!(*h.session.borrow().state(), flat);
+}
 /// The bar's fields do not show in the Warp phase; a W left at 0 still opens after the warp is left.
 #[trial]
 fn a_flat_width_opens_after_the_warp_phase() {
