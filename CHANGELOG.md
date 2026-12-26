@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas, craft-imaging: a tool switch ends a momentary Zoom or Hand drag in a full-window workspace
+
+- In Adaptive Wide Angle, Content-Aware Fill, Liquify, RAW Develop, Select and Mask and Vanishing Point, a tool switch or
+  the Undo or Redo command during a drag with Space, Cmd+Space or Alt+Space ends the drag, and the view goes back to where
+  the press found it. The zoom marquee stayed up while the key was held, for example after `ui.dialog.set` set the tool.
+  In Adaptive Wide Angle, Content-Aware Fill, Liquify and Select and Mask, the `undo` and `redo` fields of
+  `ui.dialog.set` leave such a drag running, as before.
+- In RAW Develop and Select and Mask, the same ends a drag of the Hand tool, which went on.
+- In Vanishing Point, the `tool` field of `ui.dialog.set` cancels the drag in progress when it selects a different tool, as
+  a pick in the strip does. The field with the current tool leaves the drag running.
+- `FullWindowCanvas::cancel` ends the gesture on a full-window canvas, with the momentary tools the canvas keeps. An app
+  that calls `ToolHost::cancel` with the id of a `FullWindowCanvas` should call it instead.
+
+### craft-ui-contract: right-to-left text keeps its first letter at the right edge
+
+- In a right-to-left interface, text as wide as its column could lose its first letter at the right edge: the longest
+  form label lost its alef, and wrapped captions lost the edge of a letter. Such a line now starts a pixel or two further
+  left, inside the edge, and shows both ends wherever the pixels of its column hold them. A line without right-to-left
+  letters moves only as far as its own first letter allows. The measured size stays the same. Apps change nothing.
+
 ### craft-suite-account, craft-atomic: a lock file is not opened through a link
 
 - A symbolic link in place of a lock file is refused, so the file it names is neither opened nor created. The account
@@ -316,6 +336,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A palette shown again after its app is restored gives no focus back while a native dialog is open or, on Windows, to a
   window that a minimized owner hides. When that owner is restored within half a second and the palette still has the
   focus, the window gets it back.
+- While the system reports the app inactive, neither a popup window that closes nor a palette shown again gives the focus
+  back to a window of the app, which would take it from another app. A palette that the user presses as it is shown again
+  keeps the focus.
 
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
@@ -456,6 +479,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They show the same UTC day as before, and the public API is
   the same.
 
+### craft-metadata: capture dates are checked with jiff instead of chrono
+
+- `DateTime` checks a day and counts its `unix_seconds` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543).
+  It accepts the same dates and returns the same values as before, years after 9999 included, and the public API is the
+  same.
+
 ### craft-drawingml: the days of date formats are worked out with jiff instead of chrono
 
 - `numfmt::format` and `numfmt::format_dated` find the day of a serial date with jiff, because chrono is unmaintained
@@ -564,6 +593,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   larger `size.thumb.sample.lg` needs more. Whether an entry's setting is on or off shows beside the entry's name
   instead of after its switch.
 - `HelpMenu::whats_new(true)` adds What's New… to the Help menu. It runs `help.whatsNew`, as the button does.
+- `WhatsNewEntry::section` puts entries under a heading, for a list that is too long to read as one.
+- `WhatsNewPicture::decoded` takes a function that decodes the picture. The list calls it when the entry scrolls into
+  view, for the light or the dark picture in use.
 
 ### craft-ui-widgets, craft-ui-patterns: sliders and number fields step from a value between two steps
 
@@ -681,7 +713,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   or left undo steps, and what could be redone was lost.
 - The events of the list are dropped. Content-Aware Fill and Select and Mask do not show the limit that refused it.
   In Content-Aware Fill, Liquify, and Select and Mask, a stroke or drag goes on unless the list picked another tool.
-  If it did, the gesture ends as after any tool switch. In Vanishing Point, a drag under way always goes on.
+  If it did, the gesture ends as after any tool switch. In Vanishing Point that holds for a stamp stroke and a drag of
+  the paste, and a drag of a plane's node always goes on.
 
 ### Dialogs: a refused `ui.dialog.set` list leaves the other hosted dialogs as they were
 
@@ -2698,6 +2731,17 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - It applies where the canvas's `Permissions::accepts_splits` is on and `DockConfig::drop_edges` has the bottom edge.
 - `DockSpot::Row` (constructor `DockSpot::row`), `docking::frame::row_bands`, `register_row_band` and `RowBand`, and the
   constructor `DockPlacement::split_sized`.
+
+### craft-ui-canvas: an app can snap the rulers' zero point itself
+
+- `Rulers::origin_snap` takes a function (`OriginSnap`) from the point where a corner drag would put the zero point, and
+  the view on screen, to the point to use. The cross hairs, the X and Y readout, the ticks and `RulersOutput::zero` all have that
+  point in the same pass. It is for an app whose snap targets are not in the canvas's `Snap`.
+- Shift counts the ticks it snaps a corner drag to from where the drag began. When Shift was pressed after the canvas's
+  `Snap` had moved the zero point off the ticks, the drag kept that offset.
+- An arrow key on the focused corner of the rulers no longer rounds the coordinate of the zero point it does not move.
+- `Rulers::ticks` gives no ticks for values 2^53 ticks or more from the zero point. The tick numbers overflowed there,
+  which panicked in builds with overflow checks.
 
 ### craft-ui-canvas: the canvas rulers can report a double press on a strip
 
