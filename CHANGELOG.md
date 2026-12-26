@@ -629,6 +629,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
+### craft-text: the Paragraph fields show their names
+
+- Resting the pointer on the icon or the value of the indent and space fields of `ParagraphControls` shows the field's
+  name as its tooltip. The same `ParagraphWords` entry is its accessible name (photocraft#31467).
+
 ### craft-draw: Shift keeps a dragged path segment straight
 
 - With Shift held, a segment dragged under `BezierOverlay` moves along an axis when the drag is less than 30° from it,
@@ -2406,6 +2411,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `LayerFilterBar` with a `switch` gives a type's controls the room of Kind's five buttons, so the switch stands at the
   same place whatever the type: the Name field and the Effect, Mode, Attribute and Color dropdowns are that wide, and
   Selected, Artboard and Group leave the room empty. The Objects type and a bar without a switch are laid out as before.
+
+### craft-layers, craft-ui-contract, craft-ui-widgets: a rename can have a length limit
+
+- `LayersPanel::rename_max_utf16_units(units)` limits the text the name field takes, and `rename_max_utf16_units` does
+  so for the rename editor of a `List`, a `Table` or a `TileGrid`. Longer text is cut at a whole character, without a
+  message. A name that is longer already opens and commits whole. Without the call there is no limit, as before.
+- A text field with a UTF-16 limit keeps the selected text, selected, when nothing of the text entered over it fits.
+  A value set through assistive technology none of which fits leaves the field as it was.
 
 ### craft-layers: Tab in the filter bar's dropdowns moves the focus
 
