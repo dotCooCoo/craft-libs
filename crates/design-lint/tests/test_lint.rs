@@ -307,6 +307,30 @@ fn a_function_of_the_file_is_followed_from_each_form_of_call() {
 }
 
 #[test]
+fn a_file_opened_with_options_from_a_local_is_read() {
+    let hits = |body: &str| hits_at(OWN, &format!("fn f(held: &Dir) {{\n{body}\n}}\n"));
+    let open = "options.open(held.path().join(\"a\"));";
+    assert_eq!(hits(&format!("let mut options = OpenOptions::new();\noptions.read(true);\n{open}")), [(HELD_FOLDER, 4)]);
+    assert_eq!(hits("let options = File::options();\noptions.read(true).open(held.path().join(\"a\"));"), [(HELD_FOLDER, 3)]);
+    assert_eq!(hits(&format!("let options = File::options();\nlet options = other();\n{open}")), []);
+}
+
+#[test]
+fn what_a_file_gets_is_not_read_as_a_path() {
+    let hits = |call: &str| hits_at(OWN, &format!("fn f(held: &Dir, out: &Path) {{\nlet path = held.path().join(\"a\");\n{call}\n}}\n"));
+    assert_eq!(hits("std::fs::write(out, &path);"), []);
+    assert_eq!(hits("std::fs::write(&path, out);"), [(HELD_FOLDER, 3)]);
+    assert_eq!(hits("std::fs::rename(out, &path);"), [(HELD_FOLDER, 3)]);
+}
+
+#[test]
+fn a_joined_name_can_start_at_the_folder_itself() {
+    let hits = |read: &str| hits_at(OWN, &format!("fn f(root: &Path) {{\nlet held = Folder::hold(root.join(\"family\"));\n{read}\n}}\n"));
+    assert_eq!(hits("std::fs::read(root.join(\"./family/./font.ttf\"));"), [(HELD_FOLDER, 3)]);
+    assert_eq!(hits("root.join(\"family\").join(\".\").is_dir();"), []);
+}
+
+#[test]
 fn a_file_opened_by_another_name_of_its_type_is_read() {
     let src = "use std::fs::File as StdFile;\nfn f(held: &Dir) {\n    StdFile::open(held.path().join(\"a\"));\n}\n";
     assert_eq!(hits_at(OWN, src), [(HELD_FOLDER, 3)]);

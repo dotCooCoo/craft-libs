@@ -385,6 +385,8 @@ struct Scan<'a> {
     held: Vec<Held>,
     /// The holders that the branch being read found to be `Folder::ByPath`.
     by_path: Vec<String>,
+    /// The locals that have the options to open a file with, as [`Scan::place`] writes them.
+    options: HashSet<String>,
     /// The path of each parameter but `self`, and what the function does with it.
     params: Vec<String>,
     uses: Vec<Uses>,
@@ -400,6 +402,7 @@ impl<'a> Scan<'a> {
             locals: 0,
             held: Vec::new(),
             by_path: Vec::new(),
+            options: HashSet::new(),
             params: Vec::new(),
             uses: Vec::new(),
             findings: Vec::new(),
@@ -531,10 +534,19 @@ impl<'a> Scan<'a> {
                         held.depth = depth;
                     }
                 }
+                let options = self.is_options(value);
                 self.give(p.ident.to_string(), made);
+                if options {
+                    self.options.extend(self.scopes.last().and_then(|scope| scope.get(&p.ident.to_string())).cloned());
+                }
             }
             (pat, _) => self.shadow(pat),
         }
+    }
+
+    /// Whether `e` is the options to open a file with, also from a local: `options.read(true)`.
+    fn is_options(&self, e: &Expr) -> bool {
+        is_open_options(e) || self.place(super::chain_root(e)).is_some_and(|place| self.options.contains(&place))
     }
 
     /// The path that a value is, or the paths of the folders that it can hold.
@@ -711,14 +723,14 @@ fn is_path_new(path: &syn::Path) -> bool {
 }
 
 /// The path of a string literal, part by part: `"a"/"b"` for `a/b`, as [`Scan::joined`] writes the parts one by one. It
-/// is empty for `""`. `None` for one that starts at the root or at a drive, or that goes to a parent, also as `a/../b`: when
-/// `a` is a link, `a/..` is the parent of the folder that it names.
+/// is empty for `""` and `"."`. `None` for one that starts at the root or at a drive, or that goes to a parent, also as
+/// `a/../b`: when `a` is a link, `a/..` is the parent of the folder that it names.
 fn literal(text: &str) -> Option<String> {
     let drive = text.get(1..2) == Some(":");
     if text.starts_with(['/', '\\']) || drive || text.split('/').any(|part| part == "..") {
         return None;
     }
-    let parts: Vec<String> = text.split('/').filter(|part| !part.is_empty()).map(|part| format!("{part:?}")).collect();
+    let parts: Vec<String> = text.split('/').filter(|part| !matches!(*part, "" | ".")).map(|part| format!("{part:?}")).collect();
     Some(parts.join("/"))
 }
 
@@ -885,7 +897,9 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         let Expr::Path(p) = peel(&e.func) else { return };
         let path = segments(&p.path);
         if let Some(name) = self.file.fs_function(&path) {
-            for arg in &e.args {
+            // The second argument of `write` is what the file gets.
+            let paths = if name == "write" { 1 } else { 2 };
+            for arg in e.args.iter().take(paths) {
                 self.used(arg, uses_of(&name), &name, p.span());
             }
             return;
@@ -914,7 +928,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         let method = e.method.to_string();
         if e.args.is_empty() && PATH_READS.contains(&method.as_str()) {
             self.used(&e.receiver, uses_of(&method), &method, e.method.span());
-        } else if method == "open" && is_open_options(&e.receiver) {
+        } else if method == "open" && self.is_options(&e.receiver) {
             for arg in &e.args {
                 self.used(arg, uses_of(&method), &method, e.method.span());
             }
