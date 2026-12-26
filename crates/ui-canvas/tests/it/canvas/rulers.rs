@@ -1,7 +1,7 @@
 //! The ruler tick rule (`Rulers::ticks`): labelled ticks stay at least `LABEL_STEP_MIN` apart at every zoom.
 
 use craft_behavior::geometry::{SnapOptions, SnapTargets};
-use craft_behavior::kurbo::{Point, Rect as DocRect};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{CancelReason, CanvasView, GesturePhase, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
     CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, PageFrame, Pasteboard,
@@ -756,7 +756,7 @@ fn offset_canvas(zero: &Rc<RefCell<Point>>) -> (Fixture, Rect, Rc<Cell<usize>>) 
         let room = ui.available_rect_before_wrap();
         shown_rect.set(room);
         let view = CanvasView::new(room, Point::new(f64::from(room.center().x), f64::from(room.center().y)), 1.0);
-        let snap = |at: Point| {
+        let snap = |at: Point, _: &CanvasView| {
             count.set(count.get() + 1);
             Point::new(at.x + f64::from(SNAPPED_BY.x), at.y + f64::from(SNAPPED_BY.y))
         };
@@ -778,9 +778,8 @@ fn the_apps_origin_snap_moves_the_cross_hairs_and_the_landing() {
     fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
     fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
     assert_eq!(asked.get(), 0, "a press is no drag");
-    fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
     let lines: Vec<[Pos2; 2]> = fixture
-        .frame_shapes()
+        .frame_shapes_with(vec![craft_ui::testing::pointer::moved(to)])
         .iter()
         .filter_map(|shape| match shape {
             Shape::LineSegment { points, .. } => Some(*points),
@@ -813,11 +812,12 @@ fn shift_drag_landing(by: Option<Vec2>) -> Point {
     let (from, to) = (canvas.min + Vec2::splat(4.0), canvas.center());
     fixture.hold(egui::Modifiers::SHIFT);
     fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
-    fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    fixture.frame_held(vec![craft_ui::testing::pointer::press(from)]);
     for at in by.map(|by| to + by).into_iter().chain([to]) {
         fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
     }
-    fixture.frame(vec![craft_ui::testing::pointer::release(to)]);
+    // The release has Shift too: without it the zero point lands at the pointer, whatever the ticks counted from.
+    fixture.frame_held(vec![craft_ui::testing::pointer::release(to)]);
     fixture.settle();
     *zero.borrow()
 }
@@ -829,6 +829,41 @@ fn shift_keeps_its_ticks_after_the_apps_origin_snap_moved_the_zero_point() {
     let straight = shift_drag_landing(None);
     assert_ne!(straight, Point::ZERO);
     assert_eq!(shift_drag_landing(Some(Vec2::new(60.0, 20.0))), straight);
+}
+
+/// The app's snapping gets the view on screen: in the pass a pinch zooms during the drag, the zoomed one.
+#[trial]
+fn the_apps_origin_snap_gets_the_view_a_pinch_zoomed_in_the_same_pass() {
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(1500.0, 1000.0), 1.0)));
+    let (zero, asked) = (Rc::new(RefCell::new(Point::ZERO)), Rc::new(RefCell::new(Vec::new())));
+    let (shown_view, shown_zero, zooms) = (Rc::clone(&view), Rc::clone(&zero), Rc::clone(&asked));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown_view.get();
+        given.rect = ui.available_rect_before_wrap();
+        let snap = |at: Point, view: &CanvasView| {
+            zooms.borrow_mut().push(view.zoom);
+            at
+        };
+        let mut zero = shown_zero.borrow_mut();
+        let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero)).origin_snap(&snap);
+        let shown = Canvas::new("Document").document(Size::new(3000.0, 2000.0)).view(given).with_rulers(Some(rulers)).show(ui, |_, _| {});
+        shown_view.set(shown.output.view.unwrap_or(given));
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    let to = view.get().rect.center();
+    // The corner's middle: the view starts inside the rulers, and the room starts at the window's corner.
+    let from = (view.get().rect.min.to_vec2() / 2.0).to_pos2();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
+    let before = view.get().zoom;
+    assert!(!asked.borrow().is_empty(), "the running drag asked");
+    asked.borrow_mut().clear();
+    fixture.frame(vec![egui::Event::Zoom(1.5)]);
+    let zoomed = view.get().zoom;
+    assert!(zoomed > before * 1.4, "the pinch zooms during the drag: {before} -> {zoomed}");
+    let asked = asked.borrow();
+    assert!(!asked.is_empty() && asked.iter().all(|zoom| (zoom - zoomed).abs() < 1e-9), "{asked:?} instead of {zoomed}");
 }
 
 /// A drag whose edit the host cancelled asks the app's snapping no more, so nothing the app shows for it stays.

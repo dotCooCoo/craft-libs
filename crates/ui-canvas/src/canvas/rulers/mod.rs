@@ -411,12 +411,13 @@ pub struct Rulers<'a> {
     double_press_guide: bool,
     /// The app's own snapping of the zero point, for an app whose snap targets are not a [`Snap`]'s. Each step of a
     /// corner drag, its release too, passes the document point where the zero point would land (after Shift's ticks or
-    /// the canvas's [`Snap`]) and takes the point this gives, which the cross hairs, the readout, the ticks and
-    /// [`RulersOutput::zero`] then all have. It runs before the canvas's body, only while the drag's edit is open and
-    /// not while the pointer is over the corner, where the zero point goes back to its start. A point that is not
-    /// finite is left out.
+    /// the canvas's [`Snap`]) with the view on screen in this pass, whose zoom gives the app's snap distance, and takes
+    /// the point this gives. The cross hairs, the readout, the ticks and [`RulersOutput::zero`] have that point in the
+    /// same pass; the zero point of the body's [`CanvasSpace`] has it from the next pass. It is asked before the body
+    /// is shown, only while the drag's edit is open and not while the pointer is over the corner, where the zero point
+    /// goes back to its start. A point that is not finite is left out.
     #[prop]
-    origin_snap: Option<&'a dyn Fn(Point) -> Point>,
+    origin_snap: Option<&'a dyn Fn(Point, &CanvasView) -> Point>,
     /// The face; unset, the scope's component set picks it ([`RulerFace::of`]).
     #[style_key]
     #[prop]
@@ -562,7 +563,7 @@ impl<'a> Rulers<'a> {
             (doc.x, doc.y)
         };
         let at = round_zero(Point::new(x, y));
-        self.origin_snap.map(|snap| snap(at)).filter(|snapped| snapped.is_finite()).unwrap_or(at)
+        self.origin_snap.map(|snap| snap(at, &space.view)).filter(|snapped| snapped.is_finite()).unwrap_or(at)
     }
 
     /// Whether a double press on the strip `part` places a guide: as asked when its press began, through its release or
