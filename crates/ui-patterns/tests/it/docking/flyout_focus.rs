@@ -12,7 +12,7 @@ use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -107,9 +107,11 @@ struct Shared {
     text: RefCell<String>,
     /// The stops the body asks to focus, in order, once it shows.
     asks: RefCell<VecDeque<FocusTarget>>,
+    /// Whether the body shows a button before the field.
+    button: Cell<bool>,
 }
 
-/// A flyout's body that holds only a text field over the shared text.
+/// A flyout's body that holds only a text field over the shared text, until a test shows the button before it.
 struct FieldBody(Rc<Shared>);
 
 impl DockPanels<usize> for FieldBody {
@@ -118,6 +120,9 @@ impl DockPanels<usize> for FieldBody {
         // A run that only measures takes no request.
         while asks.front().is_some_and(|target| request(ui.ctx(), *target)) {
             asks.pop_front();
+        }
+        if self.0.button.get() {
+            Button::new("Options").show(ui);
         }
         TextField::new("Search", Bind::bound(&mut *self.0.text.borrow_mut())).show(ui);
     }
@@ -175,6 +180,19 @@ fn tab_enters_a_flyout_that_holds_only_a_text_field() {
     assert!(!on_icon(&fixture, icons[2]), "Tab does not go on to the next icon");
     fixture.type_text("x").idle(1);
     assert_eq!(*shared.text.borrow(), "x", "the field Tab reached takes the typed text");
+}
+
+/// A button the body shows before the field once the flyout is open is where Tab enters the flyout.
+#[trial]
+fn tab_enters_at_a_button_the_body_puts_before_its_field() {
+    let (mut fixture, icons, shared) = opened_by_enter();
+    shared.button.set(true);
+    fixture.settle();
+    let button = fixture.by_label("Options").expect("the body shows the button").rect;
+    assert!(on_icon(&fixture, icons[1]), "the focus stays on the icon");
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    let focus = focus_rect(&fixture);
+    assert!(focus.is_some_and(|rect| button.contains(rect.center())), "Tab goes to the button at {button:?}, not to {focus:?}");
 }
 
 /// Once the focus has left the icon, Tab from it goes on to the next icon as in any open flyout.

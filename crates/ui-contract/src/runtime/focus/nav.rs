@@ -619,13 +619,14 @@ impl State {
     /// window's rule: a roving group whose arrival member holds no text is skipped too.
     pub(super) fn tab(&mut self, forward: bool, all_controls: bool, dialog_tab: TabReach) -> Vec<Act> {
         let (current, entries, after) = self.tab_entries(all_controls, dialog_tab);
-        // From an opener that kept the focus (`tab_into`), the first field inside the scope it opened comes next.
+        // From an opener that kept the focus (`tab_into`), the first entry inside the scope it opened comes next: a
+        // field, or a control the body has put before it since the scope opened.
         if let Some((scope, opener)) = self.tab_into.take()
             && forward
             && self.stop_of_focus().is_some_and(|rec| rec.stop.key() == opener)
-            && let Some(field) = entries.iter().map(Entry::arrival).find(|rec| rec.stop.text && self.in_scope(rec.scope, Some(scope))).cloned()
+            && let Some(first) = entries.iter().map(Entry::arrival).find(|rec| self.in_scope(rec.scope, Some(scope))).cloned()
         {
-            return self.focus_stop(field);
+            return self.focus_stop(first);
         }
         let top = current.as_ref().and_then(|rec| rec.stop.group).map(|group| self.last().outermost(group));
         let Some(mut next) = cycle(&entries, current.as_ref(), top, forward) else { return Vec::new() };
