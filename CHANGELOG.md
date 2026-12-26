@@ -2221,6 +2221,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - For an app with its own settings type, `DocumentSettings::set_resolution_units` hands the units to its setup; it does
   nothing by default.
 
+### craft-layers, craft-ui-contract, craft-ui-widgets: a rename can keep only the first line of entered text
+
+- `LineBreaks::FirstLine` is new: a single-line field takes only the first line of typed, pasted, composed or dictated
+  text, so no line break gets in. Vertical tab, form feed and the Unicode line ends count as breaks too. Text that
+  starts with a line break gets spaces for its breaks.
+- `LayersPanel::rename_first_line(true)` switches it on for the name field, and `rename_first_line` does so for the rename
+  editor of a `List`, a `Table` or a `TileGrid`. Without the call nothing changes.
+
 ### craft-draw, craft-ui-contract, craft-ui-patterns: several brushes can be selected in the Brushes panel
 
 - In `BrushesPanel` a Ctrl or Cmd click adds a brush to the selection or takes it out, and a Shift click selects the
@@ -2460,7 +2468,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   so for the rename editor of a `List`, a `Table` or a `TileGrid`. Longer text is cut at a whole character, without a
   message. A name that is longer already opens and commits whole. Without the call there is no limit, as before.
 - A text field with a UTF-16 limit keeps the selected text, selected, when nothing of the text entered over it fits.
-  A value set through assistive technology none of which fits leaves the field as it was.
+  A value set through assistive technology none of which fits leaves the field as it was, and a replacement of the
+  selection none of which fits leaves the edit open.
 
 ### craft-layers: Tab in the filter bar's dropdowns moves the focus
 
