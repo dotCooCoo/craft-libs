@@ -569,12 +569,13 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settlin
     // The root pass that ends asked the system: the palette still reports a focus it lost to another app. When the app
     // became active after that, the next root pass decides.
     let reports = shared(ctx, |shared| shared.activity_reports);
-    let reported_away = waits && reported_inactive(ctx);
+    let reported_away = reported_inactive(ctx);
     let newest = reported.iter().find(|(id, _)| *id == viewport).map(|(_, facts)| *facts);
     let back = PerViewport::<Record>::with(ctx, viewport, |record| {
         let FocusBack { to, due, active_at, .. } = record.focus_back?;
         let elsewhere = reported.iter().any(|(id, facts)| *id != viewport && *id != to && facts.focus_reported);
-        let inactive = reported_away && active_at != Some(reports);
+        // Before the palette took the focus, only a report after an active one ends the return: the app may be coming back.
+        let inactive = reported_away && active_at.map_or(waits, |at| at < reports);
         let focused = newest.or(record.facts).is_some_and(|facts| facts.focus_reported);
         if now > due || elsewhere || pressed || inactive || (waits && !focused) {
             record.focus_back = None;
