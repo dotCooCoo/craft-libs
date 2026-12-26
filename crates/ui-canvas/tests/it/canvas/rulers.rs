@@ -60,6 +60,16 @@ fn labelled_ticks_never_touch_at_any_zoom() {
     }
 }
 
+/// Values too far from the zero point for whole tick numbers give no ticks, on either side of it; far ones still do.
+#[trial]
+fn values_past_the_whole_tick_numbers_give_no_ticks() {
+    let ticks = |from: f64| Rulers::ticks(&RulerUnits::pixels(), TickRule::Metric, 1.0, from..=from + 1000.0);
+    for far in [1e20, f64::MAX, f64::NAN] {
+        assert!(ticks(far).is_empty() && ticks(-far).is_empty(), "{far}");
+    }
+    assert!(!ticks(1e9).is_empty() && !ticks(-1e9).is_empty());
+}
+
 /// A document ruler labels every whole centimetre at 100% (28.35 points each), and thins the labels out when zoomed
 /// out so they never touch.
 #[trial]
