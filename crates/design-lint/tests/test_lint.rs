@@ -252,11 +252,22 @@ fn a_local_with_a_literal_stands_for_the_literal() {
 #[test]
 fn a_joined_literal_can_lead_out_of_the_held_folder_or_stay_at_it() {
     let hits = |read: &str| hits_at(OWN, &format!("fn f(held: &Folder) {{\n{read}\n}}\n"));
-    for out in ["/other", "../other", "D:/other"] {
+    let forms = |name: &str| [format!("Some(\"{name}\").unwrap()"), format!("\"{name}\".to_string()"), format!("String::from(\"{name}\")")];
+    // `link/..` leaves the folder when `link` is a link.
+    for out in ["/other", "../other", "D:/other", "link/../other"] {
+        for form in forms(out) {
+            assert_eq!(hits(&format!("std::fs::read(held.path().join({form}).join(\"a\"));")), [], "{form}");
+            assert_eq!(hits(&format!("std::fs::read(held.path().join(Path::new(&{form})).join(\"a\"));")), [], "{form}");
+        }
         assert_eq!(hits(&format!("std::fs::read(held.path().join(\"{out}\").join(\"a\"));")), [], "{out}");
         assert_eq!(hits(&format!("std::fs::read(held.path().join(Path::new(\"{out}\")).join(\"a\"));")), [], "{out}");
         assert_eq!(hits(&format!("let name = \"{out}\";\nstd::fs::read(held.path().join(name).join(\"a\"));")), [], "{out}");
         assert_eq!(hits(&format!("let name = PathBuf::from(\"{out}\");\nlet same = &name;\nstd::fs::read(held.path().join(same));")), [], "{out}");
+    }
+    // The same forms of a name in the folder are found.
+    for form in forms("other") {
+        assert_eq!(hits(&format!("std::fs::read(held.path().join({form}).join(\"a\"));")), [(HELD_FOLDER, 2)], "{form}");
+        assert_eq!(hits(&format!("std::fs::read(held.path().join(Path::new(&{form})).join(\"a\"));")), [(HELD_FOLDER, 2)], "{form}");
     }
     // The folder of a field is not held at such a path either.
     let field =

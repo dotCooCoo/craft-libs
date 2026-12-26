@@ -21,7 +21,7 @@ const OPENS: [&str; 3] = ["open_folder", "open_or_create_folder", "open_stage"];
 /// The methods of a `Result` or an `Option` that keep its value.
 const KEEPS_VALUE: [&str; 7] = ["expect", "inspect_err", "map_err", "ok", "ok_or", "ok_or_else", "unwrap"];
 /// The methods that give the same path in another form.
-const SAME_PATH: [&str; 7] = ["as_os_str", "as_path", "as_ref", "borrow", "clone", "to_owned", "to_path_buf"];
+const SAME_PATH: [&str; 8] = ["as_os_str", "as_path", "as_ref", "borrow", "clone", "to_owned", "to_path_buf", "to_string"];
 /// What the path of a local starts with when its literal leads out of a folder it is joined to, and what the joined path
 /// then starts with. No other path starts so.
 const OUT: &str = "../";
@@ -692,10 +692,10 @@ enum Made {
     Holder(Vec<String>),
 }
 
-/// Whether an expression is a literal for which [`literal`] gives no path, also as a `Path`: `"/other"`,
-/// `Path::new("../other")`.
+/// Whether an expression is a literal for which [`literal`] gives no path, also as a `Path` or out of an `Option`:
+/// `"/other"`, `Path::new("../other")`, `Some("/other").unwrap()`.
 fn leads_out(e: &Expr) -> bool {
-    match peel(e) {
+    match value(e) {
         Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. }) => literal(&text.value()).is_none(),
         Expr::Call(c) if c.args.len() == 1 => matches!(peel(&c.func), Expr::Path(p) if is_path_new(&p.path)) && leads_out(&c.args[0]),
         Expr::MethodCall(m) if m.args.is_empty() => SAME_PATH.iter().any(|name| m.method == *name) && leads_out(&m.receiver),
@@ -703,15 +703,16 @@ fn leads_out(e: &Expr) -> bool {
     }
 }
 
-/// Whether a path names `Path::new` or `PathBuf::from`.
+/// Whether a path names `Path::new`, `PathBuf::from` or `String::from`, which give the path they take.
 fn is_path_new(path: &syn::Path) -> bool {
     let path = segments(path);
     let path: Vec<&str> = path.iter().map(String::as_str).collect();
-    matches!(path[..], [.., "Path", "new"] | [.., "PathBuf", "from"])
+    matches!(path[..], [.., "Path", "new"] | [.., "PathBuf" | "String", "from"])
 }
 
 /// The path of a string literal, part by part: `"a"/"b"` for `a/b`, as [`Scan::joined`] writes the parts one by one. It
-/// is empty for `""`. `None` for one that starts at the root or at a drive, or that goes to a parent.
+/// is empty for `""`. `None` for one that starts at the root or at a drive, or that goes to a parent, also as `a/../b`: when
+/// `a` is a link, `a/..` is the parent of the folder that it names.
 fn literal(text: &str) -> Option<String> {
     let drive = text.get(1..2) == Some(":");
     if text.starts_with(['/', '\\']) || drive || text.split('/').any(|part| part == "..") {
