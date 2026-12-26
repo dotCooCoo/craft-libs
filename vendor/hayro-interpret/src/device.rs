@@ -79,11 +79,11 @@ pub trait Device<'a> {
     /// to be drawn. `xobject` is that dictionary. What is drawn up to the matching
     /// `end_xobject_optional_content` is the XObject's. Called before the XObject's clip and
     /// transparency group are pushed, and not for an XObject that is hidden or left out. Calls
-    /// nest, and there can be nothing between them: an image that draws nothing on the plate being
-    /// read (`InterpreterSettings::plate`) gets no call, but a form does whatever its content
-    /// draws. Also called for an inline image that has the entry, which hides it as it would an
-    /// XObject. As for marked content, there is no call for an XObject in the cell of an
-    /// uncolored tiling pattern or in an uncolored Type 3 glyph.
+    /// nest, and there can be nothing drawn between them: only an image whose color space paints
+    /// nothing on the plate being read (`InterpreterSettings::plate`) gets no call, while a form
+    /// or a stencil mask does whatever it draws there. Also called for an inline image that has the
+    /// entry, which hides it as it would an XObject. As for marked content, there is no call for an
+    /// XObject in the cell of an uncolored tiling pattern or in an uncolored Type 3 glyph.
     fn begin_xobject_optional_content(&mut self, _xobject: &Dict<'_>) {}
     /// Craft patch (XObject groups): the XObject that `begin_xobject_optional_content` told last
     /// is drawn. Called after its clip and transparency group are popped.

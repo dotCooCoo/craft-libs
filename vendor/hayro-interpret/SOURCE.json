@@ -200,7 +200,7 @@
       "path": "src/device.rs",
       "source_sha256": "6f0c1203d1e60724cdd11e9a230249247a70f578c4a7ccb9bf39a23411b32db6",
       "source_git_blob": "36c64a23fd23f6c4abad941077cf93296a67841f",
-      "sha256": "ba196a744a309f292e0b641e94db87c09402bf5db4922d17d9ce7f90625e745b"
+      "sha256": "e34b83f29ff9fc186c2bfdffde072aa29264f28354db8fbd155df0b829e2b85b"
     },
     {
       "path": "src/encode.rs",
