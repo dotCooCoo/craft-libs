@@ -1289,7 +1289,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-layers, craft-ui-contract, craft-ui-widgets: a rename can keep only the first line of entered text
 
 - `LineBreaks::FirstLine` is new: a single-line field takes only the first line of typed, pasted, composed or dictated
-  text, so no line break gets in. Text that starts with a line break gets spaces for its breaks.
+  text, so no line break gets in. The Unicode line and paragraph separators and next line end a line too. Text that
+  starts with a line break gets spaces for its breaks.
 - `LayersPanel::rename_first_line(true)` switches it on for the name field, and `rename_first_line` does so for the rename
   editor of a `List`, a `Table` or a `TileGrid`. Without the call nothing changes.
 
@@ -1507,7 +1508,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   so for the rename editor of a `List`, a `Table` or a `TileGrid`. Longer text is cut at a whole character, without a
   message. A name that is longer already opens and commits whole. Without the call there is no limit, as before.
 - A text field with a UTF-16 limit keeps the selected text, selected, when nothing of the text entered over it fits.
-  A value set through assistive technology none of which fits leaves the field as it was.
+  A value set through assistive technology none of which fits leaves the field as it was, and a replacement of the
+  selection none of which fits leaves the edit open.
 
 ### craft-layers: Tab in the filter bar's dropdowns moves the focus
 
