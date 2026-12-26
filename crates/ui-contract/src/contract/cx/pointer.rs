@@ -52,7 +52,8 @@ pub trait Pointer {
     /// [`take_wheel`](Self::take_wheel) for a value control that steps once per notch: part notches carry across the
     /// shares of a gesture ([`WheelCarry`](craft_behavior::nav::WheelCarry)), so the share comes with `lines` set to the
     /// whole notches it completes, and without scroll when it completes none. Point and page scroll count in the
-    /// control's notch.
+    /// control's notch. The notches of gestures that end and begin in one pass come in a share each, one per pass, when
+    /// they go different ways or have different modifiers.
     fn take_value_wheel(&mut self) -> Option<Wheel>;
     /// This pass's tap, once, when it lies in this component's rect and this component (an arena root with its members)
     /// wins a press there.
@@ -442,10 +443,12 @@ impl<C: Component> Cx<'_, C> {
     /// outside the control and leaves the value as it was.
     pub fn swept_toggle(&self, on: Option<bool>) -> Option<bool> {
         let group = self.pointer_group?;
-        crate::runtime::replay::note_sweep_group(&self.ctx, group);
+        let (id, layer) = (self.id, self.response.layer_id);
+        let rect = self.rect.expand(C::paint_outset(&self.env.shared_tokens()));
+        crate::runtime::replay::note_swept_toggle(&self.ctx, crate::runtime::toggle_sweep::SweptToggle { id, group, layer, rect });
         let target = crate::runtime::toggle_sweep::ToggleTarget {
-            id: self.id,
-            layer: self.response.layer_id,
+            id,
+            layer,
             visible: self.visible,
             enabled: self.resolved.enabled && !self.resolved.read_only,
             press: self.press().phase,
