@@ -155,8 +155,8 @@ impl<P> Workspace<P> {
     /// between two rows and each panel's group, with the least and the most height the group is drawn at. Closing a row
     /// below the canvas then gives its height to the canvas, and reopening it takes that height back; not while several
     /// areas draw clones of this workspace, each at heights of its own. Not an edit: the revision stays, and the clones
-    /// of this workspace share the note until one gets another arrangement. An edit that leaves every split as it was
-    /// keeps the note of several areas, so the first to draw again is not taken for the only one.
+    /// of this workspace share the note until one gets another arrangement. An edit keeps the note of several areas, so
+    /// the first to draw again is not taken for the only one.
     #[doc(hidden)]
     pub fn note_row_heights(&self, by: u64, area: f32, gap: f32, groups: Vec<(P, f32, [f32; 2])>)
     where
@@ -458,13 +458,13 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         all_closed.retain(|p| !visible.contains(p) && seen.insert(p.clone()));
         proposed.record_closed_together(&all_closed, &closing_groups);
         proposed.validate()?;
-        // Several dock areas that drew this workspace still show it when the edit left the splits as they were, so the
-        // first of them to draw again is no sole author of the heights.
+        // Several dock areas that drew this workspace still show it after the edit, so the first of them to draw again is
+        // no sole author of the heights. They share the note while the splits are as they were.
         let kept = contested && same_roots(self.layout.root.as_ref(), proposed.layout.root.as_ref());
         let Workspace { layout, hidden, floated, .. } = proposed;
         (self.layout, self.hidden, self.floated) = (layout, hidden, floated);
         if !kept {
-            self.rows = RowNote::new(heights);
+            self.rows = if contested { self.rows.redrawn(self.layout.root.as_ref()) } else { RowNote::new(heights) };
         }
         self.touch();
         Ok(all_closed)
@@ -706,11 +706,12 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         self.reconcile_parts(registered, permissions, default);
         if *self != before {
             // The clones this workspace came from keep the heights of their own arrangement. Dock areas that drew
-            // several of them stay several while the splits are as they were.
-            if !(before.rows.contested() && same_roots(before.layout.root.as_ref(), self.layout.root.as_ref())) {
-                self.rows = RowNote::new(
-                    self.rows.get().map(|heights| self.layout.root.as_ref().map_or_else(|| heights.clone(), |root| heights.redrawn(root))),
-                );
+            // several of them stay several, and share the note while the splits are as they were.
+            let root = self.layout.root.as_ref();
+            if !before.rows.contested() {
+                self.rows = RowNote::new(self.rows.get().map(|heights| root.map_or_else(|| heights.clone(), |root| heights.redrawn(root))));
+            } else if !same_roots(before.layout.root.as_ref(), root) {
+                self.rows = before.rows.redrawn(root);
             }
             self.touch();
         }

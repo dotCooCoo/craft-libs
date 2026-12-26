@@ -26,6 +26,14 @@ struct Noted<P> {
     heights: RowHeights<P>,
 }
 
+impl<P> Noted<P> {
+    /// The area's note on an edited workspace, with its heights there. An area that draws after the edit in the same frame
+    /// notes that on the workspace before the edit, so it counts as shown for a frame more.
+    fn edited(&self, heights: RowHeights<P>) -> Self {
+        Self { by: self.by, shown: self.shown.map(|(viewport, frame)| (viewport, frame.saturating_add(1))), heights }
+    }
+}
+
 impl<P> Default for RowNote<P> {
     fn default() -> Self {
         Self::new(None)
@@ -64,21 +72,29 @@ impl<P: Clone> RowNote<P> {
         }
     }
 
-    /// Whether several dock areas drew the workspace. An edit that leaves every split as it was keeps that: the areas
-    /// still show it, and one of them drawing first is no sole author.
+    /// Whether several dock areas drew the workspace. An edit keeps that: the areas still show it, and one of them
+    /// drawing first is no sole author.
     pub(super) fn contested(&self) -> bool {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).len() > 1
     }
 }
 
 impl<P: Clone + PartialEq> RowNote<P> {
+    /// The note of several areas after an edit changed the splits to those of `root`: the areas still show the
+    /// workspace, each at heights of its own, so the first to draw again is no sole author.
+    pub(super) fn redrawn(&self, root: Option<&Node<P>>) -> Self {
+        let noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let redrawn = noted.iter().map(|note| note.edited(root.map_or_else(|| note.heights.clone(), |root| note.heights.redrawn(root))));
+        Self(Arc::new(Mutex::new(redrawn.collect())))
+    }
+
     /// The note with the panel `from` named `to`: the heights of every area, each still with its area.
     pub(super) fn renamed(&self, from: &P, to: &P) -> Self {
         let noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match &noted[..] {
             [note] => Self::new(Some(note.heights.clone().renamed(from, to))),
             all => {
-                let renamed = all.iter().map(|note| Noted { heights: note.heights.clone().renamed(from, to), ..note.clone() });
+                let renamed = all.iter().map(|note| note.edited(note.heights.clone().renamed(from, to)));
                 Self(Arc::new(Mutex::new(renamed.collect())))
             }
         }
