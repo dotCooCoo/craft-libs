@@ -760,19 +760,23 @@ impl NumberCodec {
     /// The number with the longest text among the nearest ones to `from` on the side of `to`, up to `to`. The text of
     /// any one of them can end in zeros that are not written, or need fewer decimals than its neighbour.
     fn longest_beside(&self, from: f64, to: f64) -> Option<f64> {
-        // Exact decimals end in a zero for a few numbers in a row at most. A shortest spelling has all the decimals the
-        // gap calls for only now and then: where the gap is just under a power of ten (2^-10, 0.98 of 0.001), for one
-        // number in 43.
-        let (nearest, decimals) = if self.round_trip_f32 || self.truncate_display.is_some() {
-            let spelled = (-self.gap_beside(from, to).log10()).ceil().max(0.0) as usize;
-            (48, if self.round_trip_f32 { spelled } else { self.truncate_display.map_or(spelled, |places| spelled.min(places)) })
-        } else {
-            (8, self.decimals)
+        // A shortest spelling has all the decimals the gap calls for only now and then: where the gap is just under a
+        // power of ten (2^-10, 0.98 of 0.001), for one number in 43. Rounded decimals can end in a zero for ten numbers
+        // in a row.
+        const NEAREST: usize = 48;
+        let gap = self.gap_beside(from, to);
+        // The most decimals a number can show here: a shortest spelling needs none finer than the gap, and an exact one
+        // has as many as the gap has binary places.
+        let spelled = (-gap.log10()).ceil().max(0.0) as usize;
+        let decimals = match self.truncate_display {
+            _ if self.round_trip_f32 => spelled,
+            Some(places) => spelled.min(places),
+            None => ((-gap.log2()).ceil().max(0.0) as usize).min(self.decimals),
         };
         let mark = self.reader.decimal_separator();
         let mut longest: Option<(usize, f64)> = None;
         for number in std::iter::successors(Some(self.next_beside(from, to)), |number| Some(self.next_beside(*number, to)))
-            .take(nearest)
+            .take(NEAREST)
             .take_while(|number| (from.min(to)..=from.max(to)).contains(number))
         {
             let text = self.format(&Some(number));
@@ -1099,6 +1103,8 @@ mod tests {
             (NumberCodec::new(Reader::new(), 1), &(-1e16..=0.0), -1e15 - 0.125),
             // The number next to either end ends in a zero at eleven places, which is not written.
             (NumberCodec::new(Reader::new(), 11), &(100_000_000.0..=120_000_000.0), 110_000_000.123_456_78),
+            // So do the eight numbers next to either of these ends.
+            (NumberCodec::new(Reader::new(), 11), &(100_000_000.000_001_22..=120_000_000.000_000_06), 100_000_000.000_001_356),
             // The low end's f32 is below it, and one place more rounds to the next f32.
             (single.clone(), &(100_000.003..=200_000.0), 100_000.125),
             // Only one number in some twenty has the last decimal, so it can be further from the ends.
