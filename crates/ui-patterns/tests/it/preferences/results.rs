@@ -9,7 +9,8 @@ use craft_ui::patterns::preferences::{
     SUGGESTIONS_MOST, SettingSpec, setting_row,
 };
 use craft_ui::runtime::frame::take_output;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui_test_kit::windows::Windows;
 use egui::{Key, Modifiers, Rect, Shape, Ui, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -218,6 +219,67 @@ fn a_slow_window_that_opens_at_a_setting_scrolls_to_its_row() {
         fixture.advance(3.0).idle(2);
         assert!(!highlighted(&mut fixture, "Grid 30"), "embedded={embedded}, {slow_passes} slow passes: the highlight ends");
     }
+}
+
+/// The window opens at a setting as a system window, which has room for the whole page until it takes its size.
+#[trial]
+fn a_window_that_shrinks_after_it_opens_at_a_setting_scrolls_to_its_row() {
+    let mut failed = Vec::new();
+    for first in [0, 1, 3, 20] {
+        for setting in ["Grid 20", "Grid 30"] {
+            let windows = Windows::new();
+            let mut model = Model::default();
+            let mut state = PreferencesState::default();
+            windows.frame(Vec::new(), Vec::new(), |_| {});
+            state.pick_result("guides", setting);
+            let mut in_view = false;
+            for at in 0..60 {
+                let height = if at < first { 2000.0 } else { 300.0 };
+                let room = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, height));
+                windows.child_info(egui::ViewportInfo { inner_rect: Some(room), ..egui::ViewportInfo::default() });
+                let out = windows.frame(Vec::new(), Vec::new(), |ui| {
+                    let _ = PreferencesWindow::new(Bind::bound(&mut state)).size(vec2(600.0, 400.0)).show(ui, &mut model);
+                });
+                in_view = out.texts.iter().flat_map(|(_, texts)| texts).any(|text| text.text == setting && text.visible_bounds.is_positive());
+            }
+            if !in_view {
+                failed.push((first, setting));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "the row is in view: {failed:?}");
+}
+
+/// A user who scrolls away from the highlighted row and then resizes the window stays where they scrolled to.
+#[trial]
+fn resizing_the_window_later_does_not_scroll_back_to_the_row() {
+    let windows = Windows::new();
+    let mut model = Model::default();
+    let mut state = PreferencesState::default();
+    state.pick_result("guides", "Grid 30");
+    let mut frame = |height: f32, events: Vec<egui::Event>| {
+        let room = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, height));
+        windows.child_info(egui::ViewportInfo { inner_rect: Some(room), ..egui::ViewportInfo::default() });
+        let out = windows.frame(Vec::new(), events, |ui| {
+            let _ = PreferencesWindow::new(Bind::bound(&mut state)).size(vec2(600.0, 400.0)).show(ui, &mut model);
+        });
+        out.texts.iter().flat_map(|(_, texts)| texts).any(|text| text.text == "Grid 30" && text.visible_bounds.is_positive())
+    };
+    let mut in_view = false;
+    for _ in 0..40 {
+        in_view = frame(300.0, Vec::new());
+    }
+    assert!(in_view, "the window scrolled to the row");
+    let over = egui::pos2(300.0, 150.0);
+    frame(300.0, vec![egui::Event::PointerMoved(over)]);
+    for _ in 0..10 {
+        in_view = frame(300.0, vec![pointer::wheel(400.0)]);
+    }
+    assert!(!in_view, "the wheel scrolled away from the row");
+    for _ in 0..20 {
+        in_view = frame(320.0, Vec::new());
+    }
+    assert!(!in_view, "the window's new size does not scroll back");
 }
 
 #[trial]

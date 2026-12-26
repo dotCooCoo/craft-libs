@@ -11,10 +11,12 @@ use crate::display::{TargetMark, Text};
 use crate::list::{List, ListRow};
 use crate::popover::Popover;
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
+use crate::runtime::measure;
+use crate::runtime::memory::{sub, unique, with_session};
 use crate::style::TypeRole;
 use craft_behavior::{DisplayOrder, ItemSource};
 use craft_i18n::matcher::Matcher;
-use egui::{Rect, Response, Ui};
+use egui::{Rect, Response, Ui, Vec2};
 
 /// How long the picked setting's row stays highlighted, in seconds.
 const HIGHLIGHT_SECONDS: f64 = 2.0;
@@ -155,15 +157,30 @@ pub fn setting_row<R>(ui: &mut Ui, key: &str, draw: impl FnOnce(&mut Ui) -> R) -
 /// Draws the row `key` through `draw`, with the highlight around all of it when `mark` names it.
 pub(super) fn show_marked<R>(ui: &mut Ui, mark: Option<&Mark>, key: &str, draw: impl FnOnce(&mut Ui) -> R) -> R {
     let Some(mark) = mark.filter(|mark| mark.key == key) else { return draw(ui) };
+    let real = !ui.is_sizing_pass() && ui.is_visible() && !measure::active(ui.ctx());
+    let window = ui.ctx().content_rect().size();
+    let slot = sub(unique("preferences result row"), ui.ctx().viewport_id());
+    let hidden = real && with_session(ui.ctx(), slot, |(_, hidden): &mut (Option<Vec2>, bool)| std::mem::take(hidden)) && !mark.reveal;
     // A contract scroll body ignores `scroll_to_rect`; a reveal mark at the row's top makes it glide there.
-    Lazy::new(("result", key), 0.0).reveal(mark.reveal).mark(ui);
+    Lazy::new(("result", key), 0.0).reveal(mark.reveal || hidden).mark(ui);
     let top = ui.cursor().min.y;
     let drawn = draw(ui);
-    if ui.is_sizing_pass() || !ui.is_visible() {
+    if !real {
         return drawn;
     }
     let bottom = ui.min_rect().bottom().max(top);
     let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom).intersect(ui.clip_rect());
+    // A new system window can be larger in its first passes than the size it then takes. The scroll of those passes ends
+    // where the larger window shows the row, so the next pass asks for it again when a resize hides the row. A row the
+    // user scrolled away stays there.
+    let hides = with_session(ui.ctx(), slot, |(shown_in, hidden): &mut (Option<Vec2>, bool)| {
+        let before = std::mem::replace(shown_in, rect.is_positive().then_some(window));
+        *hidden = !mark.reveal && !rect.is_positive() && before.is_some_and(|size| size != window);
+        *hidden
+    });
+    if hides {
+        crate::runtime::frame::request_repaint(ui.ctx());
+    }
     if rect.is_positive() {
         let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
         TargetMark::new(to_global * rect).id_salt("result mark").show_mark(ui);
