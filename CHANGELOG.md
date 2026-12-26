@@ -11,6 +11,91 @@ All crates share the workspace version. See [the versioning policy](docs/version
   left, inside the edge, and shows both ends wherever the pixels of its column hold them. A line without right-to-left
   letters moves only as far as its own first letter allows. The measured size stays the same. Apps change nothing.
 
+### craft-behavior, craft-draw: a negative W or H mirrors a turned transform box in place
+
+- A negative W or H set on a box turned by more than a quarter turn mirrors it where it stands. `BoxState::with_parts`
+  turned it by a half as well. `TransformFields` keeps showing the sign and the angle as typed while the app keeps the
+  `TransformRow`; one made anew with `TransformRow::new` reads the same box as the other side mirrored, half a turn on.
+- A box that `TransformFields` left at a W or H of 0 also opens again after the app turned or scaled it, or moved its
+  reference point along it. It used to stay flat.
+- After an undo or a redo to any of the last 32 boxes left flat, the box opens with its own size and angle. The fields
+  remembered the last one only.
+
+### craft-markdown, craft-flow, craft-html, craft-odf: a quoted list item keeps its further paragraphs
+
+- Markdown import: a further paragraph of a list item in a block quote, and a quote in a list item, were joined to the
+  last item before them with a line break, so one after a sublist became text of the sublist. Each is now an unnumbered
+  paragraph of its own item in the Quote style.
+- `craft_flow::continues_list` also gives the level of a `Kind::Quote` paragraph whose `item` is set, so the list goes on
+  after it. Markdown, HTML and OpenDocument export write it as a quote inside its item. No call changes.
+
+### craft-png, craft-gif, craft-zip: an output that failed gets no more writes
+
+- `craft_png::write_8bit` and `write_16bit`, `craft_gif::write::AnimationWriter` and `craft_zip::Writer::to_writer` make no
+  more calls to the caller's output once one has failed. They wrote the end of the file to it after the error, when the
+  encoder inside was dropped.
+- After such a failure `AnimationWriter` and `craft_zip::Writer` return an error from every later call. An entry of
+  `craft_zip::Writer::add_with` whose closure fails by itself can still be added again.
+- `craft_zip::Writer` makes a write the destination interrupted (`ErrorKind::Interrupted`) again. At the end of a deflated
+  entry it failed the archive.
+- No signature changes.
+
+### craft-ui-contract: a tooltip as tall as its room stands clear of the pointer
+
+- A rich tooltip body that takes all the room it is offered and lies under the mouse pointer is laid out again in the room
+  past the pointer, also in a palette's own tooltip window. It stayed at the control, partly covered. A body that would
+  get less than half of its room there stays at the control, as before, and so does one whose own height is more than the
+  room past the pointer. No call changes.
+
+### craft-pathops: gap bridges do not count toward a merge's segment limit
+
+- `FaceMerger::with_gap` and `with_gap_report` count only the art's own segments toward `SHAPE_BUILDER_MAX_SEGMENTS`, as
+  the Shape Builder does. The temporary bridges counted too, so art just under the limit had its faces found in the
+  planar map and then united from their outlines, which can leave a hairline gap or a spur where they met.
+
+### craft-ui-contract: a window kept above its owner is listed before it in every case
+
+- `WindowHost::viewport_at`, `viewports_at` and `viewports_under` list a window that the window system keeps above its
+  owner before that owner also while neither has had the focus. The smaller of the two came first, so a drag for the
+  front window could drop in a main window behind a larger document window.
+- On X11, raising a window over a focused document window that belongs to the main window leaves the main window where it
+  is in that order. It could be listed before a document window that lies over it.
+- For tests, `craft_ui::testing::windows::own_windows_on_x11` marks the app's floating document windows as belonging to
+  the main window with no X server.
+
+### craft-svg, craft-pdf: embedded SVGs share the style sheet limits
+
+- The style sheets of the SVG documents embedded in a drawing's `<image>` data URLs may together come to what those of
+  one document may: 4,000,000 rules and declarations, each declaration counted once for every selector of its rule,
+  100,000,000 rules put in order again, and 5,000,000 selector tests along parents and siblings. Each document had as
+  much for itself. The drawing around them keeps its own, and apps change nothing. This holds for `ImageResolver`,
+  `image_resolver`, `ValidatedImageResolver` and `tree::EmbeddedAllowance`, and so for craft-pdf's `write::svg`.
+- An embedded SVG that needs more than the ones before it left is left out. `ImageUsage` counts it in
+  `svg_limit_images` and `svg_resource_limit_images`. One with more rules and declarations than are left uses up the
+  rest, so the styled ones after it are left out too, before their style sheets are read. The selector tests stop at
+  those that are left, so an SVG that takes more also counts there when it takes too many on its own.
+- The caller's own style sheet, `usvg::Options::style_sheet`, counts for each embedded SVG. The selector tests count at
+  each read: `ValidatedImageResolver` reads a document again when it repairs an image URL in it.
+
+### craft-suite-account: a token refresh does not undo `Store::forget`
+
+- `Store::forget` moves the account's row to its next generation when it clears the token. A token refresh that was under
+  way stored its token, and the account was signed in again. It now gets `Error::StaleGeneration`, unless `forget`
+  returned an error. The row stays on the list, and an app that kept the account from before the call reads it again
+  before its next `update_token`.
+- When the list can be read and not written, or has no room for the change, the token is cleared and `forget` returns
+  `Error::Io`. A refresh from before the call can still store its token then, so an app calls `forget` again.
+- When the keychain refuses, `forget` puts the list back, and the account and its refreshes go on as before. If the list
+  cannot be put back, the token stays and the account's refreshes get `Error::StaleGeneration`.
+- When only the last write of the list fails, `forget` returns `Ok`, and `update_token` returns `Error::StaleGeneration`
+  also for an account that was read again. In both cases another `forget`, a `discard` or a sign-in ends that.
+- `forget` takes the accounts lock in every folder. When another app holds it for too long, that is `Error::Io` and the
+  token stays. Before, only a folder with a sign-in from an earlier build waited for the lock.
+- `migrate::adopt` returns `Error::StaleGeneration`, and leaves the session file for the next call, when another app calls
+  `forget` for a listed account before `adopt` has looked at the list for the last time. It stored the token of the file
+  in the same call, or deleted the file when the keychain had just answered that the token was there. A `forget` after
+  that last look is as one after `adopt`: the answer is `Adopted::Taken` and the file is gone.
+
 ### craft-ui-contract, craft-behavior: a content-sized `Grid` with a fill column keeps to its room
 
 - A `Grid` without `fill_width` that has a `Content` column and a fill column measured wider than its room by its
@@ -27,6 +112,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
   without comparing it each time. With a 15 MB font, the conversion used to stop with "the program runs too long" after
   about 13,000 new characters and sizes, or 5,000 on wasm32. No call changes.
 
+### craft-metafile: CGM circles, wide characters, clear cells and font names are read as the file gives them
+
+- `parse_cgm` draws a CIRCULAR ARC 3 POINT that ends where it starts as the whole circle through its middle point. It
+  drew a line of no length. The outline of a whole circle closed as a pie has its radius once.
+- Text is as many times wider as its CHARACTER ORIENTATION base vector is longer than its up vector.
+- Cells of the TRANSPARENT CELL COLOUR are clear. They were drawn in that color.
+- Font names are read as UTF-8 or UTF-16 when BEGIN METAFILE's string designates one, so a name with letters outside
+  ASCII finds its font.
+
+### craft-svg, craft-ui-contract: an icon's style rules match its own stroke widths
+
+- An icon of an app set or a pack with a stroke width of its own keeps the parts that its style sheet picks by
+  `stroke-width`, as in `path[stroke-width='2']`. The rules were matched against the widths scaled to the drawn size,
+  so they missed parts or took others. No call changes.
+- Such an icon draws up to the 1 MiB an icon may have. One just below it was refused when its scaled widths were
+  longer than the ones in the file. Scaled widths are no longer rounded to three decimals.
+- `Preflight::parse_with_scaled_strokes` in `craft_svg::tree` gives the tree of a drawing with its `stroke-width`
+  attributes multiplied by a factor.
+
+### craft-pathops: smoothing simple closed paths takes less time at low levels
+
+- `smooth_level`, `smooth_level_with_origin` and `smooth_part` smooth a closed path on a grid of up to 65,536 cells. When
+  its samples need fewer cells than the grid has, at most two for each sample, only those are smoothed, as for open
+  paths. The results are the same within rounding.
+
 ### craft-ui-widgets, craft-ui-patterns: a stacked slider row shows its reset dot
 
 - `SliderField::reset_dot(true)` shows the reset dot after the caption of a stacked field while its value differs from
@@ -42,6 +152,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
   The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
+
+### craft-pathops: art with many anchors on one upright line takes less time
+
+- The Pathfinder, Live Paint, Shape Builder and `adjacency` results land on the anchors of the paths they come from. Each
+  result anchor was compared with the input anchors at its x one after another, over a billion comparisons for 65,000 of
+  them on one upright line. It is now compared with the few near it. The results do not change.
 
 ### craft-theme-editor: two browser tabs keep each other's theme drafts
 
@@ -62,6 +178,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `layout_settled` tells the collection that its rows are placed by it. A collection that does not implement them is laid
   out as before.
 - Rows that run past a collection's view by half a point or less, as rounding can make them, show no scroll bar.
+
+### craft-font-manager, craft-ui-widgets: a small wheel turn over a font picker or a combo box no longer skips entries
+
+- The wheel over a closed `FontPicker` or `ComboBox` steps one entry a whole notch, as over a `Select`. Each event of a
+  trackpad or a fine wheel used to step one, so a short swipe ran through many fonts. Parts of a notch now add up during
+  a gesture. No call changes.
+- A wheel turn of several lines steps a `ComboBox` by as many options. It stepped one.
+- A `FontPicker` that waits for font information keeps the end of a wheel gesture longer than the 64 frames of input it
+  holds. The gesture was not committed, and the next one joined it.
+- When the host replaces the family while a wheel gesture over a `FontPicker` has stepped nothing yet, the rest of that
+  gesture no longer steps from the replacement, also when an arrow key stepped during the gesture.
 
 ### craft-platform: a captured clipboard offer says when the copying app didn't answer
 
@@ -92,6 +219,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   the rest of the record.
 - `Layout::block_record` and `DimAssoc::dimension` are no longer the record's owner. A record without a subclass marker
   gave its first group 330, and a LAYOUT with a marker but no 330 after it gave its dictionary; that one now gives `None`.
+
+### craft-control-protocol: a reply that fails to send is not written again
+
+- After a failed write, `send` returns the error without another write. It wrote the buffered rest of the reply a second
+  time, so a client that had stopped reading held a socket with a write timeout for a second timeout. If that write went
+  through, the client got a reply with a part missing. No call changes.
 
 ### craft-mesh: a PLY point cloud keeps the name of its texture
 
@@ -164,6 +297,20 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - On Windows, a window that an app opens with egui itself and gives an owner (`ViewportBuilder::with_owner`) counts as
   hidden while that owner is minimized: a closing popup does not give it the focus, and the palettes it owns hide.
 
+### craft-ui-contract: the window under a point is the one in front after a change of level
+
+- `WindowHost::viewports_under`, `viewport_at` and `viewports_at` follow a window whose level changes, by a command, its
+  builder or `WindowAction::SetLevel`. On Windows a window that goes from the topmost level to the ordinary one comes in
+  front of the focused one, and a focused window sent to the bottom and back stays behind the others until it is pressed
+  or takes the focus again. On macOS a window comes in front at each level it takes. They listed the focused window
+  first.
+- `runtime::windows::logic` takes note of the window commands the app sent before it while every window is hidden, so a
+  window shown, put on top or made to pass the pointer that way is listed as it stands.
+- On Windows a window opened with egui whose owner is replaced is listed at the level, and with the pointer passthrough,
+  its builder names. It kept those a command gave the window before it.
+- The focused window stays behind a window raised over it when the app moves or resizes it, also to a size outside its
+  limits. A user move or resize, including a slow drag, puts it back in front. Apps change nothing.
+
 ### craft-ui-contract: a right click on a panel's icon no longer toggles its flyout
 
 - A right click on an icon of a panel column collapsed to icons opens the icon's menu. It also opened or closed the
@@ -200,6 +347,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   returned `Some(false)` for them.
 - In a browser on a Mac, a key held with Cmd still acts at each repeat: the browser reports no release of a key while Cmd
   is held, so a repeat looks like a second press.
+
+### craft-pathops: the gap search holds one list of the crossings near a loose end
+
+- The gap searches (`find_gaps`, `try_find_gaps`, `find_gaps_with_report`, Live Paint and Shape Builder) no longer list
+  the crossings of two paths before measuring them, which took 32 more bytes for each crossing. They measure a place
+  where an open path meets the end of a gap once, however many other places it is compared with. The results do not
+  change.
 
 ### craft-ui-contract: a held Enter or Space flips a toggle, a disclosure or a popup once
 
@@ -254,11 +408,30 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
   that file gives.
 
+### craft-doc-binary: the dates of a `.doc` are worked out with jiff instead of chrono
+
+- `read` and `write` convert the creation and save times of a document and the times of its tracked changes with jiff,
+  because chrono is unmaintained (RUSTSEC-2026-0543). They accept the same dates, return the same text and write the same
+  bytes as before, and the public API is the same.
+
 ### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
 
 - The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses
   jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They show the same UTC day as before, and the public API is
   the same.
+
+### craft-drawingml: the days of date formats are worked out with jiff instead of chrono
+
+- `numfmt::format` and `numfmt::format_dated` find the day of a serial date with jiff, because chrono is unmaintained
+  (RUSTSEC-2026-0543). They return the same text as before for every value, and the public API is the same.
+
+### craft-vcard: a contact's birthday is a jiff date instead of a chrono one (breaking)
+
+- Breaking: `Contact::birthday` is an `Option<jiff::civil::Date>` in place of an `Option<chrono::NaiveDate>`, because
+  chrono is unmaintained (RUSTSEC-2026-0543). Code that sets the birthday calls `Date::new(year, month, day)`, and code
+  that reads it calls `year()`, `month()` and `day()`, which are `i16` and `i8`. The workspace is on jiff 1.1.
+- `parse`, `parse_bytes` and `write` read the same birthdays and write the same text as before. A jiff date
+  ends at 9999-12-31, which is also the last birthday `write` gives a card.
 
 ### craft-pcap: packet times are written with jiff instead of chrono
 
@@ -1534,6 +1707,19 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
+
+### craft-font-store: files are read and moved in the folder the store holds
+
+- For a family an app made, installs and removals read the files through the folder they hold open, as they already moved
+  them. When a link or another folder took the folder's place before the files were compared, an install could report the
+  family as installed. It now gives `OwnFontError::InTheWay`.
+- An install that has something to change gives `Error::Io` when a link is in the place of `.staging/`, and a removal does
+  when one is in the place of `.removing/`. A link in the place of `.staging/` that only keeps old files from being
+  cleared away gives no error, and those files stay. No old temporary folder is deleted through a link. An app that
+  linked one of the two folders to another folder has to remove the link.
+- A failed install puts the files it replaced back also when `.staging/` was renamed meanwhile.
+- When a failed removal puts a folder or a link back, it no longer replaces a file or a link made in its place at the same
+  moment. What can't go back stays under `.removing/`, and the error names the path.
 
 ### craft-font-store: a withdrawn font stays withdrawn when the ledger could not be saved after it
 
