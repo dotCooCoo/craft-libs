@@ -361,8 +361,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             let to = crate::runtime::egui::root::target(ctx, focused.unwrap_or(owner));
             let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
             // The next root pass can come after the user has switched to another app.
-            let was_active = active_now(ctx) == Some(true);
-            PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = Some(FocusBack { to, due, was_active, waits: false }));
+            let active_at = (active_now(ctx) == Some(true)).then(|| shared(ctx, |shared| shared.activity_reports));
+            PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = Some(FocusBack { to, due, active_at, waits: false }));
         }
         viewports::set_visible(ctx, viewport, true);
     }
@@ -649,21 +649,22 @@ pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, fac
 /// windows' own passes of the frame have told whether they are minimized. `windows` lists the windows shown since the last
 /// one. A palette in a deferred window is not shown in every frame: the root's input lists it. While the app is inactive,
 /// no return stays pending for the own pass of its window. One whose palette has not taken the focus yet ends once the
-/// app was active with the palette shown and is not any more: the app may not be active yet as it is restored.
+/// app was active with the palette shown and is not any more: the app may not be active yet as it is restored. A report of
+/// an inactive app from before the palette was shown in this pass ends none.
 pub(super) fn settle_focus_returns(ctx: &Context, windows: &[ViewportId], settling: Settling<'_>) {
-    let active = shared(ctx, |shared| {
+    let (active, reports) = shared(ctx, |shared| {
         if shared.system_active == Some(false) {
             shared.focus_return_pending.clear();
         }
-        shared.system_active
+        (shared.system_active, shared.activity_reports)
     });
     let listed = viewports::reported(ctx).into_iter().map(|(window, _)| window).filter(|window| !windows.contains(window));
     for window in windows.iter().copied().chain(listed) {
         PerViewport::<Record>::with_existing(ctx, window, |record| {
             let Some(back) = &mut record.focus_back else { return };
             match active {
-                Some(true) => back.was_active = true,
-                Some(false) if back.was_active => record.focus_back = None,
+                Some(true) => back.active_at = Some(reports),
+                Some(false) if back.active_at.is_some_and(|at| at < reports) => record.focus_back = None,
                 _ => {}
             }
         });
@@ -696,7 +697,7 @@ fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewpor
     // The focus would restore the minimized window too. One that is just being restored tells it in its own pass, which may
     // still come in this frame. While the app is inactive, the palette can report a focus it lost to another app.
     if reported_inactive(ctx) || minimized_with_owner(ctx, crate::runtime::egui::root::target(ctx, to)) {
-        PerViewport::<Record>::with(ctx, from, |record| record.focus_back = Some(FocusBack { to, due, was_active: false, waits: true }));
+        PerViewport::<Record>::with(ctx, from, |record| record.focus_back = Some(FocusBack { to, due, active_at: None, waits: true }));
         crate::runtime::egui::repaint::request_after(ctx, ViewportId::ROOT, super::FOCUS_RETURN_POLL_SECONDS);
         return;
     }
@@ -1074,7 +1075,8 @@ pub(super) fn settle_owed_focus(ctx: &Context, open: &[ViewportId]) {
     let owed = shared(ctx, |shared| std::mem::take(&mut shared.focus_owed));
     // A native dialog is none of the `open` windows, so its focus shows in none of their reports.
     let native_dialog = crate::runtime::frame::external_modal_open(ctx);
-    if owed.is_empty() || native_dialog || reported_inactive(ctx) {
+    // The user can have switched to another app since the report this root pass began with.
+    if owed.is_empty() || native_dialog || reported_inactive(ctx) || active_now(ctx) == Some(false) {
         return;
     }
     let now = crate::runtime::egui::pass::now(ctx);

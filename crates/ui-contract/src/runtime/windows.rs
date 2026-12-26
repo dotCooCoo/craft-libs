@@ -133,6 +133,8 @@ pub(crate) struct Shared {
     system_command: Option<bool>,
     /// Whether the app is active as the system told it in `set_input`; `None` where it does not.
     system_active: Option<bool>,
+    /// How often `set_input` has asked the system whether the app is active.
+    activity_reports: u64,
     /// The interface zoom in `set_input`, which the root's input measured its window at: a zoom change the pass applies
     /// comes after that measurement.
     input_zoom: Option<f32>,
@@ -313,8 +315,9 @@ struct FocusBack {
     to: ViewportId,
     /// The pass time until which it may ([`FOCUS_HANDOFF_WAIT`]).
     due: f64,
-    /// Whether the system reported the app active as the palette was shown or in a root pass since.
-    was_active: bool,
+    /// How many reports of the app's activity ([`Shared::activity_reports`]) had come when the system last told that the app
+    /// is active, as the palette was shown or in a root pass since. Only a later report of an inactive app ends the return.
+    active_at: Option<u64>,
     /// Whether the palette took the focus already, and the return waits for a minimized window that hides `to` or for a new
     /// report of the app's activity ([`viewport::settle_focus_returns`]). Such a return ends once the palette no longer
     /// has the focus.
@@ -399,7 +402,8 @@ pub(crate) struct Record {
     /// After the app's state showed the hidden window again: the window that had the OS focus then, which gets the focus
     /// back if the shown window takes it. Showing a window that was open before activates it on Windows and macOS.
     focus_back: Option<FocusBack>,
-    /// The root frame in which the window's own pass last read its facts.
+    /// The root frame in which the window's own pass last read its facts. `None` once [`set_input`] has replaced them with
+    /// the root's listing of the window.
     facts_frame: Option<u64>,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
@@ -734,6 +738,9 @@ pub(crate) fn set_input(ctx: &Context) {
     let mut discard = false;
     for (viewport, facts) in viewports::reported(ctx) {
         refresh(ctx, viewport, facts);
+        // A window whose passes run outside the root's can have run one since the last root pass, in what is already the
+        // coming root frame. The facts stored here are older than that pass, and do not count as its own.
+        PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame = None);
         discard |= ime::take_discard(ctx, viewport);
     }
     shared(ctx, |shared| {
@@ -742,6 +749,7 @@ pub(crate) fn set_input(ctx: &Context) {
         shared.system_buttons = buttons;
         shared.system_command = command;
         shared.system_active = active;
+        shared.activity_reports += 1;
         shared.input_zoom = Some(zoom);
     });
     if discard && let Some(system) = &system {
@@ -1149,12 +1157,13 @@ pub(crate) fn begin(ctx: &Context) {
     if PerViewport::<Record>::with(ctx, viewport, |record| !record.keys_seen_down.is_empty()) {
         repaint::request_after(ctx, viewport, KEY_POLL_SECONDS);
     }
-    let gained_focus = facts.focused && had_focus_before == Some(false);
     let dropped_press = overlay::take_dropped_press(ctx, viewport);
     // The focus as the window's own passes report it: the root's listing of it, which also goes into its facts, can be a
     // frame old. A second press can come before the focus that the first one took is seen to go back.
     let focus = facts.focus_reported;
     let had_focus = PerViewport::<Record>::with(ctx, viewport, |record| record.focus_in_pass.replace(focus));
+    // A listing that stays behind the window's own passes would show a new gain in each of them.
+    let gained_focus = facts.focused && had_focus_before == Some(false) && had_focus != Some(true);
     if dropped_press || (focus && had_focus == Some(false)) {
         note_came_forward(ctx, viewport);
     }

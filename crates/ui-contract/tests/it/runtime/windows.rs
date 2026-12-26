@@ -6856,6 +6856,45 @@ fn a_palette_gives_no_focus_back_while_the_app_is_inactive() {
     }
 }
 
+/// The app becomes active in the pass that shows a palette again, after the main window's pass has read that it is not. That
+/// older report ends no focus return: the main window asks for the focus once the palette has it. When the user leaves the
+/// app after that pass, the return ends, and the main window does not ask once the app is active again.
+#[trial]
+fn a_report_from_before_a_palette_was_shown_again_ends_no_focus_return() {
+    for (leaves, asked) in [(false, 1), (true, 0)] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
+        let activates = Cell::new(false);
+        let frame = |minimized: bool, root_focused: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), ..focus(root_focused) });
+            windows.frame(vec![], vec![], |ui| {
+                if activates.get() {
+                    system.set_app_active(Some(true));
+                }
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        system.set_app_active(Some(true));
+        let tool = builder_titled(&after_frames(4, || frame(false, true)), "tool").0;
+        after_frames(3, || frame(true, false));
+        activates.set(true);
+        let shown = (0..3).any(|_| {
+            system.set_app_active(Some(false));
+            frame(false, true).commands.contains(&(tool, ViewportCommand::Visible(true)))
+        });
+        assert!(shown, "premise: leaves the app: {leaves}: the main window restored: the palette is shown again");
+        activates.set(false);
+        if leaves {
+            system.set_app_active(Some(false));
+            assert_eq!(focus_requests(&frame(false, false), ViewportId::ROOT), 0, "the app is inactive: the main window does not ask");
+        }
+        system.set_app_active(Some(true));
+        windows.focus(tool);
+        let back: usize = (0..4).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum();
+        assert_eq!(back, asked, "leaves the app: {leaves}: how often the main window asks for the focus");
+    }
+}
+
 /// A palette opened from a deferred window, shown again after a restore, reports the focus in a pass that runs without the
 /// main window's. The app was active in the main window's last pass, and the user has switched to another app since: the
 /// main window does not ask for the focus, then or once the app is active again. While the app stays active, it asks once.
