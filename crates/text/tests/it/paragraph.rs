@@ -299,6 +299,10 @@ fn each_number_field_reports_a_clamped_value_and_on_request_text_that_is_no_numb
                 assert_eq!(*edits, [], "{case}: nothing commits");
                 assert!(clamped.is_empty(), "{case}: nothing was clamped: {clamped:?}");
                 assert_eq!(invalid.len(), usize::from(asks), "{case}: {invalid:?}");
+                if let [report] = invalid.as_slice() {
+                    assert_eq!((report.typed, report.kept), (12.0, 12.0), "{case}: the report names the number the field holds");
+                    assert_eq!(report.unit_kind, Some(UnitKind::Points), "{case}: the report names the field's unit");
+                }
             }
             let kept = fixture.texts().iter().any(|text| text.text == "abc");
             assert_eq!(kept, typed == "abc" && !asks, "{case}: whether the text stays in the field");
