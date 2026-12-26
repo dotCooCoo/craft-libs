@@ -19,11 +19,14 @@ pub(crate) fn utf16_insert<'a>(text: &str, selection: std::ops::Range<usize>, in
     insert.get(..end).filter(|accepted| insert.is_empty() || !accepted.is_empty())
 }
 
+/// The characters that end a line: the ASCII breaks and the Unicode next line, line separator and paragraph separator.
+const LINE_ENDS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
+
 /// The first line of `text`; `text` with spaces for its line breaks when it starts with one.
 pub(crate) fn first_line(text: &str) -> Cow<'_, str> {
-    match text.find(['\n', '\r']) {
+    match text.find(LINE_ENDS) {
         None => Cow::Borrowed(text),
-        Some(0) => Cow::Owned(text.replace(['\n', '\r'], " ")),
+        Some(0) => Cow::Owned(text.replace(LINE_ENDS, " ")),
         Some(end) => Cow::Borrowed(&text[..end]),
     }
 }

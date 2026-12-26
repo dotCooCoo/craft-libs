@@ -276,7 +276,7 @@ struct Resolved<V> {
 #[derive(Clone, Copy)]
 struct RunEnd {
     submitted: bool,
-    /// The submitting Enter ended an edit: it committed the typed value of an open run.
+    /// Enter met an open run: it committed the typed value, or refused it.
     ended_edit: bool,
     /// The modifiers of the submitting Enter; none unless `submitted`.
     submit_mods: Mods,
@@ -410,8 +410,12 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     state.access_edits = state.access_start.take();
                     events.push(TextEvent::Cancel(CancelReason::Refused));
                     rejected = true;
+                    ended_edit = true;
                 }
-                (Ended::Rejected, _) => submit_rejected = end == End::Submit,
+                (Ended::Rejected, _) => {
+                    submit_rejected = end == End::Submit;
+                    ended_edit = submit_rejected;
+                }
                 (Ended::Idle, _) => submitted = end == End::Submit,
                 _ => {}
             },
@@ -522,12 +526,12 @@ impl<C: Component> PartsCx<'_, C> {
 }
 
 /// Serves the AccessKit requests aimed at the text part: `SetTextSelection` moves the selection, `SetValue` replaces
-/// the draft and commits it, and `ReplaceSelectedText` replaces the selection as typed text does and commits the
-/// draft. The requests apply in the order they came. A selection's character indices refer to the text AccessKit last
-/// read, composing text included; edits made earlier in the same pass (input method edits and replacements, each at
-/// the range it changed) shift them onto the draft. Input method edits from before a selection request apply at the
-/// selection they were made in. Returns whether a request set the selection or the caret, which focus arriving in
-/// this pass then keeps.
+/// the draft and commits it (a value none of which fits the UTF-16 budget changes nothing), and `ReplaceSelectedText`
+/// replaces the selection as typed text does and commits the draft (text none of which fits commits nothing). The requests apply in the order they came. A
+/// selection's character indices refer to the text AccessKit last read, composing text included; edits made earlier in
+/// the same pass (input method edits and replacements, each at the range it changed) shift them onto the draft. Input
+/// method edits from before a selection request apply at the selection they were made in. Returns whether a request
+/// set the selection or the caret, which focus arriving in this pass then keeps.
 fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, decl: &TextPart, read_only: bool) -> bool {
     let (ctx, id) = (core.ctx.clone(), core.id);
     let mut selected = false;
@@ -579,14 +583,10 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
             }
         } else if let Some(text) = text_access::requested_value(&request)
             && !read_only
+            // A value none of which fits the UTF-16 budget is refused: the request changes nothing.
+            && let Some(text) = utf16_insert("", 0..0, &adapter::entered(&text, &decl.options), decl.options.max_utf16_units).map(str::to_owned)
         {
             end_composition(&ctx, state, widget, decl, place, edits);
-            let text = adapter::entered(&text, &decl.options);
-            let text = if let Some(limit) = decl.options.max_utf16_units {
-                utf16_insert("", 0..0, &text, Some(limit)).unwrap_or_default().to_owned()
-            } else {
-                text.into_owned()
-            };
             edits.extend(Splice::diff(state.draft.as_deref().unwrap_or(&decl.shown), &text));
             state.draft = Some(text);
             state.dirty = true;
@@ -664,12 +664,10 @@ fn insert_access(
     let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
     let room = decl.options.limit.map_or(usize::MAX, |limit| limit.saturating_sub(end - (hi - lo)));
     let insert: String = filtered.chars().take(room).collect();
-    let draft = if let Some(insert) = utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units) {
-        edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
-        adapter::replace_selected(ctx, widget, base, insert, decl.options.max_utf16_units)
-    } else {
-        base.to_owned()
-    };
+    // Text none of which fits the UTF-16 budget is refused, and the edit goes on.
+    let Some(insert) = utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units) else { return };
+    edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
+    let draft = adapter::replace_selected(ctx, widget, base, insert, decl.options.max_utf16_units);
     state.draft = Some(draft);
     state.dirty = true;
     state.end = Some(End::Blur);

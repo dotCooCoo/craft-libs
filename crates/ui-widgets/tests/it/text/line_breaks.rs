@@ -166,7 +166,7 @@ fn a_first_line_field_takes_the_first_line_however_text_comes_in() {
         ("inserted by assistive technology", |id, text| access(id, Action::ReplaceSelectedText, text)),
     ];
     for (way, event) in ways {
-        for (text, kept) in [("one\ntwo\nthree", "one"), ("one\r\ntwo", "one"), ("a\tb\nc", "a\tb"), ("\ntwo\nthree", " two three")] {
+        for (text, kept) in [("one\ntwo\nthree", "one"), ("one\r\ntwo", "one"), ("one\u{2028}two", "one"), ("a\tb\nc", "a\tb"), ("\ntwo\nthree", " two three")] {
             assert_eq!(entered(LineBreaks::FirstLine, |id| event(id, text)), kept, "{text:?} {way}");
         }
     }

@@ -2804,11 +2804,29 @@ fn a_utf16_budget_keeps_the_selected_text_it_takes_no_replacement_for() {
     }
 }
 
+/// Ctrl+Y is egui's own redo: it puts back a value longer than the budget whole (photocraft#28441).
+#[trial]
+fn redo_with_ctrl_y_does_not_cut_a_value_past_a_utf16_budget() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(4), ..TextOptions::default() }, false);
+    fixture.os(craft_host::target::Os::Linux);
+    *value.borrow_mut() = "abcdefgh".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 8, 8)).settle();
+    fixture.key(egui::Key::Backspace, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Z, egui::Modifiers::COMMAND).settle();
+    assert_eq!(&*value.borrow(), "abcdefgh", "undone");
+    fixture.key(egui::Key::Y, egui::Modifiers::COMMAND).settle();
+    assert_eq!(&*value.borrow(), "abcdefg", "redone");
+}
+
 /// Text that is refused leaves the selection too, so shorter text entered next still replaces it.
 #[trial]
 fn text_a_utf16_budget_refuses_leaves_the_selection() {
-    let entered: [fn(Id) -> Vec<Event>; 4] = [
+    let entered: [fn(Id) -> Vec<Event>; 5] = [
         |_| vec![Event::Text("\u{1F600}".into())],
+        // The second text of the pass goes to the caret egui left after the selection, and is refused there.
+        |_| vec![Event::Text("\u{1F600}".into()), Event::Text("Y".into())],
         |_| vec![Event::Paste("\u{1F600}".into())],
         |_| vec![Event::Ime(egui::ImeEvent::Commit("\u{1F600}".into()))],
         |id| request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("\u{1F600}")),
@@ -2828,6 +2846,33 @@ fn text_a_utf16_budget_refuses_leaves_the_selection() {
             assert_eq!(&*value.borrow(), "Yc", "way {way}, {anchor}..{focus}");
         }
     }
+}
+
+/// A value set through assistive technology none of which fits the budget changes nothing; an empty one still clears.
+#[trial]
+fn a_value_a_utf16_budget_takes_nothing_of_changes_nothing() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(1), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "abc".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::SetValue, text("\u{1F600}"))).settle();
+    assert_eq!(&*value.borrow(), "abc");
+    fixture.frame(request(id.accesskit_id(), AccessAction::SetValue, text(""))).settle();
+    assert_eq!(&*value.borrow(), "");
+}
+
+/// Refused text from assistive technology does not end the edit either: the typed draft stays open, and Escape drops it.
+#[trial]
+fn a_replacement_a_utf16_budget_refuses_commits_no_draft() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "a".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 1, 1)).settle();
+    fixture.frame(vec![Event::Text("b".into())]).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("c"))).settle();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert_eq!(&*value.borrow(), "a");
 }
 
 /// A composition over a selection that is refused when it is committed gives the selection back with its direction, and
