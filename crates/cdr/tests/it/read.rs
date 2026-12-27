@@ -4076,8 +4076,8 @@ fn text_on_a_path_placed_as_a_point_is_straight() {
 fn text_on_a_path_without_its_transform_is_straight() {
     let objects = vec![text_along(1300, 30.0, 0.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0])];
     let file = text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects);
-    // A page, a layer, an object, its `lgob` list and the `trfl` list in it.
-    for (depth, on_path) in [(5, true), (4, false)] {
+    // A page, its `gobj` list, a layer, an object, its `lgob` list and the `trfl` list in it.
+    for (depth, on_path) in [(6, true), (5, false)] {
         let d = read(&file, Limits { depth, ..Limits::default() }).unwrap();
         assert_eq!(texts(&d)[0].on_path.is_some(), on_path, "{depth}");
         assert_eq!(d.warnings.contains(&Warning::UnsupportedObjects), !on_path, "{depth}: {:?}", d.warnings);

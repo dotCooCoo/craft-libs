@@ -510,8 +510,8 @@ fn a_blend_path_without_its_transform_is_left_out() {
     let v = V(1600);
     let objects = vec![square(v, 1, 10.0), blend(v, 7, BlendSettings::even(4)), square(v, 2, 30.0), square(v, 5, 200.0)];
     let bytes = file(1600, &[[0x20, 7, 1, 2, 5]], Vec::new(), objects);
-    // A page, a layer, an object, its `lgob` list and the `trfl` list in it.
-    for (depth, has_path) in [(5, true), (4, false)] {
+    // A page, its `gobj` list, a layer, an object, its `lgob` list and the `trfl` list in it.
+    for (depth, has_path) in [(6, true), (5, false)] {
         let d = read_with_blends(&bytes, Limits { depth, ..Limits::default() }).unwrap();
         assert_eq!(blended(&d, 0).0, [10, 30], "{depth}");
         assert_eq!(only_steps(&d).path.is_some(), has_path, "{depth}");
@@ -654,8 +654,9 @@ fn chains_follow_retained_master_layers() {
     for (pages, location) in
         [(vec![master.clone(), synth::page(false, vec![])], BlendLayer::Master(0)), (vec![master], BlendLayer::Page { page: 0, layer: 0 })]
     {
-        let bytes = synth::file_of(v.0, pages);
-        let d = read_with_blends(&bytes, Limits::default()).unwrap();
+        let fill = list(b"filt", vec![chunk(b"fild", v.fill(1, &synth::color(5, [0, 0, 255, 0])))]);
+        let content = [vec![list(b"doc ", vec![synth::mcfg(v, 612.0, 792.0), fill])], pages].concat();
+        let d = read_with_blends(&synth::file_of(v.0, content), Limits::default()).unwrap();
         let [chain] = d.blends.as_slice() else { panic!("{:?}", d.blends) };
         assert_eq!(chain.layer, location);
         assert_eq!(blended(&d, 0).0, [10, 30]);
