@@ -238,14 +238,24 @@ impl HeaderVars {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CappedWriter, doc_with_cadcraft_strings, mtext_contents};
+    use super::super::{CADCRAFT_APP, CappedWriter, mtext_contents, table_style_xdata_from_dxf, table_style_xdata_to_dxf};
     use super::*;
     use crate::{Limits, dwg_to_dxf_noted, dxf_to_dwg_as};
 
     /// A DWG whose DXF the bridge changes in each of its ways: contents acadrust's writer would
     /// change, strings on a table style, and header variables it leaves out.
     fn dwg(version: &str) -> Vec<u8> {
-        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1032, &["a row of costs".to_string()]);
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = acadrust::DxfVersion::AC1032;
+        // A DWG keeps extended data only of a registered application.
+        let mut app = acadrust::tables::AppId::new(CADCRAFT_APP);
+        app.handle = doc.allocate_handle();
+        doc.app_ids.add(app).unwrap();
+        for object in doc.objects.values_mut() {
+            if let acadrust::objects::ObjectType::TableStyle(style) = object {
+                style.raw_dxf_codes = Some(vec![(1001, CADCRAFT_APP.to_string()), (1000, "a row of costs".to_string())]);
+            }
+        }
         for value in ["one ^ two ", "plain "] {
             let text = acadrust::MText::with_value(value.repeat(90), acadrust::Vector3::ZERO);
             doc.add_entity(acadrust::EntityType::MText(Box::new(text))).unwrap();
@@ -253,6 +263,9 @@ mod tests {
         let mut dxf = CappedWriter { buf: Vec::new(), limit: usize::MAX, exceeded: false };
         acadrust::DxfWriter::new(&doc).write_to_writer(&mut dxf).unwrap();
         mtext_contents(&doc, &mut dxf).unwrap();
+        // The strings are written from the extended data, which acadrust's writer leaves out.
+        table_style_xdata_from_dxf(&mut doc, false).unwrap();
+        table_style_xdata_to_dxf(&doc, &mut dxf).unwrap();
         dxf_to_dwg_as(&dxf.buf, version).unwrap()
     }
 
