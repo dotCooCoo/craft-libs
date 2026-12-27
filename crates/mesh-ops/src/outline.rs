@@ -581,9 +581,9 @@ fn contour(src: &[P], outer: bool, bevel: f64, best_effort: bool) -> Result<Cont
         miter[i] = if k < 0.25 {
             // Very sharp corner: limit the miter (offset along the bisector, length 2.8).
             // A best-effort call leaves the corner of a contour that folds straight back in place:
-            // its bisector is made of rounding errors.
+            // its bisector is no longer than the rounding errors of the two unit normals.
             let l = s[0].hypot(s[1]);
-            let l = if best_effort && l < 1e-12 { f64::INFINITY } else { l.max(f64::MIN_POSITIVE) };
+            let l = if best_effort && l < 4.0 * f64::EPSILON { f64::INFINITY } else { l.max(f64::MIN_POSITIVE) };
             [s[0] / l * 2.8, s[1] / l * 2.8]
         } else {
             [s[0] / k, s[1] / k]
@@ -1262,9 +1262,16 @@ fn band(m: &mut OutlineMesh, c: &Contour, rs: &[(f64, f64)], pos: &[Vec<[f64; 3]
         let bj = m.push(pos[k + 1][j], nrm(toward_face(k + 1, nj), pb))?;
         let bi = m.push(pos[k + 1][i], nrm(toward_face(k + 1, ni), pb))?;
         // The outward direction of this band: the edge's outward normal tilted by the profile.
-        let checked = face_normals(m, [[ai, aj, bj], [ai, bj, bi]], nrm(en, base));
-        if !style.best_effort {
-            checked?;
+        let corners = [ai, aj, bj, bi];
+        let planned = corners.map(|v| m.normals[v as usize]);
+        if let Err(e) = face_normals(m, [[ai, aj, bj], [ai, bj, bi]], nrm(en, base)) {
+            if !style.best_effort {
+                return Err(e);
+            }
+            // The check may have changed some of the normals before it failed.
+            for (v, n) in corners.into_iter().zip(planned) {
+                m.normals[v as usize] = n;
+            }
         }
         m.indices.extend([ai, aj, bj, ai, bj, bi]);
     }
@@ -1439,6 +1446,38 @@ mod tests {
                 "{bevel:?}"
             );
         }
+    }
+
+    /// The tip of a slit 1e-13 wide moves by the bevel, as in the strict mesh.
+    #[test]
+    fn best_effort_gives_the_strict_mesh_of_a_narrow_slit() {
+        let slit = vec![[0.0, -50.0], [50.0, -50.0], [50.0, 0.0], [10.0, 0.0], [50.0, 1e-13], [50.0, 50.0], [0.0, 50.0]];
+        let o = [Outline { outer: slit, holes: vec![] }];
+        let p = ExtrudeParams { bevel: BevelStyle::Angular, bevel_depth: 2.0, hole_bevel: 1.0, depth: 40.0 };
+        assert_eq!(extrude_best_effort(&o, &p, 0).unwrap(), super::extrude(&o, &p).unwrap());
+        assert_eq!(extrude_surfaces_best_effort(&o, &p, 0).unwrap(), super::extrude_surfaces_stacked(&o, &p, 0).unwrap());
+    }
+
+    /// A quad whose two triangles face opposite ways fails the check after a shared corner took the first triangle's
+    /// normal. The corners keep the normals of the planned surface.
+    #[test]
+    fn a_band_that_fails_its_check_keeps_the_planned_normals() {
+        let mut c = contour(&square(10.0).outer, true, 0.0, true).unwrap();
+        (c.smooth[0], c.miter[0]) = (true, [1.0, -0.1]);
+        let rs = [(0.0, 0.0), (0.0, 10.0)];
+        let ring = |z: f64| c.pts.iter().map(|q| [q[0], q[1], z]).collect::<Vec<_>>();
+        let mut pos = [ring(0.0), ring(10.0)];
+        // The first triangle faces (-10, -1, 0) and the second (10, -1, 0).
+        (pos[0][0], pos[0][1]) = ([0.0, 0.0, 0.0], [0.1, -1.0, 0.0]);
+        (pos[1][0], pos[1][1]) = ([-0.1, -1.0, 10.0], [0.0, 0.0, 10.0]);
+        let build = |best_effort: bool| {
+            let mut m = OutlineMesh::default();
+            band(&mut m, &c, &rs, &pos, 0, BandStyle { curved: false, best_effort }).map(|()| m)
+        };
+        assert!(build(false).is_err());
+        let normals = build(true).unwrap().normals;
+        assert!(normals[0][0] < -0.99, "{normals:?}");
+        assert_eq!(normals[1..3], [[0.0, -1.0, 0.0]; 2]);
     }
 
     #[test]
