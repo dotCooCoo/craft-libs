@@ -972,6 +972,9 @@ mod tests {
         w.entries.iter_mut().find(|e| e.object == id && e.property == property).unwrap().segments.extend(ranges);
         let file = w.finish();
         let c = Container::open(&file).unwrap();
+        // each of the 500 ranges, with a length of one byte, goes on with the value
+        let ranges = file.windows(9).filter(|op| op[0] == OP_CONTD_OFFSET4_LEN4 && op[5..] == [0, 0, 0, 1]);
+        assert_eq!(ranges.count(), 500);
         let mut expected = target.to_be_bytes().to_vec();
         expected.extend((0..500).map(|n| (n * 2 % 256) as u8));
         assert_eq!(c.get(id, "test:Value"), Some(expected));
