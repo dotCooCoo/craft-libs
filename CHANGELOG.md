@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: a double click on a snapshot's name in `HistoryPanel` renames it
+
+- A double click on the name of a snapshot opens it for editing, as F2 and Rename in the row's menu do. Before, it only
+  selected the snapshot. A double click on a state, or on the blank part of a snapshot's row, still only selects the row.
+- The rename field starts with the snapshot's name, selected. Before, it was empty.
+
 ### craft-host, craft-ui-contract: an app can remove the thumbnails of a closed document
 
 - New `Thumbnails::remove(ctx, salt)`, called as `Thumbnails::<Key>::remove(ctx, salt)`. It frees everything that
