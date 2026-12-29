@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a straight cubic over a line keeps the faces beside it
+
+- `live_paint`, `shape_builder`, `adjacency` and the other functions that map paths could lose the faces beside a line
+  when a straight cubic lay over it, such as one with a handle at only one end. The cubic and the line are now one edge.
+
 ### craft-behavior, craft-ui-contract: a tool's pointer can have the outline of its brush round it
 
 - `PaintedCursor::ringed(rings)` puts rings round a tool's own pointer, such as an icon beside a crosshair. A
