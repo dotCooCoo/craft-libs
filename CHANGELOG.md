@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
+
+- The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
+  is not shown in every pass, such as behind an `if`. The second dialog's id changes when the first one opens or closes,
+  and it loses its place, size and kept state.
+- To fix a finding, give the reported dialog an `.id_salt(..)` or an `.id(..)`, or show the first one in every pass with
+  `.opened(..)`.
+
 ### craft-ui-contract: each paragraph of a right-to-left interface's text has its own reading order
 
 - In a right-to-left interface, a text with an untranslated English paragraph and a Hebrew, Arabic or neutral one laid
