@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a trap that cannot be made can be told from a trap that is not needed
+
+- New `try_trap_band` returns a `PathOpsError` when the shapes are too complex to combine, or when a size or a needed
+  coordinate is not finite. `trap_band` still gives an empty path then, which looks the same as two shapes that need no
+  trap.
+
 ### craft-pathops: a straight cubic over a line keeps the faces beside it
 
 - `live_paint`, `shape_builder`, `adjacency` and the other functions that map paths could lose the faces beside a line
