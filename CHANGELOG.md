@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: each paragraph of a right-to-left interface's text has its own reading order
+
+- In a right-to-left interface, a text with an untranslated English paragraph and a Hebrew, Arabic or neutral one laid
+  out both from right to left, so `Show:` appeared as `:Show`. Each paragraph that a line break separates now has its own
+  direction, and its lines still start at the right edge. Apps change nothing.
+- `Wrap::ElideStart` shows the last paragraph of a text with several paragraphs, and `Wrap::ElideMiddle` the first and
+  the last, with the ellipsis between them. Before, they showed one earlier paragraph with an ellipsis at its end.
+
 ### craft-pdf, craft-prepress: the see-through stroke of text replaces the fill below it
 
 - Text that is filled and stroked by one operator (text rendering modes 2 and 6) is drawn as a knockout group, as a path
