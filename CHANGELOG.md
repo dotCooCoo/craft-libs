@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui, craft-draw: a midpoint diamond stays where the gradient mixes half and half
+
+- In `GradientEditor` and `GradientOverlay`, a stop whose stored midpoint is below 0.01 or above 0.99 shows its diamond
+  at 1% or 99% of the way to the next stop, where `sample` mixes the two colors evenly. Before, the diamond was drawn at
+  the stored value, which could be on a stop or outside the bar. The stored midpoint does not change.
+- New `stops::half_mix` gives that share of the way for a stored midpoint. `gradient_line::midpoint_location` uses it.
+- `GradientRamp::colors` also samples that place, so the bar draws the turn in the ramp.
+- `sample` centers a midpoint that is not a number. Before, it gave a color that was not a number.
+
 ### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
 
 - The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
