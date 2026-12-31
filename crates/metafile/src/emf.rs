@@ -144,11 +144,16 @@ pub(crate) fn frame_from_header(input: Bytes) -> Option<Frame> {
     Some(Frame { rect, size: Some(((fr - fl) * HMM_TO_PT, (fb - ft) * HMM_TO_PT)) })
 }
 
+/// Path, shape and text records whose failed reads can leave out drawing.
+fn is_drawing_record(typ: u32) -> bool {
+    matches!(typ, 2..=8 | 27 | 42..=47 | 54 | 55 | 83..=91 | 108)
+}
+
 fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
     if cv.full() {
         return;
     }
-    let _ = match typ {
+    let read = match typ {
         9 => xy32(r, 8).map(|p| cv.set_window_ext(p)),
         10 => xy32(r, 8).map(|p| cv.set_window_org(p)),
         11 => xy32(r, 8).map(|p| cv.set_viewport_ext(p)),
@@ -203,7 +208,10 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
         43 => rect32(r, 8).map(|[l, t, rr, b]| cv.shape(geom::rect(l, t, rr, b), true, true)),
         44 => {
             let (cw, ch) = (r.i32(24), r.i32(28));
-            let (Some(cw), Some(ch)) = (cw, ch) else { return };
+            let (Some(cw), Some(ch)) = (cw, ch) else {
+                cv.unread = true;
+                return;
+            };
             rect32(r, 8).map(|[l, t, rr, b]| {
                 cv.shape(geom::round_rect(l, t, rr, b, f64::from(cw), f64::from(ch)), true, true);
             })
@@ -223,10 +231,10 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
         6 | 89 => counted(r, typ == 6).map(|pts| cv.line_chain(&pts, false, true)),
         // POLYBEZIER starts its own figure at the first point and leaves the current point alone;
         // POLYBEZIERTO continues from the current point.
-        2 | 85 => counted(r, typ == 2).and_then(|pts| {
-            let from = *pts.first()?;
-            cv.bezier(from, pts.get(1..)?);
-            Some(())
+        2 | 85 => counted(r, typ == 2).map(|pts| {
+            if let Some((&from, rest)) = pts.split_first() {
+                cv.bezier(from, rest);
+            }
         }),
         5 | 88 => counted(r, typ == 5).map(|pts| cv.bezier_to(&pts)),
         7 | 90 => poly_groups(r, typ == 7).map(|(counts, pts)| cv.shape(geom::subpaths(&pts, &counts, false), false, true)),
@@ -274,6 +282,9 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
             Some(())
         }
     };
+    if read.is_none() && is_drawing_record(typ) {
+        cv.unread = true;
+    }
 }
 
 /// Records that change nothing the picture keeps: the header, the brush origin, mapper flags,

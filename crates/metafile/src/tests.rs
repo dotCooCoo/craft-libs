@@ -2486,6 +2486,17 @@ fn wmf_with_drawing_is_not_replaced_by_an_emf_that_is_not_whole() {
     assert_eq!(play(&[&icon[..], &saves, &icon].concat()), own);
     // One of its records is not one the reader knows.
     assert_eq!(play(&[&icon[..], &[emf_caption(), erec(200, &[0; 4])]].concat()), own);
+    // A rectangle, a rounded rectangle or a move of the current point has only its record header.
+    for typ in [43, 44, 27] {
+        assert_eq!(play(&[&icon[..], &[erec(typ, &[]), emf_caption()]].concat()), own, "{typ}");
+    }
+    // The caption is text stored as glyph indexes.
+    let glyph_index = crate::text::ETO_GLYPH_INDEX;
+    let ext_text = erec_at(84, 80, &[(44, 1), (48, 76), (52, glyph_index)], &[(76, &[1, 0])]);
+    let small_text = erec_at(108, 56, &[(16, 1), (20, glyph_index)], &[(52, &[1, 0])]);
+    for text in [ext_text, small_text] {
+        assert_eq!(play(&[&icon[..], &[text]].concat()), own);
+    }
     // The EMF has an unplayed raster operation that the WMF does not have.
     let invert = erec_at(76, 100, &[(32, 10), (36, 10), (40, 0x0055_0009)], &[]);
     assert_eq!(play(&[&icon[..], &[emf_caption(), invert]].concat()), own);

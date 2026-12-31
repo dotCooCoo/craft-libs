@@ -296,22 +296,26 @@ pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
 
 /// [`Limits::parse`] for a file in memory or read in parts.
 pub(crate) fn parse_input(input: Input<'_>, limits: Limits) -> io::Result<Result<Picture, Error>> {
-    limits.run(|| play(input, 0, None))
+    limits.run(|| play(input, 0, None, false))
 }
 
 /// [`parse`] for a metafile inside the one being parsed: it draws on the same budgets.
 pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
-    limits::nested(|| play(Input::memory(bytes), depth, None))
+    limits::nested(|| play(Input::memory(bytes), depth, None, false))
 }
 
-/// Plays a file. `size` takes the place of the size an EMF states.
-fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Picture, Error> {
+/// Plays a file. `size` takes the place of the size an EMF states. `reject_unread` requires the
+/// EMF's path, shape and text records to be read before it can replace a WMF's drawing.
+fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>, reject_unread: bool) -> Result<Picture, Error> {
     if depth > MAX_NESTED_DEPTH {
         return Err(Error::NoRecords);
     }
     let b = Bytes(input.head);
     let (cv, frame) = if emf::is_emf(b) {
         let (cv, mut frame) = emf::parse(input, depth)?;
+        if reject_unread && cv.unread {
+            return Err(Error::NoRecords);
+        }
         if size.is_some() {
             let rect = frame.map(|f| f.rect).or_else(|| bbox(&cv.items).map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0]));
             frame = rect.map(|rect| Frame { rect, size });
@@ -341,7 +345,7 @@ fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Picture
                     parsed.cv.truncated_inside = true;
                 } else {
                     let size = own_size.filter(|_| !both_in_points);
-                    let read = || play(Input::memory(emf_bytes), depth + 1, size).ok();
+                    let read = || play(Input::memory(emf_bytes), depth + 1, size, !nothing_drawn).ok();
                     if !nothing_drawn {
                         // Nothing of the WMF's drawing is shown, so what it left out is not reported.
                         if let Some(pic) = limits::optional(read).filter(|pic| read_whole_with_bitmap(pic, &parsed.cv)) {

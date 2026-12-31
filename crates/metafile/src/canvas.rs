@@ -523,6 +523,8 @@ pub(crate) struct Canvas {
     fig_start: P,
     /// See [`crate::Picture::skipped_records`].
     pub skipped: u32,
+    /// A path, shape or text record of an EMF was not read.
+    pub unread: bool,
     /// Bitmaps a record asks to draw whose pixels were not read (see [`crate::Picture::dropped_images`]).
     pub dropped_images: u32,
     /// Clip changes not applied as the file asks (see [`crate::Picture::ignored_clips`]).
@@ -568,6 +570,7 @@ impl Canvas {
             arc_clockwise: false,
             fig_start: (0.0, 0.0),
             skipped: 0,
+            unread: false,
             dropped_images: 0,
             ignored_clips: 0,
             unplayed_raster_ops: 0,
