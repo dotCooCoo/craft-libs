@@ -82,15 +82,12 @@ fn shorten(path: &Path, max: u64) -> Result<()> {
     let mut end = Vec::new();
     file.take(max.saturating_add(1)).read_to_end(&mut end)?;
     let entry = b"\n=== ";
-    if let Some(first) = end.windows(entry.len()).position(|bytes| bytes == entry)
-        && let Some(entries) = end.get(first + 1..)
-    {
-        return craft_atomic::atomic_write(path, entries);
-    }
-    // Without one, from the first whole character: a continuation byte of UTF-8 starts with the bits 10.
+    let entries = end.windows(entry.len()).position(|bytes| bytes == entry).and_then(|first| end.get(first + 1..));
     let Some((_, tail)) = end.split_first() else { return Ok(()) };
-    let first = tail.iter().position(|byte| byte & 0xc0 != 0x80);
-    craft_atomic::atomic_write(path, first.and_then(|at| tail.get(at..)).unwrap_or(tail))
+    // Without one, from the first whole character: a continuation byte of UTF-8 starts with the bits 10.
+    let whole = || tail.iter().position(|byte| byte & 0xc0 != 0x80).and_then(|at| tail.get(at..));
+    let kept = entries.or_else(whole).unwrap_or(tail);
+    craft_atomic::atomic_write(path, kept).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
 }
 
 /// Removes the files of days more than [`KEEP_DAYS`] from `today`. The nearest day to it with an entry stays at any
