@@ -404,6 +404,15 @@ impl<P> AreaMemory<P> {
         let split = self.split.as_ref().filter(|held| dividers == Some(held.over));
         self.moving.is_some() || split.is_some_and(|held| held.reported.is_some())
     }
+
+    /// Keeps `groups` as [`AreaMemory::host_groups`] and asks for another pass when they changed. A measuring run reports
+    /// no groups, so it keeps none.
+    fn note_host_groups(&mut self, ctx: &Context, groups: HashSet<PanelKey>) {
+        if !crate::runtime::measure::active(ctx) && self.host_groups != groups {
+            self.host_groups = groups;
+            crate::runtime::frame::request_repaint(ctx);
+        }
+    }
 }
 
 /// A floating window's gesture and its geometry when the gesture began.
@@ -485,6 +494,12 @@ impl<P: Clone + Eq + Hash> Moving<P> {
     fn told_of(&self, panel: &P) -> Option<Workspace<P>> {
         window_named(self.told.as_deref()?, self.window, panel)
     }
+
+    /// Whether `moved`, a change by keys of this gesture's window in `current`, gave the window another size.
+    fn resized_by_keys(&self, current: &Workspace<P>, moved: &WindowChange<P>) -> bool {
+        current.layout().floating.iter().any(|window| window.id == self.window && window.contains(&moved.panel))
+            && ((moved.change.rect.size() - self.began_size).abs().max_elem() > 0.5 || matches!(moved.size, Some(Action::ResizeIconic { .. })))
+    }
 }
 
 /// What a move or resize of an in-app floating window reported in a pass.
@@ -497,6 +512,18 @@ struct WindowChange<P> {
     edge: Option<DockEdge>,
     /// The size a resize gives the window's column beside its rect: its steps, or its width while it is collapsed.
     size: Option<Action<P>>,
+}
+
+impl<P: Clone + Eq + Hash> WindowChange<P> {
+    /// Whether the change resizes its window in `current` instead of moving it. A change by keys is told from a move by
+    /// the size that `held`, the open gesture, began with.
+    fn resizes(&self, held: Option<&Moving<P>>, current: &Workspace<P>) -> bool {
+        match self.change.kind {
+            PlacementKind::Size(_) => true,
+            PlacementKind::Keyboard => held.is_some_and(|held| held.resized_by_keys(current, self)),
+            _ => false,
+        }
+    }
 }
 
 /// Where a window's resize stood when another action committed it ([`window_change`]).
@@ -2416,11 +2443,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     }
     pass.fit_icon_drag(ui, body);
     let mut report = pass.report;
-    // A measuring run reports no groups.
-    if !crate::runtime::measure::active(ctx) && memory.host_groups != host_groups {
-        memory.host_groups = host_groups;
-        crate::runtime::frame::request_repaint(ctx);
-    }
+    memory.note_host_groups(ctx, host_groups);
     for first in std::mem::take(&mut report.columns_ran) {
         let runs = memory.column_runs.entry(first).or_insert(0);
         *runs = runs.wrapping_add(1);
@@ -2442,13 +2465,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         let sized = moved.size.clone().or_else(|| memory.moving.as_ref().and_then(|held| held.sized_in(&base)));
         let told = memory.moving.as_ref().and_then(|held| held.told_of(&moved.panel));
         // A resize can change the rect even when the lock forbids moving the window.
-        let resizes = matches!(moved.change.kind, PlacementKind::Size(_))
-            || (moved.change.kind == PlacementKind::Keyboard
-                && memory.moving.as_ref().is_some_and(|held| {
-                    base.layout().floating.iter().any(|window| window.id == held.window && window.contains(&moved.panel))
-                        && ((moved.change.rect.size() - held.began_size).abs().max_elem() > 0.5
-                            || matches!(moved.size, Some(Action::ResizeIconic { .. })))
-                }));
+        let resizes = moved.resizes(memory.moving.as_ref(), &base);
         let policy = |panel: &P| {
             if model.locked && resizes { panel_specs.permissions(panel) } else { rights.get(panel).copied().unwrap_or(Permissions::ALL) }
         };
@@ -2798,6 +2815,40 @@ fn menu_states<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPane
         (command, state)
     };
     states.into_iter().map(held).collect()
+}
+
+/// The rows of the title menu of the floating window whose first panel is `anchor`, for its shown panel `active`
+/// ([`panel_menu_rows`]). The menu is built before the window draws its groups, so the last pass tells whether the host
+/// draws them ([`Scene::host_groups`]); such a window has no Hide Tabs row.
+fn window_menu_rows<P: Clone + Eq + Hash>(
+    scene: &Scene<'_, P>,
+    panels: &mut dyn DockPanels<P>,
+    words: &MenuWords,
+    anchor: &P,
+    active: &P,
+) -> Vec<PanelRow> {
+    let (mut rows, _) = panel_menu_rows(scene, panels, words, active);
+    if scene.host_groups.contains(&PanelKey::of(anchor)) {
+        rows.retain(|row| !matches!(row, PanelRow::Keyed(part, _) if &**part == dock_row_part(DockCommands::HideTabs)));
+    }
+    rows
+}
+
+/// The states of the panel commands of that window ([`menu_states`]), with Hide Tabs disabled where the host draws its
+/// groups.
+fn window_menu_states<P: Clone + Eq + Hash>(
+    scene: &Scene<'_, P>,
+    panels: &dyn DockPanels<P>,
+    anchor: &P,
+    active: &P,
+) -> Vec<(DockCommands, CommandState)> {
+    let mut states = menu_states(scene, panels, active);
+    if scene.host_groups.contains(&PanelKey::of(anchor))
+        && let Some((_, state)) = states.iter_mut().find(|(command, _)| *command == DockCommands::HideTabs)
+    {
+        *state = state.clone().enabled(false);
+    }
+    states
 }
 
 /// The Auto-Collapse Iconic Panels row of a tab menu: the dock's own item row, checked from the dock's Auto-Collapse
@@ -5265,13 +5316,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The title row is the column's bar: its double arrow and Close; the menu opens from a context request on
             // its band.
             let mut actions = Vec::new();
-            let (mut rows, _) = panel_menu_rows(scene, &mut **self.panels.borrow_mut(), &body.words::<MenuWords>(), &active);
-            // The title menu is built before the window draws its groups.
-            let anchor_key = PanelKey::of(&anchor);
-            let host_drawn = scene.host_groups.contains(&anchor_key);
-            if host_drawn {
-                rows.retain(|row| !matches!(row, PanelRow::Keyed(part, _) if &**part == dock_row_part(DockCommands::HideTabs)));
-            }
+            let rows = window_menu_rows(scene, &mut **self.panels.borrow_mut(), &body.words::<MenuWords>(), &anchor, &active);
             // A window that names its one panel shows that panel's menu button in its title row, where the panel's own
             // header showed it, keyed with the host's menu key.
             let asked = self.panels.borrow().panel_menu_button(&active);
@@ -5302,10 +5347,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             target.placing = Some(Placing::new(scene.sizes, &spec_of, &protected).window(window.id));
             // The window is an instance of the group scope: its menu's command rows reach it, and run on its active
             // panel through the same path as a docked group's.
-            let mut states = menu_states(scene, &**self.panels.borrow(), &active);
-            if host_drawn && let Some((_, state)) = states.iter_mut().find(|(command, _)| *command == DockCommands::HideTabs) {
-                *state = state.clone().enabled(false);
-            }
+            let mut states = window_menu_states(scene, &**self.panels.borrow(), &anchor, &active);
             body.env.get::<DockCommandNames>().retitle(&mut states, &body.words::<DockCommandWords>());
             let mut commands = Vec::new();
             let title_docks = scene.config.title_double_docks
@@ -5534,6 +5576,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             // The window's commands run from its body, below the title row.
             let size = opening.rect.size() - Vec2::new(0.0, chrome);
+            let anchor_key = PanelKey::of(&anchor);
             if self.report.shown[first_group..].iter().any(|group| group.anchor == anchor_key && group.id.is_none()) {
                 commands.retain(|command| *command != DockCommands::HideTabs);
             }
