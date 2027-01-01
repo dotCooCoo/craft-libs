@@ -21,6 +21,8 @@ struct Seen {
     preview: Option<String>,
     /// Every change of the preview that a pass reported, in order: the family it shows, or `None` where it ended.
     changes: Vec<Option<String>>,
+    /// The recent families that the next pass puts into the settings, as another picker with the same settings does.
+    recent: Option<Vec<String>>,
 }
 
 /// An open picker over Hack, its family, and 12 served families, with the Script menu in its toolbar.
@@ -31,6 +33,9 @@ fn rig(mut settings: FontPickerSettings, mut filters: FontFilters) -> (Fixture, 
     let reported = Rc::clone(&seen);
     let mut family = "Hack".to_owned();
     let mut fx = Fixture::new(move |ui| {
+        if let Some(recent) = reported.borrow_mut().recent.take() {
+            settings.recent = recent;
+        }
         let out = FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
             .settings(Bind::bound(&mut settings))
             .filters(Bind::bound(&mut filters))
@@ -111,4 +116,25 @@ fn a_family_that_leaves_the_favorites_hands_its_preview_to_the_pointer() {
     fx.frame(vec![Event::PointerGone]);
     fx.settle();
     assert_eq!(seen.borrow().preview, None, "the pointer left the rows, and no key led a family");
+}
+
+/// A recent row that leaves takes the pointer's preview along, also while its family is still listed with the others. The
+/// row that moves up under the pointer previews in the same pass.
+#[trial]
+fn a_recent_row_that_leaves_hands_its_preview_to_the_pointer() {
+    let mut settings = FontPickerSettings::default();
+    settings.recent = ["Served 01", "Served 02"].map(str::to_owned).to_vec();
+    let (mut fx, seen) = rig(settings, FontFilters::default());
+    let rows_of = |fx: &Fixture, wanted: &str| families(fx).iter().filter(|(name, _)| name == wanted).count();
+    let (top, row) = families(&fx).swap_remove(0);
+    assert_eq!((top.as_str(), rows_of(&fx, "Served 01")), ("Served 01", 2), "the family is at the top and among all families");
+    fx.frame(vec![moved(row.center())]);
+    fx.settle();
+    assert_eq!(seen.borrow().preview.as_deref(), Some("Served 01"), "the recent family under the pointer previews");
+    seen.borrow_mut().recent = Some(vec!["Served 02".to_owned()]);
+    fx.frame(Vec::new());
+    fx.settle();
+    assert_eq!(rows_of(&fx, "Served 01"), 1, "the family left the recents and is still listed below");
+    let handed = ["Served 01", "Served 02"].map(|family| Some(family.to_owned()));
+    assert_eq!(seen.borrow().changes, handed, "the recent family now under the pointer previews");
 }
