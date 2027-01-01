@@ -1042,6 +1042,8 @@ struct Typing {
     lead: Option<String>,
     /// The style of the style row the lead previews; `None` on a family row.
     lead_style: Option<String>,
+    /// The row whose family the lead previews. The same family can be in another row too, as a recent one is.
+    lead_row: Option<rows::SlotKey>,
     /// The lead's family was proposed by the pointer, so it ends when the pointer leaves the rows.
     lead_by_pointer: bool,
     /// The family of the last family row the lead moved to while the list is open, kept after its preview ends: the

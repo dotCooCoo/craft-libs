@@ -58,7 +58,7 @@ const SAMPLE: ColumnKey = ColumnKey::new("sample");
 
 /// The headings of the `Plain` list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Heading {
+pub(super) enum Heading {
     Recent,
     /// Over the group of the families that cover the interface language's script.
     Language(FontScript),
@@ -68,7 +68,7 @@ enum Heading {
 /// Which gap a gap slot is: the one after a host group (before the next group or the families), the one after the
 /// recents, the one between the language's group and the other families, or the one after the emoji section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Gap {
+pub(super) enum Gap {
     Host(usize),
     Recents,
     Language,
@@ -101,7 +101,7 @@ struct Layout {
 /// What names a slot across passes. A family opening shifts the positions after it, so the list keys its rows by what
 /// they are and the lead stays on its row.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum SlotKey {
+pub(super) enum SlotKey {
     Gap(Gap),
     Heading(Heading),
     HostHeading(usize),
@@ -1346,12 +1346,18 @@ fn family_list<'a>(name: impl Into<Label>, enters_results: bool, no_lead: &'a mu
     if enters_results { list.keyboard_lead(Bind::bound(no_lead)) } else { list }
 }
 
-/// Shows `family` (in `style` for a style row) as the live preview, led by the pointer or by the keys; the pass reports
-/// it when the family or the style changes.
-fn show_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, (family, style): (String, Option<String>), by_pointer: bool) {
+/// Shows `family` (in `style` for a style row) of the row `row` as the live preview, led by the pointer or by the keys;
+/// the pass reports it when the family or the style changes.
+fn show_preview<'a>(
+    picker: &mut FontPicker<'a>,
+    cx: &mut Cx<'_, FontPicker<'a>>,
+    (row, family, style): (SlotKey, String, Option<String>),
+    by_pointer: bool,
+) {
     let (ctx, owner) = (cx.stage().ctx().clone(), cx.base());
     let typing = cx.memory::<Typing>();
     typing.lead_by_pointer = by_pointer;
+    typing.lead_row = Some(row);
     typing.highlight = Some(family.clone());
     if typing.lead.as_ref() != Some(&family) || typing.lead_style != style {
         typing.lead = Some(family.clone());
@@ -1362,9 +1368,9 @@ fn show_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>
     }
 }
 
-/// The family and style the lead on `slot` previews.
-fn previewed(slot: &Slot) -> Option<(String, Option<String>)> {
-    slot.pick().map(|(family, style)| (family.to_owned(), style.map(str::to_owned)))
+/// The row, family and style the lead on `slot` previews.
+fn previewed(slot: &Slot) -> Option<(SlotKey, String, Option<String>)> {
+    slot.pick().map(|(family, style)| (slot.key(), family.to_owned(), style.map(str::to_owned)))
 }
 
 /// Ends the live preview, if one runs; the pass reports the end.
@@ -1373,6 +1379,7 @@ pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontP
     typing.lead_by_pointer = false;
     typing.watch.disarm();
     typing.lead_style = None;
+    typing.lead_row = None;
     if typing.lead.take().is_some() {
         picker.preview = Preview::Ended;
     }
@@ -1382,7 +1389,8 @@ pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontP
 /// pointer leaves the rows (a keyed row keeps its preview). The collection keeps its lead on the row, so the pointer
 /// coming back to that row reports no move: the row under it proposes again. A preview of a family the rows no longer show
 /// (new results or a pending read left it out) ends however it was led, and the row now under the pointer proposes in the
-/// same pass.
+/// same pass. The pointer's preview ends like that too when its own row left and the family is listed in another row, as a
+/// recent family is.
 fn settle_preview<'a>(
     picker: &mut FontPicker<'a>,
     cx: &mut Cx<'_, FontPicker<'a>>,
@@ -1393,15 +1401,13 @@ fn settle_preview<'a>(
     let typing = cx.memory::<Typing>();
     let (by_pointer, led) = (typing.lead_by_pointer, typing.lead.is_some());
     let gone = typing.lead.as_deref().is_some_and(|family| !slots.iter().any(|slot| slot.pick() == Some((family, typing.lead_style.as_deref()))));
-    let ends = gone || (by_pointer && !over_rows);
-    if ends {
-        end_preview(picker, cx);
-    }
-    if over_rows
-        && (ends || !led)
-        && let Some(shown) = under_pointer.and_then(|key| slot_of(slots, key)).and_then(previewed)
-    {
-        show_preview(picker, cx, shown, true);
+    let row_gone = typing.lead_row.as_ref().is_some_and(|row| slot_of(slots, row).is_none());
+    let ends = gone || (by_pointer && (row_gone || !over_rows));
+    match under_pointer.filter(|_| over_rows && (ends || !led)).and_then(|key| slot_of(slots, key)).and_then(previewed) {
+        // A row with the same family and style keeps the preview, so the pass reports nothing.
+        Some(shown) => show_preview(picker, cx, shown, true),
+        None if ends => end_preview(picker, cx),
+        None => {}
     }
 }
 
