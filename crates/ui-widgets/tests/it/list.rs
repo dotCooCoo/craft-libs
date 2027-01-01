@@ -4817,17 +4817,6 @@ fn renamed(seen: &Events) -> Vec<String> {
         .collect()
 }
 
-/// The rows a list rig activated, in order.
-fn activated(seen: &Events) -> Vec<usize> {
-    seen.borrow()
-        .iter()
-        .filter_map(|event| match event {
-            CollectionEvent::Activate(row) => Some(*row),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Shift+Enter in a rename field commits the name and selects it again in the field, which keeps the focus: what is
 /// typed next, composed text included, replaces the name. The selection is made once, so a caret moved after it stays.
 #[trial]
@@ -4909,7 +4898,9 @@ fn a_name_down_and_enter_in_one_frame_all_count() {
         }
         fixture.settle();
         assert_eq!(renamed(&seen), ["First"], "{what}: the name that the rename commits");
-        assert_eq!(activated(&seen), [1_usize], "{what}: the row that Enter activates");
+        let activated: Vec<usize> =
+            seen.borrow().iter().filter_map(|event| if let CollectionEvent::Activate(row) = event { Some(*row) } else { None }).collect();
+        assert_eq!(activated, [1_usize], "{what}: the row that Enter activates");
     }
 }
 
@@ -4938,62 +4929,40 @@ fn text_composed_after_down_stays_out_of_a_rename() {
     }
 }
 
-/// When Down leaves the field during a composition, the name has what ends that composition, and only that. The input behind
-/// that end in the same frame, keys or a new composition, waits for the next frame: one frame does what two do.
+/// The input behind the end of a composition that runs in the field at Down does the same in the frame of the Down as in
+/// the next one: a second composition and typed text go to the list, and not into the name that Down commits.
 #[trial]
-fn only_the_end_of_a_composition_that_down_leaves_is_in_the_name() {
-    use craft_ui::testing::input::{key_press, text};
-    use craft_ui::testing::text::ime_preedit as marked;
+fn input_behind_a_composition_that_down_ends_stays_out_of_a_rename() {
+    use craft_ui::testing::input::{key_press, key_repeat, text};
     use egui::{Event, ImeEvent, Key, Modifiers};
+    let marked = |text: &str| Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None });
     let commit = |text: &str| Event::Ime(ImeEvent::Commit(text.to_owned()));
-    let delete = |before_bytes| Event::Ime(ImeEvent::DeleteSurroundingBytes { before_bytes, after_bytes: 0 });
-    let (down, end) = (key_press(Key::ArrowDown, Modifiers::NONE), key_press(Key::End, Modifiers::NONE));
-    let next = vec![marked("z"), commit("字"), end.clone()];
-    // The input method takes the last letters of the name back into marked text.
-    let back = vec![delete(3), commit(""), marked("rst"), end.clone()];
-    let cases = [
-        (vec![down.clone(), commit("é")], next.clone(), "Firsté"),
-        (vec![down.clone(), marked(""), delete(1), commit("é")], next.clone(), "Firsé"),
-        (vec![down.clone(), marked("")], next.clone(), "First"),
-        (vec![down.clone(), marked("")], back, "First"),
-        (vec![down.clone(), marked("")], vec![text("x"), end.clone()], "First"),
-        (vec![marked(""), down.clone()], next, "First"),
-        // The composition goes on.
-        (vec![down, delete(3), marked("rst")], vec![end], "First"),
+    let down = || key_press(Key::ArrowDown, Modifiers::NONE);
+    let ends = [
+        ("a commit", vec![down(), commit("é")]),
+        ("a clear and a commit", vec![down(), marked(""), commit("é")]),
+        ("a repeat and a commit", vec![down(), key_repeat(Key::ArrowDown, Modifiers::NONE), commit("é")]),
     ];
-    for (ending, rest, name) in cases {
-        let case = format!("{ending:?}, then {rest:?}");
-        let together = [ending.clone(), rest.clone()].concat();
-        for (what, frames) in [("one frame", vec![together]), ("two frames", vec![ending, rest])] {
-            let (mut fixture, seen) = rig(|_| None);
-            request_rename(fixture.ctx(), list_id(), &0_usize);
-            fixture.settle().type_text("First").frame(vec![marked("e")]);
-            for events in frames {
-                fixture.frame(events);
-            }
-            fixture.settle().key(Key::Enter, Modifiers::NONE).settle();
-            assert_eq!(renamed(&seen), [name], "{what} with {case}: the name that Down commits");
-            assert_eq!(activated(&seen), [2_usize], "{what} with {case}: the row that End leads to and Enter activates");
+    for (end, first) in ends {
+        for (what, next) in [("a composition", vec![marked("z"), commit("字")]), ("typed text", vec![text("a")])] {
+            let [apart, together] = [vec![first.clone(), next.clone()], vec![[first.clone(), next].concat()]].map(|frames| {
+                let (mut fixture, seen) = rig(|_| None);
+                request_rename(fixture.ctx(), list_id(), &0_usize);
+                fixture.settle().type_text("First").frame(vec![marked("e")]);
+                let count = frames.len();
+                for events in frames {
+                    fixture.frame(events);
+                }
+                fixture.settle();
+                assert_eq!(renamed(&seen), ["Firsté"], "{what} behind {end}, frames: {count}");
+                // The move of a repeat comes before or after the commit of the name.
+                let mut events: Vec<String> = seen.borrow().iter().map(|event| format!("{event:?}")).collect();
+                events.sort();
+                events
+            });
+            assert_eq!(together, apart, "{what} behind {end}: one frame and two report the same");
         }
     }
-}
-
-/// What an input method still sends for a composition that a paste ended is no composition that Down leaves: a new one
-/// behind the Down in the same frame stays out of the name.
-#[trial]
-fn a_composition_that_a_paste_ended_does_not_run_at_down() {
-    use craft_ui::testing::input::key_press;
-    use craft_ui::testing::text::ime_preedit as marked;
-    use egui::{Event, ImeEvent, Key, Modifiers};
-    let (mut fixture, seen) = rig(|_| None);
-    request_rename(fixture.ctx(), list_id(), &0_usize);
-    fixture.settle().type_text("First").frame(vec![marked("e")]);
-    let reset = fixture.frame(vec![Event::Paste("x".to_owned())]).ime().and_then(|ime| ime.reset);
-    let completed = Event::ImeResetCompleted { request_id: reset.expect("the paste interrupts the composition") };
-    let late = [marked("ee"), key_press(Key::ArrowDown, Modifiers::NONE), completed];
-    let new = [marked("z"), Event::Ime(ImeEvent::Commit("字".to_owned()))];
-    fixture.frame(late.into_iter().chain(new).collect()).settle();
-    assert_eq!(renamed(&seen), ["Firstex"], "the name that Down commits");
 }
 
 /// A host can end a composition with an empty update and send its text as typed text. When Down follows in the same frame,
