@@ -1,11 +1,11 @@
 //! Save for Web's values: formats, palettes, dither, metadata, views, options, presets, variants, the result and animations.
 
 use super::panes::WebPane;
-use super::{Last, percent_of};
+use super::{Last, MAX_SIDE, percent_of, web_size_at};
 #[cfg(doc)]
 use super::{SaveForWebDialog, four_up_variants};
 use crate::patterns::form_dialogs::host_requests::PreviewRequest;
-use crate::patterns::form_dialogs::{LinkedSize, MAX_DOCUMENT_SIDE, Resample, resize_from_scale};
+use crate::patterns::form_dialogs::{LinkedSize, Resample};
 use crate::runtime::env::Label;
 use crate::runtime::env::UnitKind;
 use crate::runtime::memory::SaveKey;
@@ -15,6 +15,11 @@ use egui::load::SizedTexture;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// The White matte.
+const WHITE: [u8; 3] = [255, 255, 255];
+/// The Black matte.
+const BLACK: [u8; 3] = [0, 0, 0];
 
 /// Loads both sides in pixels without changing the unit shown in the fields.
 pub(super) fn set_pixels(link: &mut LinkedSize, size: PixelSize) {
@@ -120,6 +125,46 @@ pub enum Dither {
     Noise,
 }
 
+/// What fills the transparency of a format that cannot keep it: the entries of the Matte list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum WebMatte {
+    /// No matte: the export fills nothing.
+    None,
+    /// The colour the dialog's eyedropper picked, held in [`SaveForWebOptions::matte`].
+    Eyedropper,
+    /// The host's foreground colour.
+    Foreground,
+    /// The host's background colour.
+    Background,
+    /// White.
+    #[default]
+    White,
+    /// Black.
+    Black,
+    /// A colour from the colour picker, held in [`SaveForWebOptions::matte`].
+    Other,
+}
+
+impl WebMatte {
+    /// Whether the entry's colour is its own, held in [`SaveForWebOptions::matte`], and not one the entry stands for.
+    fn holds_color(self) -> bool {
+        matches!(self, WebMatte::Eyedropper | WebMatte::Other)
+    }
+
+    /// Whether the Matte list offers the entry to a host with these colours: the dialog has no eyedropper, and
+    /// Foreground Color and Background Color need the host's colour.
+    pub(super) fn offered(self, foreground: Option<[u8; 3]>, background: Option<[u8; 3]>) -> bool {
+        match self {
+            WebMatte::Eyedropper => false,
+            WebMatte::Foreground => foreground.is_some(),
+            WebMatte::Background => background.is_some(),
+            WebMatte::None | WebMatte::White | WebMatte::Black | WebMatte::Other => true,
+        }
+    }
+}
+
 /// What metadata goes into a web file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,6 +177,8 @@ pub enum WebMetadata {
     Copyright,
     /// The copyright notice and contact details.
     CopyrightAndContact,
+    /// All metadata except the camera information (the photo's EXIF: camera, date taken, location).
+    AllExceptCameraInfo,
     /// All metadata.
     All,
 }
@@ -392,6 +439,9 @@ pub struct SaveForWebOptions {
     pub format: WebFormat,
     /// 0 to 100 (JPEG, lossy WebP).
     pub quality: u8,
+    /// 0 to 2, two decimals: how much a JPEG is softened before it is encoded; 0 leaves it as it is.
+    #[serde(default)]
+    pub blur: f64,
     /// The palette method; used by indexed formats.
     pub color_table: ColorTable,
     /// 2 to 256 (GIF, PNG-8).
@@ -441,13 +491,20 @@ pub struct SaveForWebOptions {
     /// The artboard a clipped vector document is written for.
     #[serde(default)]
     pub artboard: Option<usize>,
-    /// The matte, red, green and blue.
+    /// The matte colour, red, green and blue: the colour `matte_kind` stands for, which the dialog keeps up to date.
+    /// A host that writes another colour here on a White or Black entry gets that colour, as entry `Other`; so does a
+    /// Foreground or Background entry of a host that gives the dialog no such colour.
     pub matte: [u8; 3],
+    /// The Matte list's entry. Settings saved before the list existed read as `Other`, so they keep their colour.
+    #[serde(default = "matte_kind_default")]
+    pub matte_kind: WebMatte,
     /// Converts the colours to sRGB before encoding.
     pub convert_srgb: bool,
     /// What metadata goes into the file.
     pub metadata: WebMetadata,
-    /// The output size in percent of the document, 1 to 1000 with two decimals.
+    /// The output size in percent of the document, 0.01 to 4096 with two decimals; the output keeps every side within
+    /// 8192 pixels. Beside an exact `size` it is the width's percent of the document, which that size decides: a
+    /// document under 200 pixels wide set to a wider size reads more than 4096.
     pub percent: f64,
     /// Exact output dimensions after editing either side, when those take precedence over percent.
     #[serde(default)]
@@ -482,6 +539,11 @@ fn transparency_dither_default() -> Dither {
 /// The serde default of [`SaveForWebOptions::transparency_dither_amount`]: 100.
 fn transparency_dither_amount_default() -> u8 {
     100
+}
+
+/// The serde default of [`SaveForWebOptions::matte_kind`]: the colour in `matte`.
+fn matte_kind_default() -> WebMatte {
+    WebMatte::Other
 }
 
 /// The serde default of [`SaveForWebOptions::html`]: on.
@@ -550,12 +612,13 @@ impl WebSlice {
 
 impl Default for SaveForWebOptions {
     /// The opening values: JPEG quality 60, Selective 128 colours, Diffusion 88 %, transparency without a transparency
-    /// dither (amount 100 %), white matte,
+    /// dither (amount 100 %), the White matte,
     /// Optimized, Convert to sRGB, Copyright, 100 %.
     fn default() -> Self {
         Self {
             format: WebFormat::Jpeg,
             quality: 60,
+            blur: 0.0,
             color_table: ColorTable::Selective,
             colors: 128,
             auto_colors: false,
@@ -575,7 +638,8 @@ impl Default for SaveForWebOptions {
             clip_to_artboard: false,
             include_artboard_fill: include_artboard_fill_default(),
             artboard: None,
-            matte: [255, 255, 255],
+            matte: WHITE,
+            matte_kind: WebMatte::White,
             convert_srgb: true,
             metadata: WebMetadata::Copyright,
             percent: 100.0,
@@ -588,17 +652,26 @@ impl Default for SaveForWebOptions {
     }
 }
 
+/// An exact size with each side held to 1 to [`MAX_SIDE`] pixels.
+fn clamped_exact_size(size: PixelSize) -> PixelSize {
+    let clamp = |side: u32| side.clamp(1, MAX_SIDE as u32);
+    PixelSize::new(clamp(size.width), clamp(size.height))
+}
+
 impl SaveForWebOptions {
-    /// The output size of the current document, including percent-only settings from existing callers.
-    pub(super) fn output_size(&self, original: PixelSize) -> PixelSize {
-        self.size.or_else(|| resize_from_scale(original, self.percent).ok()).unwrap_or(original)
+    /// The output size of a document of `original` pixels: the exact `size` when set, else the `percent` of
+    /// `original`. A percent is held to the Percent row's range and the size to Save for Web's side limit (8192
+    /// pixels a side), proportions kept, so a document over the limit is written smaller than its percent says.
+    /// An exact `size` is held to 1 to 8192 pixels on each side, as the width and height fields hold it.
+    /// A host that encodes a preview from these options calls this to get the size the dialog shows and saves.
+    pub fn output_size(&self, original: PixelSize) -> PixelSize {
+        self.size.map_or_else(|| web_size_at(original, self.percent), clamped_exact_size)
     }
 
     /// Keeps supplied exact dimensions within the same bounds as the width and height fields.
     pub(super) fn clamp_exact_size(&mut self, original: PixelSize) {
         let Some(size) = self.size else { return };
-        let clamp = |side: u32| side.clamp(1, MAX_DOCUMENT_SIDE as u32);
-        let clamped = PixelSize::new(clamp(size.width), clamp(size.height));
+        let clamped = clamped_exact_size(size);
         if clamped != size {
             self.size = Some(clamped);
             self.percent = percent_of(clamped, original);
@@ -666,6 +739,75 @@ impl SaveForWebOptions {
         self.auto_colors && self.color_table == ColorTable::Restrictive
     }
 
+    /// The colour the matte fills transparency with; `None` for no matte.
+    pub fn matte_color(&self) -> Option<[u8; 3]> {
+        (self.matte_kind != WebMatte::None).then_some(self.matte)
+    }
+
+    /// Makes `matte` the colour `matte_kind` stands for: white, black, or the host's `foreground` or `background` when
+    /// it gave them. No matte, the eyedropper's colour and a picked colour keep `matte` as it is.
+    pub(super) fn resolve_matte(&mut self, foreground: Option<[u8; 3]>, background: Option<[u8; 3]>) {
+        let color = match self.matte_kind {
+            WebMatte::White => Some(WHITE),
+            WebMatte::Black => Some(BLACK),
+            WebMatte::Foreground => foreground,
+            WebMatte::Background => background,
+            WebMatte::None | WebMatte::Eyedropper | WebMatte::Other => None,
+        };
+        if let Some(color) = color {
+            self.matte = color;
+        }
+    }
+
+    /// The matte of settings that come from outside the dialog (the host's, a preset's, an Optimize answer's). A White
+    /// or Black entry whose `matte` is another colour is a host that wrote the colour alone, as it did before the list
+    /// existed. A Foreground or Background entry without the host's colour has nothing to stand for, and the list does
+    /// not offer it. Each becomes `Other` and keeps `matte`. Then `matte` follows the entry ([`Self::resolve_matte`]).
+    pub(super) fn settle_matte(&mut self, foreground: Option<[u8; 3]>, background: Option<[u8; 3]>) {
+        let host_entry = matches!(self.matte_kind, WebMatte::Foreground | WebMatte::Background);
+        self.matte_kind = if host_entry && !self.matte_kind.offered(foreground, background) { WebMatte::Other } else { self.written_matte_kind() };
+        self.resolve_matte(foreground, background);
+    }
+
+    /// `Other` for a White or Black entry whose `matte` is another colour, otherwise the entry as it is.
+    fn written_matte_kind(&self) -> WebMatte {
+        let stands_for = match self.matte_kind {
+            WebMatte::White => Some(WHITE),
+            WebMatte::Black => Some(BLACK),
+            _ => None,
+        };
+        if stands_for.is_some_and(|color| color != self.matte) { WebMatte::Other } else { self.matte_kind }
+    }
+
+    /// The entry presets are compared by: [`Self::written_matte_kind`], with an `Other` that holds white or black
+    /// counted as that entry, as settings saved before the list existed hold those.
+    fn compared_matte_kind(&self) -> WebMatte {
+        match (self.written_matte_kind(), self.matte) {
+            (WebMatte::Other, WHITE) => WebMatte::White,
+            (WebMatte::Other, BLACK) => WebMatte::Black,
+            (kind, _) => kind,
+        }
+    }
+
+    /// Whether `current` shows these settings apart from what belongs to the document.
+    fn is_shown_by(&self, current: &Self) -> bool {
+        let kind = self.compared_matte_kind();
+        kind == current.compared_matte_kind()
+            && self.without_hidden_colors()
+                == SaveForWebOptions {
+                    matte: if kind.holds_color() { current.matte } else { self.matte },
+                    matte_kind: self.matte_kind,
+                    percent: self.percent,
+                    size: self.size,
+                    constrain_proportions: self.constrain_proportions,
+                    resample: self.resample,
+                    slices: self.slices.clone(),
+                    artboard: self.artboard,
+                    ..current.clone()
+                }
+                .without_hidden_colors()
+    }
+
     /// Whether the matte row shows: the matte fills the transparency of formats that cannot keep it.
     pub fn has_matte(&self) -> bool {
         !matches!(self.format, WebFormat::Png24 | WebFormat::WebP) || !self.transparency
@@ -712,19 +854,20 @@ impl WebPreset {
     }
 
     /// Whether the preset is what `current` shows apart from what belongs to the document: the size and its link, the
-    /// resample method, the slices and the artboard.
+    /// resample method, the slices and the artboard. The matte is compared by its entry; its colour counts only for
+    /// an entry that holds one (a picked colour), not for one that stands for a colour or for no matte. A picked white
+    /// or black counts as the White or Black entry, and a White or Black entry holding another colour as that picked
+    /// colour. A Foreground Color or Background Color preset is also what `current` shows when `current` holds its
+    /// saved colour as a picked one, which applying it gives a host without that colour.
     pub fn is_set_in(&self, current: &SaveForWebOptions) -> bool {
-        let own = &self.options;
-        let current = SaveForWebOptions {
-            percent: own.percent,
-            size: own.size,
-            constrain_proportions: own.constrain_proportions,
-            resample: own.resample,
-            slices: own.slices.clone(),
-            artboard: own.artboard,
-            ..current.clone()
-        };
-        own.without_hidden_colors() == current.without_hidden_colors()
+        self.options.is_shown_by(current) || self.is_applied_in(current, None, None)
+    }
+
+    /// Whether `current` shows what applying the preset gives a host with these colours.
+    pub(super) fn is_applied_in(&self, current: &SaveForWebOptions, foreground: Option<[u8; 3]>, background: Option<[u8; 3]>) -> bool {
+        let mut applied = self.options.clone();
+        applied.settle_matte(foreground, background);
+        applied.is_shown_by(current)
     }
 }
 
