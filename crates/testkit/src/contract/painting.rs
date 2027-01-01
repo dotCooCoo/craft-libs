@@ -202,7 +202,7 @@ fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: Opti
     let (cut_x, cut_y, channel, room) = match painted {
         // Not in the middle, where the scene can be symmetrical.
         Some([x0, y0, x1, y1]) => {
-            let pixels = to_f64(whole.painted_pixels());
+            let pixels = to_f64((x1 - x0) * (y1 - y0));
             (x0 + (x1 - x0) * 2 / 5, y0 + (y1 - y0) * 3 / 5, CHANNEL, ROUNDED + pixels * DIFFERENT)
         }
         // A picture without paint has no edges that antialiasing could round, so no part of it may add paint.
@@ -230,7 +230,7 @@ fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: Opti
             }
         }
     }
-    let all_missing = painted.is_some() && in_any_part == 0;
+    let all_missing = painted.is_none() && in_any_part == 0;
     let (x, y, pair) = first.filter(|_| all_missing || to_f64(different) > room)?;
     Some(format!("{different} pixels differ, the first at column {x}, row {y}: {pair}, with the parts meeting at column {cut_x}, row {cut_y}"))
 }

@@ -663,7 +663,7 @@ impl<K: Value> CellSelection<K> {
 
     /// Adds `range` after the others as the current one, with the active cell and the anchor at its top-left.
     fn join(&mut self, range: CellRange<u32>, space: &CellSpace<'_, K>) -> bool {
-        let mut ranges: Vec<_> = self.ranges.iter().filter_map(|range| space.place_range(range)).collect();
+        let mut ranges = Placed::of(self, space).map_or_else(Vec::new, |placed| placed.ranges);
         if let Some(cell) = self.fitted_active(space)
             && !ranges.iter().any(|range| range.contains(cell))
         {

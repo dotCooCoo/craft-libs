@@ -251,7 +251,9 @@ impl<A: App> Suite<'_, A> {
         if !first.same && first.taken.is_ok() && !first.panicked && self.app.in_front(&self.session) {
             self.run(command, call, "the second time: ");
         }
-        self.session = self.app.open(self.fixture);
+        if !first.same {
+            self.session = self.app.open(self.fixture);
+        }
         first.taken
     }
 
@@ -357,7 +359,9 @@ impl<A: App> Suite<'_, A> {
             Ok(Err(why)) if !same => self.fail(FAILED, row, call, &format!("the document or its steps changed; refused with: {why}")),
             Ok(Err(_)) => {}
         }
-        self.session = app.open(self.fixture);
+        if !same {
+            self.session = app.open(self.fixture);
+        }
     }
 }
 

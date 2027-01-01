@@ -231,7 +231,7 @@ impl Report {
                 new_rows.insert(row.as_str());
             }
         }
-        let ran = |row: &str| !new_rows.contains(row) && !row_or_name(row, |name| self.unchecked.contains_key(name));
+        let ran = |row: &str| !new_rows.contains(row);
         let corrected = listed.difference(&found).filter(|(_, row)| self.has(row) && ran(row));
         problems.extend(corrected.map(|(rule, row)| format!("{rule}: {row} no longer fails: remove it from the known faults")));
         problems

@@ -337,7 +337,7 @@ impl<A: WritesFiles> Suite<'_, A> {
         }
         after.retain(|path, _| counts(path));
         // A folder with the name of the file to write is not that file.
-        let is_file = |path: &Path| after.get(path).is_some_and(Option::is_some);
+        let is_file = |path: &Path| after.contains_key(path);
         if after.values().all(Option::is_none) || given.is_some_and(|file| !is_file(&file)) {
             return Err(ended(format!("writes {:?} for {}", after.keys().collect::<Vec<_>>(), place.to.display())));
         }

@@ -496,6 +496,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                     let counted = count_clicks(memory.last_press, *pos, *time, press_mods, hit.slop);
                     if counted == 1 {
                         memory.click_run = memory.click_run.wrapping_add(1);
+                        memory.target_press = None;
                     }
                     memory.last_press = Some((*pos, *time, counted, press_mods));
                     memory.held = true;
