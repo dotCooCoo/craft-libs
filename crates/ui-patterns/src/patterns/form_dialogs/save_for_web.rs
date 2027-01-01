@@ -92,8 +92,15 @@ const DEFAULT_FPS: f32 = 30.0;
 /// The longest the next pass of a playing animation waits, in seconds.
 const LONGEST_WAIT: f64 = 1.0;
 
-/// The widest percent the Percent row and the Percent unit allow.
-const MAX_PERCENT: f64 = 1000.0;
+/// The widest percent the Percent row allows, as in the reference application.
+const MAX_PERCENT: f64 = 4096.0;
+
+/// The least percent the Percent row allows, as in the reference application (the least its two decimals show).
+const LEAST_PERCENT: f64 = 0.01;
+
+/// The greatest side Save for Web writes, in pixels, as in the reference application. Lower than the
+/// [`MAX_DOCUMENT_SIDE`](super::MAX_DOCUMENT_SIDE) the other size dialogs keep.
+const MAX_SIDE: f64 = 8192.0;
 
 /// The zoom range of the panes, as fractions of the picture's size.
 const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.0001..=32.0;
@@ -159,6 +166,7 @@ craft_ui::words! {
         metadata_none: "saveForWeb.metadataNone" = "None";
         metadata_copyright: "saveForWeb.metadataCopyright" = "Copyright";
         metadata_contact: "saveForWeb.metadataContact" = "Copyright and Contact Info";
+        metadata_all_except_camera: "saveForWeb.metadataAllExceptCameraInfo" = "All Except Camera Info";
         metadata_all: "saveForWeb.metadataAll" = "All";
         image_size: "saveForWeb.imageSize" = "Image Size";
         width: "saveForWeb.width" = "Width";
@@ -335,6 +343,8 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// Quality or a preset was set: the quality is the app's, even where it equals the one the quality name list shows.
+    QualitySet,
     /// Picks a preset by name. `None` clears the pick when a settings change restores the generated table.
     Preset(Option<String>),
 }
@@ -372,6 +382,10 @@ struct Live {
     /// The new name of the picked preset after a Rename, until the host lists the preset under it.
     renamed_preset: Option<String>,
     optimize: OptimizeRows,
+    /// JPEG's quality from before the quality name list's running gesture, which a cancel puts back, and the quality
+    /// that gesture last left: any other quality by then is the app's, and stays. Automation setting Quality or a preset
+    /// drops it, whatever the quality.
+    quality_before: Option<(u8, u8)>,
     /// The name Save Settings… is asking for, while its rows are open.
     save_settings: Option<options::SettingsDraft>,
     /// Repopulate Views was chosen: the shown panes are asked for again once no Four-Up choice is waiting.
@@ -416,6 +430,7 @@ impl Default for Live {
             picked_preset: None,
             renamed_preset: None,
             optimize: OptimizeRows::default(),
+            quality_before: None,
             save_settings: None,
             repopulate: false,
         }
@@ -425,12 +440,12 @@ impl Default for Live {
 impl Live {
     /// The state of a dialog that opens now: the document `size` and, when saved, the last view.
     fn open(size: PixelSize, saved: Option<&Last>) -> Self {
-        Live { started: true, link: LinkedSize::new(size), view: saved.map_or_else(WebView::default, |last| last.view), ..Live::default() }
+        Live { started: true, link: web_link(size), view: saved.map_or_else(WebView::default, |last| last.view), ..Live::default() }
     }
 
     /// Puts back the size from when the dialog opened and asks for new encodes.
     fn reset(&mut self) {
-        self.link = LinkedSize::new(self.link.original());
+        self.link = web_link(self.link.original());
         self.revision += 1;
     }
 
@@ -472,6 +487,7 @@ impl Live {
                 WebInput::OptimizeStart(start) => self.optimize.start = *start,
                 WebInput::OptimizeUse(scope) => self.optimize.scope = *scope,
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
+                WebInput::QualitySet => self.quality_before = None,
                 WebInput::Preset(name) => self.pick_preset(name.clone()),
             }
         }
@@ -682,6 +698,10 @@ pub struct SaveForWebDialog<'a> {
     /// host opens its own settings.
     #[prop(flag)]
     output_settings: bool,
+    /// Shows the Blur field under the JPEG quality. Off by default: the field only sets [`SaveForWebOptions::blur`], so
+    /// an app turns it on once its encoder applies that blur to the preview and the saved file.
+    #[prop(flag)]
+    blur: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -735,6 +755,7 @@ impl<'a> SaveForWebDialog<'a> {
             table_files: false,
             profile_unavailable: false,
             output_settings: false,
+            blur: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
@@ -775,6 +796,7 @@ impl<'a> SaveForWebDialog<'a> {
             table_files,
             profile_unavailable,
             output_settings,
+            blur,
             browser_preview,
             optimize_start,
             optimize_answer,
@@ -975,6 +997,7 @@ impl<'a> SaveForWebDialog<'a> {
                         table_files,
                         profile_unavailable,
                         output_settings,
+                        blur,
                         has_slices: !slices.is_empty(),
                         foreground,
                         background,
@@ -1156,6 +1179,39 @@ fn parse_hex(text: &str) -> Option<[u8; 3]> {
     }
     let byte = |at: usize| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok();
     Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// The Width and Height of a document of `size`, which stop at [`MAX_SIDE`].
+fn web_link(size: PixelSize) -> LinkedSize {
+    LinkedSize::new(size).max_side(MAX_SIDE)
+}
+
+/// The percent a document of `original` is written at when `percent` is asked: the percent held to
+/// [`LEAST_PERCENT`] to [`MAX_PERCENT`] (100 for one that is not a number) and lowered until no side is over
+/// [`MAX_SIDE`]. A document larger than that opens at the largest percent that fits.
+fn web_percent(original: PixelSize, percent: f64) -> f64 {
+    let percent = if percent.is_finite() { percent.clamp(LEAST_PERCENT, MAX_PERCENT) } else { 100.0 };
+    let longer = f64::from(original.width.max(original.height).max(1));
+    percent.min(MAX_SIDE / longer * 100.0)
+}
+
+/// The output size at `percent` of `original`: both sides at [`web_percent`], each rounded and at least 1 pixel.
+fn web_size_at(original: PixelSize, percent: f64) -> PixelSize {
+    let percent = web_percent(original, percent);
+    // Multiply before dividing, as a percent replays elsewhere (`LinkedSize`): percent / 100 is not exact in binary.
+    let side = |pixels: u32| (f64::from(pixels.max(1)) * percent / 100.0).round().clamp(1.0, MAX_SIDE) as u32;
+    PixelSize::new(side(original.width), side(original.height))
+}
+
+/// The percent the Percent row shows for `size`. A size set by percent shows the percent it is written at
+/// ([`web_percent`]), not one measured back from the rounded pixels: Percent 0 reads 0.01 %, and a document over
+/// [`MAX_SIDE`] reads its fitted percent however narrow it is. A size set by its sides shows the width's percent of
+/// the opening width.
+fn shown_percent(options: &SaveForWebOptions, size: PixelSize, original: PixelSize) -> f64 {
+    if options.size.is_some() {
+        return percent_of(size, original);
+    }
+    (web_percent(original, options.percent) * 100.0).round() / 100.0
 }
 
 /// The percent `size` is of `original`, rounded to two decimals.

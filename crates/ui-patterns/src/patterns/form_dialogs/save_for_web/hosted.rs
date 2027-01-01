@@ -6,14 +6,13 @@ use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
     SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant,
 };
-use super::options::{apply_preset, switch_format};
+use super::options::{apply_preset, held_blur, switch_format};
 use super::{
-    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
-    WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
+    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, LEAST_PERCENT, MAX_PERCENT, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS,
+    WebInput, WebPictures, WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request, shown_percent, web_link,
 };
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field, whole_number};
-use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::form_dialogs::host_requests::HostRequests;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::SaveKey;
@@ -78,6 +77,7 @@ pub struct HostedSaveForWeb {
     table_files: bool,
     profile_unavailable: bool,
     output_settings: bool,
+    blur: bool,
     ok_label: Option<Label>,
     /// The host's foreground and background colours, for the Matte list.
     foreground: Option<[u8; 3]>,
@@ -176,6 +176,15 @@ impl HostedSaveForWeb {
     #[must_use]
     pub fn output_settings(mut self) -> Self {
         self.output_settings = true;
+        self
+    }
+
+    /// Shows the Blur field under the JPEG quality; the value comes back in [`SaveForWebOptions::blur`]. Off by
+    /// default: turn it on once the encoder applies the blur, so the field never shows a setting that does nothing.
+    /// Automation's `blur` field is refused until then, so it never reports a blur the encoder does not apply.
+    #[must_use]
+    pub fn blur(mut self) -> Self {
+        self.blur = true;
         self
     }
 
@@ -301,6 +310,7 @@ impl HostedSaveForWeb {
             table_files: false,
             profile_unavailable: false,
             output_settings: false,
+            blur: false,
             ok_label: None,
             foreground: None,
             background: None,
@@ -494,6 +504,8 @@ impl StackDialog for HostedSaveForWeb {
         let size = self.options.output_size(self.size);
         map.insert("width".into(), size.width.into());
         map.insert("height".into(), size.height.into());
+        // The percent the Percent row shows: a size set by percent is written at the percent that fits the side limit.
+        map.insert("percent".into(), shown_percent(&self.options, size, self.size).into());
         map.insert("__constrain".into(), self.options.constrain_proportions.into());
         map.insert("view".to_owned(), serde_json::to_value(self.view).ok()?);
         map.insert("frame".to_owned(), Value::from(self.frame));
@@ -562,6 +574,13 @@ impl StackDialog for HostedSaveForWeb {
                 self.inputs.push(WebInput::Selection(colors));
                 Ok(())
             }
+            // The Blur row is hidden until the app turns it on, so the field takes no input either.
+            "blur" if !self.blur => Err(FieldRefusal::Inactive.message(field)),
+            "blur" => {
+                let blur = value.as_f64().filter(|blur| blur.is_finite()).ok_or_else(rejected)?;
+                self.options.blur = held_blur(blur);
+                Ok(())
+            }
             "format" => {
                 let format: WebFormat = parsed(field, &value)?;
                 let landed = switch_format(&mut self.options, &self.presets, format);
@@ -579,6 +598,7 @@ impl StackDialog for HostedSaveForWeb {
                 apply_preset(&mut self.options, preset);
                 self.options.settle_matte(self.foreground, self.background);
                 self.restore_if_reduced(before);
+                self.inputs.push(WebInput::QualitySet);
                 self.inputs.push(WebInput::Preset(Some(name.to_owned())));
                 self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name.to_owned()), colors: Vec::new() });
                 Ok(())
@@ -623,7 +643,7 @@ impl StackDialog for HostedSaveForWeb {
             }
             "width" | "height" => {
                 let pixels = value.as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(rejected)?;
-                let mut link = LinkedSize::new(self.size);
+                let mut link = web_link(self.size);
                 self.options.apply_size(&mut link);
                 if field == "width" {
                     link.set_width(pixels);
@@ -635,13 +655,15 @@ impl StackDialog for HostedSaveForWeb {
             }
             "__constrain" => {
                 let constrain = value.as_bool().ok_or_else(rejected)?;
-                let mut link = LinkedSize::new(self.size);
+                let mut link = web_link(self.size);
                 self.options.apply_size(&mut link);
                 self.options.constrain(&mut link, constrain);
                 Ok(())
             }
             "percent" => {
                 set_serde_field(&mut self.options, field, value.clone())?;
+                // Held to the Percent row's range, as a typed percent is.
+                self.options.percent = self.options.percent.clamp(LEAST_PERCENT, MAX_PERCENT);
                 self.options.size = None;
                 Ok(())
             }
@@ -679,6 +701,9 @@ impl StackDialog for HostedSaveForWeb {
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
                 self.restore_if_reduced(before);
+                if field == "quality" {
+                    self.inputs.push(WebInput::QualitySet);
+                }
                 Ok(())
             }
         }
@@ -763,6 +788,7 @@ impl StackDialog for HostedSaveForWeb {
                 table_files: self.table_files,
                 profile_unavailable: self.profile_unavailable,
                 output_settings: self.output_settings,
+                blur: self.blur,
                 browser_preview: self.browser.clone(),
                 optimize_start: if measuring { None } else { self.optimize_start.take() },
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },
