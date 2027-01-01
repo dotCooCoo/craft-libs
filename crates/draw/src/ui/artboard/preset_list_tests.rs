@@ -517,7 +517,7 @@ fn a_typed_width_is_discarded_when_the_key_of_the_board_changes() {
             host.borrow_mut().key = Some(1);
             host
         }) {
-            let field = fixture.by_label("Width").expect("the W field");
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the W field");
             fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("250");
             if switch {
                 host.borrow_mut().key = Some(2);
