@@ -21,6 +21,8 @@ struct Seen {
     preview: Option<String>,
     /// Every change of the preview that a pass reported, in order: the family it shows, or `None` where it ended.
     changes: Vec<Option<String>>,
+    /// The recent families that the next pass puts into the settings, as another picker with the same settings does.
+    recent: Option<Vec<String>>,
 }
 
 /// An open picker over Hack, its family, and 12 served families, with the Script menu in its toolbar.
@@ -31,6 +33,9 @@ fn rig(mut settings: FontPickerSettings, mut filters: FontFilters) -> (Fixture, 
     let reported = Rc::clone(&seen);
     let mut family = "Hack".to_owned();
     let mut fx = Fixture::new(move |ui| {
+        if let Some(recent) = reported.borrow_mut().recent.take() {
+            settings.recent = recent;
+        }
         let out = FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
             .settings(Bind::bound(&mut settings))
             .filters(Bind::bound(&mut filters))
@@ -111,4 +116,34 @@ fn a_family_that_leaves_the_favorites_hands_its_preview_to_the_pointer() {
     fx.frame(vec![Event::PointerGone]);
     fx.settle();
     assert_eq!(seen.borrow().preview, None, "the pointer left the rows, and no key led a family");
+}
+
+/// The changes of the preview that the picker reports with the pointer on the first of the `recent` families, when the
+/// recents become `then`. That family has left the recents by then and is still listed with all families.
+fn changes_when_the_first_recent_leaves(recent: &[&str], then: &[&str]) -> Vec<Option<String>> {
+    let owned = |families: &[&str]| families.iter().map(|family| (*family).to_owned()).collect::<Vec<_>>();
+    let mut settings = FontPickerSettings::default();
+    settings.recent = owned(recent);
+    let (mut fx, seen) = rig(settings, FontFilters::default());
+    let rows_of_first = |fx: &Fixture| families(fx).iter().filter(|(name, _)| name == recent[0]).count();
+    let (top, row) = families(&fx).swap_remove(0);
+    assert_eq!((top.as_str(), rows_of_first(&fx)), (recent[0], 2), "the family is at the top and among all families");
+    fx.frame(vec![moved(row.center())]);
+    fx.settle();
+    seen.borrow_mut().recent = Some(owned(then));
+    fx.frame(Vec::new());
+    fx.settle();
+    assert_eq!(rows_of_first(&fx), 1, "the family left the recents and is still listed below");
+    seen.take().changes
+}
+
+/// A recent row that leaves takes the pointer's preview along, also while its family is still listed with the others. The
+/// row that moves up under the pointer previews in the same pass. One with the same family keeps the preview as it is.
+#[trial]
+fn a_recent_row_that_leaves_hands_its_preview_to_the_row_in_its_place() {
+    let shown = |families: &[&str]| families.iter().map(|family| Some((*family).to_owned())).collect::<Vec<_>>();
+    let other = changes_when_the_first_recent_leaves(&["Served 01", "Served 02"], &["Served 02"]);
+    assert_eq!(other, shown(&["Served 01", "Served 02"]), "the recent family now under the pointer previews");
+    let same = changes_when_the_first_recent_leaves(&["Hack"], &[]);
+    assert_eq!(same, shown(&["Hack"]), "the first of all families is the same one, so nothing changes");
 }
