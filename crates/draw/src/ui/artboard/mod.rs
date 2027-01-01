@@ -143,9 +143,59 @@ pub(crate) struct PickedSize {
     pub(crate) preset: Option<usize>,
 }
 
+/// What the Size field edits in one pass.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PickTarget<'a> {
+    /// The shown size.
+    size: Size,
+    /// The name of the preset the target is stored under.
+    preset: Option<&'a str>,
+    /// The board's name and top-left corner; `None` for the next board to place.
+    board: Option<(&'a str, Point)>,
+}
+
+impl<'a> PickTarget<'a> {
+    /// The selected `board`, stored under `preset`.
+    pub(crate) fn board(board: &'a ArtboardItem, preset: Option<&'a str>) -> Self {
+        let rect = board.rect.abs();
+        PickTarget { size: rect.size(), preset, board: Some((&board.name, rect.origin())) }
+    }
+
+    /// The next board to place, of `size`, stored under `preset`.
+    pub(crate) fn next(size: Size, preset: Option<&'a str>) -> Self {
+        PickTarget { size, preset, board: None }
+    }
+}
+
+/// The target a pick ran on in the latest pass.
+#[derive(Clone, Debug)]
+struct Seen {
+    size: Size,
+    board: Option<(String, Point)>,
+}
+
+impl Seen {
+    fn of(target: &PickTarget<'_>) -> Self {
+        Seen { size: target.size, board: target.board.map(|(name, corner)| (name.to_owned(), corner)) }
+    }
+
+    /// Whether `target` is the same board, or the next board both times. Boards may share a name, so a board of the
+    /// same name and size at another place is another one. With another size the place may differ: an app can resize a
+    /// board about its center.
+    fn is(&self, target: &PickTarget<'_>) -> bool {
+        match (&self.board, target.board) {
+            (None, None) => true,
+            (Some((name, corner)), Some((now, at))) => name == now && (*corner == at || self.size != target.size),
+            _ => false,
+        }
+    }
+}
+
 /// A running Size pick, as the Size field remembers it between passes.
 #[derive(Clone, Debug)]
 struct Preview {
+    /// The target the pick runs on.
+    seen: Seen,
     /// The entry the keys or the wheel reached: a preset's index, or `None` for Custom.
     entry: Option<usize>,
     /// The stored names the target may have and still be the one the pick began on: the name it had when the preview
@@ -159,40 +209,47 @@ struct Preview {
     applied: Size,
 }
 
+impl Preview {
+    /// Whether the pick runs on `target`: the same board, stored under a name the pick knows.
+    fn runs_on(&self, target: &PickTarget<'_>) -> bool {
+        self.seen.is(target) && self.names.iter().any(|then| then.as_deref() == target.preset)
+    }
+}
+
 /// The preset a running Size pick previews (the keys or the wheel reached it, nothing is committed yet), kept under
 /// the Size field while the pick runs, with the size the pick began at and the name the target was stored under.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PreviewedPreset(Option<Preview>);
 
 impl PreviewedPreset {
-    /// The entry Size shows: the previewed one (a preset, or Custom) while the shown `size` is one the pick can have
+    /// The entry Size shows: the previewed one (a preset, or Custom) while the shown size is one the pick can have
     /// produced, else [`current_preset`]. An app that resizes on the preview shows the previewed preset's size; one
     /// that resizes only on a commit keeps showing the size the pick began at. In both the given value must stay the
     /// select's own proposal, or the select takes it as the app changing the value and ends the pick. An app that
     /// resizes on the preview has not stored the name yet, so the second preset of a size would otherwise read back as
-    /// the first. A preview made while the target was stored under another name is not shown: the app changed the
-    /// target under the pick, and the select then sees that change and ends the pick instead of naming the new
-    /// target.
-    pub(crate) fn shown(&self, presets: &[ArtboardPreset], size: Size, name: Option<&str>) -> Option<usize> {
+    /// the first. A preview made on another board, or while the target was stored under another name, is not shown: the
+    /// app changed the target under the pick, and the select then sees that change and ends the pick instead of naming
+    /// the new target.
+    pub(crate) fn shown(&self, presets: &[ArtboardPreset], target: PickTarget<'_>) -> Option<usize> {
+        let size = target.size;
         let held = self.0.as_ref().filter(|preview| {
-            let named = preview.names.iter().any(|then| then.as_deref() == name);
             let listed = preview.entry.is_none_or(|i| i < presets.len());
             let reached = size == preview.start
                 || size == preview.applied
                 || preview.entry.and_then(|i| presets.get(i)).is_some_and(|preset| preset.size == size);
-            named && listed && reached
+            preview.runs_on(&target) && listed && reached
         });
         match held {
             Some(preview) => preview.entry,
-            None => current_preset(presets, size, name),
+            None => current_preset(presets, size, target.preset),
         }
     }
 
-    /// Follows the pass's Size events, made on the target shown at `size` and stored as `name`: a proposal is the
-    /// preview; a commit or a cancel ends it. Returns the events as size events, and the preset the pick committed this
-    /// pass, none when its preview was made on a target stored under another name: the new target may show the
-    /// previewed row by its size alone, which the select cannot tell from its own proposal, so the pick would
-    /// otherwise name a target it never ran on.
+    /// Follows the pass's Size events, made on `target`: a proposal is the preview; a commit or a cancel ends it.
+    /// Returns the events as size events, and the preset the pick committed this pass, none when its preview was made
+    /// on another board or on a target stored under another name: the new target may show the previewed row by its size
+    /// alone, which the select cannot tell from its own proposal, so the pick would otherwise name a target it never
+    /// ran on.
     ///
     /// Every event is mapped by its own value. The pick's `before` is the size it began at, which a gesture that began
     /// on Custom has no preset to give. A cancel is forwarded whether or not the pass carries a value, so an app that
@@ -202,11 +259,11 @@ impl PreviewedPreset {
         &mut self,
         events: &craft_behavior::EditEvents<Option<usize>>,
         presets: &[ArtboardPreset],
-        size: Size,
-        name: Option<&str>,
+        target: PickTarget<'_>,
     ) -> PickedSize {
         use craft_behavior::{CancelReason, Mixed};
-        let elsewhere = self.0.as_ref().is_some_and(|preview| !preview.names.iter().any(|then| then.as_deref() == name));
+        let PickTarget { size, preset: name, .. } = target;
+        let elsewhere = self.0.as_ref().is_some_and(|preview| !preview.runs_on(&target));
         let held = self.0.as_ref().filter(|_| !elsewhere);
         let mut start = held.map_or(size, |preview| preview.start);
         let mut applied = held.map_or(size, |preview| preview.applied);
@@ -244,9 +301,11 @@ impl PreviewedPreset {
         if let Some(EditEvent::Update { value, .. }) = events.last() {
             let mut names = vec![name.map(str::to_owned)];
             names.extend(stored);
-            self.0 = Some(Preview { entry: *value, names, start, applied });
+            self.0 = Some(Preview { seen: Seen::of(&target), entry: *value, names, start, applied });
         } else if events.ended().is_some() {
             self.0 = None;
+        } else if let Some(preview) = self.0.as_mut().filter(|_| !elsewhere) {
+            preview.seen = Seen::of(&target);
         }
         PickedSize { size: mapped, preset }
     }

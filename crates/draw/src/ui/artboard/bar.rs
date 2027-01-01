@@ -1,7 +1,7 @@
 //! [`ArtboardBar`]: the members the Artboard tool adds to the app's options `Bar`.
 
 use super::background::background_cells;
-use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, PreviewedPreset, preset_entries};
+use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, PickTarget, PreviewedPreset, preset_entries};
 use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
@@ -115,17 +115,21 @@ impl<'a> ArtboardBar<'a> {
             ArtboardBarTarget::Board(board) => (Size::new(board.rect.width().abs(), board.rect.height().abs()), board.background, true),
             ArtboardBarTarget::Next { size, background } => (size, background, false),
         };
+        let target = match self.target {
+            ArtboardBarTarget::Board(board) => PickTarget::board(board, self.preset),
+            ArtboardBarTarget::Next { size, .. } => PickTarget::next(size, self.preset),
+        };
         let mut out = EditEvents::new();
         let mut preset_picked = None;
         let entries = preset_entries(words.custom.clone(), self.presets);
         Field::new(words.size.clone()).show(ui, |ui, cx| {
             // The preset a running pick previews, else the stored preset when it has the shown size, else the first
             // preset of that size, else Custom.
-            let current = cx.memory::<PreviewedPreset>().shown(self.presets, shown, self.preset);
+            let current = cx.memory::<PreviewedPreset>().shown(self.presets, target);
             let pick = Select::new(words.size.clone(), Bind::given(current), &entries).show(ui);
             // Only a committed pick names the target; a preview the user may still cancel does not. The pick's events
             // reach `size` whole: a cancel too, with the size the pick began at.
-            let picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, shown, self.preset);
+            let picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, target);
             preset_picked = picked.preset;
             out = picked.size;
         });

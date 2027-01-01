@@ -2,9 +2,9 @@
 
 use super::background::background_cells;
 use super::bar::SIDE;
-use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, PreviewedPreset, preset_entries};
+use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, PickTarget, PreviewedPreset, preset_entries};
 use craft_behavior::EditEvents;
-use craft_behavior::kurbo::{Rect, Size};
+use craft_behavior::kurbo::Rect;
 use craft_ui::contract::{Bind, GlyphLabel, LabelKind, LabelScheme, NoValue, Outcome, Remember as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
@@ -86,11 +86,12 @@ impl<'a> ArtboardProperties<'a> {
         let section = Section::new(words.artboard.clone()).show(ui, |ui, _| {
             FieldGroup::new(words.artboard.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 Field::new(words.size.clone()).show(ui, |ui, cx| {
-                    let current = cx.memory::<PreviewedPreset>().shown(self.presets, Size::new(width, height), self.preset);
+                    let target = PickTarget::board(self.board, self.preset);
+                    let current = cx.memory::<PreviewedPreset>().shown(self.presets, target);
                     let pick = Select::new(words.size.clone(), Bind::given(current), &presets).show(ui);
                     // Only a committed pick names the board; a preview the user may still cancel does not. The pick's
                     // events reach `rect` whole: a cancel too, with the rect the pick began at.
-                    let picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, Size::new(width, height), self.preset);
+                    let picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, target);
                     preset_picked = picked.preset;
                     rect_events.extend(picked.size.map(|size| Rect::new(rect.x0, rect.y0, rect.x0 + size.width, rect.y0 + size.height)));
                 });

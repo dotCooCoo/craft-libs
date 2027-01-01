@@ -6713,6 +6713,109 @@ fn rejected_whole_number_typing_checks_fractions_smaller_than_f32_precision() {
     assert_eq!(alerts[0].typed, 50.0000001);
 }
 
+/// An f32 field of whole numbers reports a typed fraction that the nearest f32 rounds away, as it reports 50.5, and not
+/// the rounding error of an expression.
+#[trial]
+fn a_whole_f32_field_reports_a_fraction_smaller_than_f32_precision() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let overflow = "9".repeat(60);
+    let cases = [
+        // (commit_outside_range, reject_fractional_typing, typed, committed, reported)
+        (false, false, "50.0000001", 50.0, Some(50.0000001)),
+        (true, false, "50.0000001", 50.0, Some(50.0000001)),
+        (true, true, "50.0000001", 25.0, Some(50.0000001)),
+        (true, false, "99.99999999", 100.0, Some(99.99999999)),
+        (false, false, "50", 50.0, None),
+        (true, false, "50", 50.0, None),
+        (false, false, "0.29*100", 29.0, None),
+        (true, false, "0.29*100", 29.0, None),
+        (false, false, overflow.as_str(), 25.0, None),
+    ];
+    for (outside_waits, rejects, typed, committed, reported) in cases {
+        let case = format!("{typed}, commit_outside_range {outside_waits}, rejecting {rejects}");
+        let value = Rc::new(Cell::new(Some(25.0)));
+        let alerts = Rc::new(RefCell::new(Vec::new()));
+        let (held, seen) = (Rc::clone(&value), Rc::clone(&alerts));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Whole", Bind::bound(&mut now)).range(0.0..=100.0).round_trip_f32(true).whole_only(true);
+            let field = if outside_waits { field.commit_outside_range() } else { field };
+            let out = field.reject_fractional_typing(rejects).show(ui);
+            held.set(now);
+            seen.borrow_mut().extend(out.out_of_range);
+        });
+        fixture.host(region_host("en-US")).settle();
+        let field = fixture.by_label("Whole").expect("the whole-number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), Some(committed), "{case}");
+        let typed: Vec<f64> = alerts.borrow().iter().map(|alert| alert.typed).collect();
+        assert_eq!(typed, reported.into_iter().collect::<Vec<_>>(), "the alerts for {case}");
+    }
+}
+
+/// A fraction that the nearest f32 rounds away waits for the commit like any other fraction, and is cut, not rounded up,
+/// where a fraction is an invalid entry.
+#[trial]
+fn a_whole_f32_field_holds_back_and_cuts_a_fraction_smaller_than_f32_precision() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for (invalid, committed) in [(false, 50.0), (true, 49.0)] {
+        let value = Rc::new(Cell::new(Some(25.0)));
+        let held = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Whole", Bind::bound(&mut now)).round_trip_f32(true).whole_only(true).commit_fractions(true);
+            let field = if invalid { field.invalid_fractions() } else { field };
+            field.show(ui);
+            held.set(now);
+        });
+        fixture.host(region_host("en-US")).settle();
+        let field = fixture.by_label("Whole").expect("the whole-number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("49.99999999").settle();
+        assert_ne!(value.get(), Some(50.0), "the draft is not applied while it is typed, invalid {invalid}");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), Some(committed), "the commit, invalid {invalid}");
+    }
+}
+
+/// The value that stands in for text that is no number does not replace the field's own unchanged text, which the
+/// codec's parser refuses.
+#[trial]
+fn a_codec_fallback_does_not_replace_the_unchanged_f32_spelling() {
+    use craft_behavior::NumberCodec;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    // (start, typed, rejects fractions, committed, reported)
+    let cases = [(50.0, "50", true, 50.0, None), (50.0, "50", false, 50.0, None), (0.5, "0.5", true, 0.5, Some(0.5)), (50.0, "51", true, 7.0, None)];
+    for (start, typed, rejects, committed, reported) in cases {
+        let codec = NumberCodec::default().parse_with(|text| text.strip_prefix("raw:")?.parse().ok()).unreadable_as(7.0);
+        let value = Rc::new(Cell::new(Some(start)));
+        let alerts = Rc::new(RefCell::new(Vec::new()));
+        let (held, seen) = (Rc::clone(&value), Rc::clone(&alerts));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let out = NumberField::new("Exact", Bind::bound(&mut now))
+                .codec(codec.clone())
+                .round_trip_f32(true)
+                .whole_only(rejects)
+                .reject_fractional_typing(rejects)
+                .show(ui);
+            held.set(now);
+            seen.borrow_mut().extend(out.out_of_range);
+        });
+        fixture.host(region_host("en-US")).settle();
+        let field = fixture.by_label("Exact").expect("the f32 field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), Some(committed), "{typed} over {start}, rejecting {rejects}");
+        let typed_alerts: Vec<f64> = alerts.borrow().iter().map(|alert| alert.typed).collect();
+        assert_eq!(typed_alerts, reported.into_iter().collect::<Vec<_>>(), "the alerts for {typed} over {start}, rejecting {rejects}");
+    }
+}
+
 #[trial]
 fn a_custom_codec_keeps_the_unchanged_f32_spelling() {
     use craft_behavior::NumberCodec;
