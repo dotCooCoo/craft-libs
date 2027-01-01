@@ -453,7 +453,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     }
     // Where a popup window opened from this one lies over it, the pointer is the popup's, also when the window system
     // reports its moves here. A press stays with the window it began in until its button is up.
-    if read.buttons.is_empty() && read.releases.is_empty() && read.hover.is_some_and(|at| crate::runtime::windows::under_popup(ctx, viewport, at)) {
+    if read.buttons.is_empty() && read.hover.is_some_and(|at| crate::runtime::windows::under_popup(ctx, viewport, at)) {
         read.hover = None;
     }
     let wheel = input::wheel_read(ctx, WHEEL_LINE_POINTS, WHEEL_PAGE_POINTS);
