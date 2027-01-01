@@ -134,7 +134,8 @@ pub struct CxCore<'a> {
     pub(crate) state: StateSet,
     /// True once step 12 wrote `state` in this pass.
     pub(crate) stated: bool,
-    /// Step 12's report for this run. Only the hover and click history in `ShownState` crosses passes.
+    /// Step 12's report for this run; a face's run sets only whether the pointer is over its part. Only the hover and
+    /// click history in `ShownState` crosses passes.
     pub(crate) hover_report: Hover,
     /// The component was enabled or disabled since its last pass ([`Cx::enabled_changed`]); step 12 writes it.
     pub(crate) enabled_changed: bool,

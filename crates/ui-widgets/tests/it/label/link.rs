@@ -3,10 +3,11 @@
 
 use super::kit::{Dial, Field, Seen};
 use super::{ROW_A, START};
+use craft_host::target::Os;
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::{FieldLayout, LinkLabelLook, LinkLabelUnderline, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Pos2, Rect, Ui, Vec2, pos2};
+use egui::{Modifiers, Pos2, Rect, Ui, Vec2, pos2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -123,6 +124,13 @@ impl Painted {
         [self.text.job.sections.iter().all(|section| section.format.underline.width > 0.0), self.inside.is_some()]
     }
 
+    /// The letters of the name that egui underlines.
+    fn underlined(&self) -> String {
+        let job = &self.text.job;
+        let lined = job.sections.iter().filter(|section| section.format.underline.width > 0.0);
+        lined.map(|section| &job.text[section.byte_range.start.0..section.byte_range.end.0]).collect()
+    }
+
     /// Where each letter of the name stands.
     fn letters(&self) -> Vec<Pos2> {
         self.text
@@ -198,6 +206,36 @@ fn a_hovered_look_underlines_a_link_label_under_the_pointer() {
 
         fixture.theme(Mode::Dark, Contrast::High).settle();
         assert_eq!(Painted::of(&mut fixture, &row).lines(), line, "{case}: at high contrast the label keeps its line");
+    }
+}
+
+/// While Alt is held, `LinkLabelLook::Hovered` underlines the access key of a link label at rest and the whole name under
+/// the pointer, and no letter moves between the two. At rest the key is laid out without the kerning to the next letter.
+/// Holding Alt changes nothing of a label that has its line at rest. Both hold on one line and where the name wraps.
+#[trial]
+fn a_hovered_look_moves_no_letter_of_a_link_label_while_alt_is_held() {
+    let one_line = ("Type", SideLabel::new(), ROW_A);
+    let wrapped = ("Type of the selected objects", SideLabel::new().layout(FieldLayout::After), NARROW);
+    for (label, side, at) in [one_line, wrapped] {
+        let row = Row { label, ..Row::new() };
+        let shown = row.clone();
+        let mut fixture = Fixture::new(move |ui| shown.show(ui, "link", side.clone().link().access_key('T', None), at));
+        fixture.os(Os::Windows).settle();
+        let plain = Painted::of(&mut fixture, &row);
+        assert_eq!(plain.text.rows.len() > 1, at == NARROW, "{label}: only the long name wraps");
+        fixture.hold(Modifiers::ALT);
+        let held = Painted::of(&mut fixture, &row);
+        assert_eq!(held.underlined(), label, "{label}: a label with its line at rest keeps it while Alt is held");
+        assert_eq!(held.letters(), plain.letters(), "{label}: and its letters stay put");
+
+        fixture.root_value(LinkLabelLook::Hovered).settle();
+        let rest = Painted::of(&mut fixture, &row);
+        assert_eq!(rest.underlined(), "T", "{label}: at rest the access key alone has a line");
+        assert_ne!(rest.letters(), plain.letters(), "{label}: the key is laid out without its kerning");
+        fixture.frame(vec![pointer::moved(row.label_at())]);
+        let over = Painted::of(&mut fixture, &row);
+        assert_eq!(over.underlined(), label, "{label}: under the pointer the whole name has its line");
+        assert_eq!(over.letters(), rest.letters(), "{label}: no letter moves with the line");
     }
 }
 

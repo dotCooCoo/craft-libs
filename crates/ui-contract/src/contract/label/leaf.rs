@@ -8,7 +8,7 @@ use crate::contract::InBar;
 use crate::contract::Tooltip;
 use crate::contract::{Component, Props};
 use crate::contract::{Cx, MeasureCx, Meta as _, PaintUi, PartsCx, Pointer as _, Styled as _};
-use crate::primitives::{DataWidth, IconSpec, PaintShape, Span, StrokeWidth, TextRun, Wrap};
+use crate::primitives::{DataWidth, IconSpec, PaintShape, StrokeWidth, TextRun, Wrap};
 use crate::runtime::access::{Access, Name};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::words::CommonWords;
@@ -510,7 +510,11 @@ impl Component for LabelLeaf {
             let underline = cx.style.underline.filter(|_| underlined && !wrapped);
             let key = self.shown_access_key(cx);
             let named = if underlined && underline.is_none() {
-                TextRun::spans(vec![Span::new(cx.core.resolved.label).underline()])
+                // Each span is laid out on its own, without the kerning to the next one. Under a line that comes and
+                // goes the name keeps the spans of its access key, so no letter moves with the line. A name that always
+                // has its line is one span, so holding Alt moves none.
+                let key = key.filter(|_| cx.style.hides_underline);
+                TextRun::mnemonic(cx.core.resolved.label, key).underlined()
             } else {
                 TextRun::mnemonic(cx.core.resolved.label, key)
             };

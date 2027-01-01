@@ -1,12 +1,18 @@
 //! A link opens its URL in the same tab on a plain click and in a new tab on a click with a modifier held, as a
 //! middle click does.
 
+use craft_behavior::{ColumnKey, ColumnWidth, Selection, keyed};
+use craft_theme::variant::Tone;
 use craft_theme::{Contrast, Mode};
 use craft_ui::buttons::{Link, LinkLook};
-use craft_ui::contract::{Entry, LinkLabelLook, PopupKind, Props as _, Role, Show as _, ShowContainer as _, TooltipSpec, Trigger};
+use craft_ui::contract::{
+    Bind, ColumnSpec, Entry, LinkLabelLook, PopupKind, Props as _, Role, Show as _, ShowCollection as _, ShowContainer as _, TooltipSpec, Trigger,
+};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
+use craft_ui::list::{CellStatus, List, ListRow};
 use craft_ui::menu::{Menu, MenuRow, menu_rows};
+use craft_ui::notices::{Notice, NoticeAction};
 use craft_ui::testing::focus::{AccessActionKind, egui_focused, focus_visible, key_release};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, Frames, Target, input, pointer, trial};
@@ -127,6 +133,58 @@ fn a_hovered_look_underlines_a_link_under_the_pointer_and_with_the_focus_ring() 
 
         fixture.key(Key::Tab, Modifiers::NONE);
         assert_eq!(line(&mut fixture), LABEL, "the line shows with the focus ring");
+    }
+}
+
+/// Under `LinkLook::Hovered` the action links of a notice and of a list row's status, each painted for a part of its
+/// host, show their line only while the pointer is over that part or it shows the focus ring.
+#[trial]
+fn a_hovered_look_underlines_the_action_links_of_a_notice_and_a_status() {
+    const MESSAGE: &str = "Document repaired";
+    const STATUS: &str = "2 warnings";
+    const ACTION: &str = "Details";
+    fn notice(ui: &mut egui::Ui) {
+        Notice::new(Tone::Info, MESSAGE).action(NoticeAction::new(ACTION)).show(ui);
+    }
+    fn list(ui: &mut egui::Ui) {
+        const NAME: ColumnKey = ColumnKey::new("name");
+        const WARNINGS: ColumnKey = ColumnKey::new("warnings");
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(WARNINGS, "Warnings", ColumnWidth::fill(1.0))];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        let list = List::new("Files").columns(columns).selection(Bind::given(Selection::single(0)));
+        list.show_items(ui, &source, &mut |_, icx| {
+            ListRow::new("report.pdf").cells(icx.cells()).cell_status(WARNINGS, CellStatus::new(Tone::Warn, STATUS).action(ACTION))
+        });
+    }
+    /// The text beside the action, the keys that reach the action, and what shows both.
+    type Host = (&'static str, &'static [Key], fn(&mut egui::Ui));
+    let hosts: [Host; 2] = [(MESSAGE, &[Key::Tab], notice), (STATUS, &[Key::Tab, Key::ArrowRight], list)];
+    for (text, keys, show) in hosts {
+        let open = || {
+            let mut fixture = Fixture::new(show);
+            fixture.room(vec2(400.0, 200.0)).root_value(LinkLook::Hovered).settle();
+            fixture
+        };
+        let line = |fixture: &mut Fixture| line_of(fixture, ACTION).0;
+        let mut fixture = open();
+        let action = fixture.by_label(ACTION).expect("the action is in the access tree");
+        let beside = fixture.texts().iter().find(|run| run.text == text).expect("the text beside the action shows").rect.center();
+        assert_eq!(line(&mut fixture), "", "{text}: at rest the action has no line");
+        fixture.frame(vec![pointer::moved(beside)]);
+        assert_eq!(line(&mut fixture), "", "{text}: the pointer beside the action shows no line");
+        fixture.frame(vec![pointer::moved(action.center())]);
+        assert_eq!(line(&mut fixture), ACTION, "{text}: the line shows under the pointer");
+        fixture.press(&action);
+        assert_eq!(line(&mut fixture), ACTION, "{text}: the line shows while pressed under the pointer");
+        fixture.frame(vec![pointer::moved(beside)]);
+        assert_eq!(line(&mut fixture), "", "{text}: the line goes when the pointer leaves while pressed");
+        fixture.release_at(beside);
+
+        let mut fixture = open();
+        for key in keys {
+            fixture.key(*key, Modifiers::NONE);
+        }
+        assert_eq!(line(&mut fixture), ACTION, "{text}: the line shows with the focus ring");
     }
 }
 

@@ -100,6 +100,14 @@ impl<'a> TextRun<'a> {
         TextRun::spans(spans.into_iter().filter(|span| !span.text.is_empty()).collect())
     }
 
+    /// Underlines every span, so one line runs under the whole text.
+    pub(crate) fn underlined(mut self) -> Self {
+        for span in &mut self.spans {
+            span.underline = true;
+        }
+        self
+    }
+
     /// Sets the type role.
     #[inline]
     pub fn role(mut self, role: TypeRole) -> Self {

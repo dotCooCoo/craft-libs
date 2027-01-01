@@ -1091,6 +1091,9 @@ pub(crate) fn paint_face<C: Show>(
     let mut core = blank_core(env.view(), &resolved, &mut stage, ctx.clone(), env.ink, source.response.clone(), step1.command.clone());
     core.face_mode = true;
     core.faded = source.faded;
+    // The pointer is over a face while it is over the face's part. As a component does, a disabled or a faded one
+    // reports none.
+    core.hover_report.over = source.result.hovered && !source.faded && !part_state.is_disabled();
     core.rect = rect;
     core.content_rect = flow.inset(face.padding(rect, &style));
     core.flow = flow;

@@ -131,7 +131,7 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     shown.clicked_over = hovered && (clicked || shown.clicked_over);
     let report = Hover { over: hovered, entered: hovered && !was, left: was && !hovered, clicked: shown.clicked_over };
     let enabled_changed = shown.enabled.replace(enabled).is_some_and(|was| was != enabled);
-    // A face shows a look, not a stay of the pointer: it keeps no report.
+    // A face shows a look, not a stay of the pointer: its run reports only whether the pointer is over its part.
     if !face {
         p.core().hover_report = report;
         p.core().enabled_changed = enabled_changed;

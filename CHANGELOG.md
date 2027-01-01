@@ -8,9 +8,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `LinkLook::Hovered` underlines a `Link` that stands alone only while the pointer is over it or it shows the focus
   ring. A link in a sentence or on the inverse surface keeps its line, and so does every enabled link at high contrast.
+  The action links of a notice and of a list row's status follow it as well.
 - `LinkLabelLook::Hovered` does the same for the links that label a control and open its options: a `Link` with the new
   `as_label`, and a field's label shown as a link (`SideLabel::link`), which takes no keyboard focus.
 - A hidden line keeps its room, so nothing moves when it appears. Apps that set neither value look as before.
+- `Cx::hover` of a component painted with `PaintUi::face` says in `over` whether the pointer is over the part it is
+  painted for. It was always false there.
 
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 

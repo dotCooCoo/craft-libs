@@ -423,7 +423,8 @@ impl PaintUi<'_> {
 
     /// Paints `face` as the look of `part`: its style, surface and state fill from the part's state merged with the
     /// instance's `flags()` and the host's validity flags, then its own `paint`. The face reads the host's text
-    /// colour through `StyleCx::host_ink` and its muted colour through `StyleCx::host_muted_ink`. It registers no id, senses nothing, opens no memory stage and
+    /// colour through `StyleCx::host_ink` and its muted colour through `StyleCx::host_muted_ink`, and its `Cx::hover`
+    /// says whether the pointer is over `part`. It registers no id, senses nothing, opens no memory stage and
     /// fires nothing.
     pub fn face<C: Show>(&mut self, part: impl Into<PartRef>, face: C) {
         self.face_with(part.into(), face, (self.text, false), true);

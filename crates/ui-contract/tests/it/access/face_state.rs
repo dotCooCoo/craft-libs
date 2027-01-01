@@ -1,9 +1,10 @@
-//! A face paints and reports its own inputs as a component does: a face given `selected(true)` is a selected node.
+//! A face paints and reports its own inputs as a component does: a face given `selected(true)` is a selected node. It
+//! also says whether the pointer is over the part it is painted for.
 
 use craft_behavior::PartKey;
-use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, PartsCx, Props as _, Role, Show as _};
+use craft_ui::contract::{Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, PartsCx, Pointer as _, Props as _, Role, Show as _};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Rect, Vec2, pos2};
 use std::cell::Cell;
@@ -11,14 +12,15 @@ use std::rc::Rc;
 
 const FACE: PartKey = PartKey::new("face");
 
-/// The face: a plain leaf.
+/// The face: a plain leaf that notes in `over` whether the pointer is over it.
 #[derive(craft_ui::contract::Component)]
-struct Mark {
+struct Mark<'a> {
     #[common]
     common: Common,
+    over: &'a Cell<bool>,
 }
 
-impl Component for Mark {
+impl Component for Mark<'_> {
     const ROLE: Role = Role::BUTTON;
     type Style = PlainStyle;
     type Output = egui::Response;
@@ -27,24 +29,35 @@ impl Component for Mark {
         PlainStyle::default()
     }
 
+    fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.over.set(cx.hover().over);
+    }
+
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
         cx.response.clone()
     }
 }
 
-/// Two parts, each painted with a `Mark` face; the first face is selected.
+/// Two parts, each painted with a `Mark` face; the first face is selected. With `FADED` a disabled pair fades, else it
+/// shows its disabled state.
 #[derive(craft_ui::contract::Component)]
-struct Pair {
+#[component(unregistered)]
+struct Pair<'a, const FADED: bool> {
     #[common]
     common: Common,
+    /// Whether the faces are enabled in an enabled pair.
+    faces: bool,
+    /// What each face notes.
+    over: &'a [Cell<bool>; 2],
 }
 
-impl Component for Pair {
+impl<const FADED: bool> Component for Pair<'_, FADED> {
     const ROLE: Role = Role::GROUP;
+    const DISABLED: DisabledLook = if FADED { DisabledLook::Faded } else { DisabledLook::States };
     type Style = PlainStyle;
     type Output = egui::Response;
 
-    fn style(_: &StyleCx<'_>, _: PairStyleKey) -> PlainStyle {
+    fn style(_: &StyleCx<'_>, _: PairStyleKey<FADED>) -> PlainStyle {
         PlainStyle::default()
     }
 

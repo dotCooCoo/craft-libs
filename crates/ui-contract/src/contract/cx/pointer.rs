@@ -40,7 +40,8 @@ pub trait Pointer {
     fn press(&self) -> &PressState;
     /// The pointer is over the component's own shapes.
     fn hit(&self) -> bool;
-    /// The pointer's stay over the component: over it, entered, left, and clicked while it has stayed over.
+    /// The pointer's stay over the component: over it, entered, left, and clicked while it has stayed over. A face
+    /// (`PaintUi::face`) reports only `over`: whether the pointer is over the part it is painted for.
     fn hover(&self) -> Hover;
     /// Set only when the component's own shapes won the press and it was released as a click, or
     /// `Intent::Activate` was routed to it.
@@ -104,12 +105,9 @@ pub trait Pointer {
 
 impl Pointer for CxCore<'_> {
     /// Step 12 leaves the report; a run that stopped before it (a sizing pass) reports no stay, so its output never
-    /// repeats an `entered` or `left` the real pass reported.
+    /// repeats an `entered` or `left` the real pass reported. A face's report holds only the `over` of its part.
     fn hover(&self) -> Hover {
-        if !self.stated || self.face_mode {
-            return Hover::default();
-        }
-        self.hover_report
+        if self.stated { self.hover_report } else { Hover::default() }
     }
 
     fn part(&self, part: impl Into<PartRef>) -> &PartResult {
