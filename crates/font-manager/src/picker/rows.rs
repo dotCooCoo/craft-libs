@@ -1398,7 +1398,8 @@ fn settle_preview<'a>(
         end_preview(picker, cx);
     }
     if over_rows
-        && (ends || !led)
+        && !ends
+        && !led
         && let Some(shown) = under_pointer.and_then(|key| slot_of(slots, key)).and_then(previewed)
     {
         show_preview(picker, cx, shown, true);

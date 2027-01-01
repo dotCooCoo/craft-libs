@@ -941,7 +941,7 @@ impl<'a> TextStyleOptions<'a> {
             edits,
             host_picked,
             #[cfg(feature = "font-picker")]
-            family_picked_by,
+            family_picked_by: family_picked_by.filter(|_| false),
             requests,
             closed,
             out_of_range,

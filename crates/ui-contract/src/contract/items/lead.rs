@@ -250,7 +250,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let bound = comp.items().keyboard_lead.is_some();
             let led = active.filter(|(_, cell)| !bound || self.lead.key.as_ref() == Some(&cell.row));
             if let Some((at, cell)) = &led {
-                self.lead.move_to(cell.row.clone(), *at);
+                (self.lead.key, self.lead.at) = (Some(cell.row.clone()), *at);
                 self.lead.column = cell.column as usize;
             }
             self.lead.active = led.map(|(_, cell)| cell);
@@ -399,8 +399,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if let Some(bound) = comp.items().keyboard_lead.as_deref().and_then(|lead| lead.downcast_ref::<Option<C::Key>>()) {
             // The host already knows its lead, so following its input sends no movement event back to it.
             match bound.as_ref().and_then(|key| self.index_of(key).map(|at| (key.clone(), at))) {
-                Some((key, at)) => self.lead.move_to(key, at),
-                None => (self.lead.key, self.lead.keyed) = (None, false),
+                Some((key, at)) => (self.lead.key, self.lead.at) = (Some(key), at),
+                None => self.lead.key = None,
             }
             return;
         }
