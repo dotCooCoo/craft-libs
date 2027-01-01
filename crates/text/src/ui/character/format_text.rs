@@ -485,7 +485,7 @@ impl<'a> FormatText<'a> {
             response: panel.output,
             edits,
             #[cfg(feature = "font-picker")]
-            family_picked_by,
+            family_picked_by: family_picked_by.filter(|_| false),
             requests,
         }
     }
