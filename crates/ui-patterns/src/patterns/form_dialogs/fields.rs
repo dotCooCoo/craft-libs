@@ -125,6 +125,9 @@ pub struct DialogFields {
     /// ([`DialogFields::fill_default`]).
     #[serde(skip)]
     defaulted: BTreeSet<String>,
+    /// The keys that something set after their rows had filled in the defaults ([`DialogFields::is_default_replaced`]).
+    #[serde(skip)]
+    replaced: BTreeSet<String>,
 }
 
 /// Equal when the values are; the opening snapshot is bookkeeping, not content.
@@ -149,6 +152,7 @@ impl DialogFields {
             opening_mixed: BTreeSet::new(),
             reset: BTreeSet::new(),
             defaulted: BTreeSet::new(),
+            replaced: BTreeSet::new(),
         }
     }
 
@@ -156,14 +160,28 @@ impl DialogFields {
     pub fn set(&mut self, key: impl Into<String>, value: impl Into<FieldValue>) {
         let key = key.into();
         self.mixed.remove(&key);
-        self.defaulted.remove(&key);
+        self.note_replaced(&key);
         self.values.insert(key, value.into());
     }
 
     /// Sets `key` to `value`, the default of its row, and notes that the row filled it in.
     pub(super) fn fill_default(&mut self, key: &str, value: FieldValue) {
         self.set(key, value);
+        self.replaced.remove(key);
         self.defaulted.insert(key.to_owned());
+    }
+
+    /// Notes that something sets `key`, when its value is the default that its row filled in.
+    fn note_replaced(&mut self, key: &str) {
+        if self.defaulted.remove(key) {
+            self.replaced.insert(key.to_owned());
+        }
+    }
+
+    /// Whether something set `key` after its row had filled in the default, also to the same value. Values that are built
+    /// anew from their pairs note no such write.
+    pub(super) fn is_default_replaced(&self, key: &str) -> bool {
+        self.replaced.contains(key)
     }
 
     /// Whether the value under `key` is the default that its row filled in, and nothing has set the key since.
@@ -192,7 +210,7 @@ impl DialogFields {
 
     /// The value under `key`, mutably.
     pub fn get_mut(&mut self, key: &str) -> Option<&mut FieldValue> {
-        self.defaulted.remove(key);
+        self.note_replaced(key);
         self.values.get_mut(key)
     }
 

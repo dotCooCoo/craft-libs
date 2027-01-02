@@ -432,11 +432,10 @@ impl<'a> ParamRows<'a> {
                 for (key, kept) in pass.memo.linked.values_mut().flat_map(|linked| &mut linked.keys) {
                     if kept.left == (None, false) && (slot(&before, key) == kept.left || filled.is_defaulted(key)) {
                         kept.left = slot(&filled, key);
+                        kept.defaulted = filled.is_defaulted(key);
                     } else {
                         kept.take_in(&filled, key);
                     }
-                    // Only a mark that the host gave back counts: a host that rebuilds its values loses every mark.
-                    kept.defaulted = before.is_defaulted(key);
                 }
                 let scope = Env::of(ui);
                 // On Windows and Linux, Alt with a row's access key reaches it while the rows are in the top modal
@@ -568,15 +567,15 @@ struct Linked {
 struct LinkedKey {
     start: Slot,
     left: Slot,
-    /// `left` is the default that the key's row filled in, and the host's values mark it as one
-    /// ([`DialogFields::is_defaulted`]). A write of the same value by something else clears the mark.
+    /// `left` is the default that the key's row filled in after the rule took the value away.
     defaulted: bool,
 }
 
 impl LinkedKey {
-    /// Whether `key` still holds in `fields` what the rule left there, and nothing else wrote it since.
+    /// Whether `key` still holds in `fields` what the rule left there. A default that something else has set since does
+    /// not count, also when the value is the same.
     fn stands(&self, fields: &DialogFields, key: &str) -> bool {
-        slot(fields, key) == self.left && (!self.defaulted || fields.is_defaulted(key))
+        slot(fields, key) == self.left && !(self.defaulted && fields.is_default_replaced(key))
     }
 
     /// Takes in what `key` holds in `fields`: when something else wrote it since the rule, a cancel leaves it there.
