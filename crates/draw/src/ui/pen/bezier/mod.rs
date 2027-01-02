@@ -1917,7 +1917,8 @@ fn step(len: usize, at: Option<usize>, forward: bool) -> Option<usize> {
 /// Whether a knot of `after` has an anchor or a handle more than a rounding error away from its place in `before`, or
 /// became smooth or a corner. Both have the same knots.
 fn knots_differ(before: &[EditPath], after: &[EditPath]) -> bool {
-    let knots = |paths: &[EditPath]| -> Vec<Knot> { paths.iter().flat_map(|path| &path.subpaths).flat_map(|sub| sub.knots.iter().copied()).collect() };
+    let knots =
+        |paths: &[EditPath]| -> Vec<Knot> { paths.iter().flat_map(|path| &path.subpaths).flat_map(|sub| sub.knots.iter().copied()).collect() };
     knots(before).iter().zip(&knots(after)).any(|(was, now)| {
         let points = [(was.anchor, now.anchor), (was.in_ctrl, now.in_ctrl), (was.out_ctrl, now.out_ctrl)];
         was.smooth != now.smooth || points.iter().any(|(from, to)| from.distance(*to) > 1e-9)
