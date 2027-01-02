@@ -237,7 +237,7 @@ impl ShellApp for Gallery {
         let edited = ui.ctx().input(|input| input.events.iter().any(is_edit));
         if edited && self.persisted.set(GallerySettings::of(&self.viewer)) {
             // The pass after a change ticks the store, which names when the save is due.
-            ui.ctx().request_repaint();
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
         }
     }
 }

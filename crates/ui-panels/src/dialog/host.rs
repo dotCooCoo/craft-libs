@@ -1267,7 +1267,7 @@ impl DialogHost {
             Some(dialog) => {
                 let answer = dialog.set_json_field(ctx, field, value);
                 if answer.is_ok() {
-                    ctx.request_repaint();
+                    crate::runtime::frame::request_repaint(ctx);
                 }
                 answer
             }
@@ -1297,7 +1297,7 @@ impl DialogHost {
             Some(dialog) => {
                 let answer = dialog.set_json_fields(ctx, fields);
                 if answer.is_ok() {
-                    ctx.request_repaint();
+                    crate::runtime::frame::request_repaint(ctx);
                 }
                 answer
             }
@@ -1310,7 +1310,7 @@ impl DialogHost {
         let Some(dialog) = self.open.iter_mut().find(|dialog| dialog.id() == id) else { return false };
         let done = dialog.reset(ctx);
         if done {
-            ctx.request_repaint();
+            crate::runtime::frame::request_repaint(ctx);
         }
         done
     }
