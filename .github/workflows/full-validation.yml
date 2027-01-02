@@ -14,9 +14,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - name: Get the source
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
       - name: Install cargo-nextest
         run: curl -LsSf https://get.nexte.st/0.9/windows-tar | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
       - name: Tests
