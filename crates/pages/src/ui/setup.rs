@@ -177,21 +177,15 @@ enum PaperChoice {
 #[derive(Clone, Default)]
 struct CustomSize(bool);
 
-/// The orientation, the width, the height and the margins as the dialog's last click on an orientation left them. A swapped
-/// size does not tell whether the margins turned with the page where the margins look the same either way.
+/// The orientation that a click in the dialog turned the page to in this pass or the last one. The size and the margins do
+/// not always tell of a turn: another control can change them in the same frame, and equal margins look the same either way.
 #[derive(Clone, Default, PartialEq)]
-struct Turned(Option<(Orientation, f64, f64, Margins)>);
+struct Turned(Option<Orientation>);
 
 impl Turned {
-    /// The values of `setup` that a turn of the page changes.
-    fn of(setup: &PageSetup) -> Self {
-        Turned(Some((setup.orientation, setup.width, setup.height, setup.margins)))
-    }
-
-    /// Whether the dialog's own orientation control turned the page to the one of `setup`. Mirrored margins and the other
-    /// values that a turn leaves alone do not count.
+    /// Whether the dialog's own orientation control turned the page to the orientation of `setup`.
     fn gave(form: &mut FormCx<'_, '_>, setup: &PageSetup) -> bool {
-        *form.memory::<Turned>() == Turned::of(setup)
+        form.memory::<Turned>().0 == Some(setup.orientation)
     }
 }
 
@@ -247,14 +241,16 @@ fn apply(form: &mut FormCx<'_, '_>, key: &'static str, setup: &mut PageSetup, fi
 /// other control turned the page, the size and the margins of `start` are turned the same way. In every other case the
 /// orientation follows the merged size.
 ///
-/// A size that only changed its sides is no turn: the margins then stay in their places. Where the margins of `left` are
-/// the same turned and unturned, `turned_here` tells that the dialog's own control turned the page.
+/// A size that only changed its sides is no turn: the margins then stay in their places. `turned_here` tells that the
+/// dialog's own control turned the page. Without it, a turn shows in the size and the margins of `now`, which are then the
+/// ones of `left` turned, and equal margins do not show one.
 fn merged(start: &PageSetup, left: &PageSetup, now: &PageSetup, turned_here: bool) -> PageSetup {
     let (mut start, mut left, mut next) = (start.clone(), left.clone(), now.clone());
     if left.orientation != now.orientation {
         let mut turned = left.clone();
         turned.set_orientation(now.orientation);
-        if turned.width == now.width && turned.height == now.height && turned.margins == now.margins {
+        let is_turn = turned.width == now.width && turned.height == now.height && turned.margins == now.margins;
+        if turned_here || is_turn {
             let margins = start.margins;
             start.set_orientation(now.orientation);
             if left.margins == turned.margins && !turned_here {
@@ -374,7 +370,7 @@ impl Rows<'_> {
             *form.memory::<Turned>() = match group.output.value().copied() {
                 Some(orientation) => {
                     setup.set_orientation(orientation);
-                    Turned::of(setup)
+                    Turned(Some(orientation))
                 }
                 None => Turned::default(),
             };
