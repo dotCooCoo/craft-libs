@@ -65,14 +65,14 @@ const SEAT_RELEASE_SINCE: u32 = 5;
 const INPUT_RELEASE_SINCE: u32 = 3;
 /// `wl_data_device_manager` version where `wl_data_device.release` exists.
 const DATA_DEVICE_RELEASE_SINCE: u32 = 2;
-/// Startup roundtrip deadline while attaching a Wayland display or binding globals.
-const STARTUP_WAIT: Duration = Duration::from_secs(2);
+/// Startup roundtrip deadline while attaching a Wayland display or binding globals, a minute in unit tests.
+const STARTUP_WAIT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 2 });
 /// Maximum poll interval while idle.
 const IDLE_POLL: Timespec = Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
-/// Total deadline for reading the owner mark in [`WaylandClipboard::owns`].
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
-/// Deadline for serving one outgoing `wl_data_source.send` pipe.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Total deadline for reading the owner mark in [`WaylandClipboard::owns`], a minute in unit tests.
+const READ_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 5 });
+/// Deadline for serving one outgoing `wl_data_source.send` pipe, a minute in unit tests.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 5 });
 /// Bounded wait for the `wl_display.sync` echo after `set_selection`. The compositor of a unit test shares a busy machine
 /// with the other tests, so it gets a minute.
 const WRITE_SYNC_WAIT: Duration = Duration::from_millis(if cfg!(test) { 60_000 } else { 250 });
@@ -1583,7 +1583,8 @@ mod tests {
 
         #[derive(Clone, Default)]
         pub(super) struct Shared {
-            pub(super) received_from_client: Arc<Mutex<OfferItems>>,
+            /// Gets the formats and bytes of each copy of the client, once its pipes are read to the end.
+            pub(super) received_from_client: Option<Sender<OfferItems>>,
             pub(super) client_set_selection_count: Arc<Mutex<usize>>,
             pub(super) external_offer: Arc<Mutex<OfferItems>>,
             pub(super) destroyed: Arc<Mutex<Vec<&'static str>>>,
@@ -1826,7 +1827,7 @@ mod tests {
                                     captured.push((mime.clone(), r));
                                 }
                             }
-                            let sink = Arc::clone(&state.shared.received_from_client);
+                            let sink = state.shared.received_from_client.clone();
                             std::thread::spawn(move || {
                                 use std::io::Read;
                                 let mut results = Vec::new();
@@ -1836,7 +1837,9 @@ mod tests {
                                     let _ = file.read_to_end(&mut bytes);
                                     results.push((mime, bytes));
                                 }
-                                *sink.lock().unwrap_or_else(PoisonError::into_inner) = results;
+                                if let Some(sink) = sink {
+                                    let _ = sink.send(results);
+                                }
                             });
                             if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(dh, 1, Vec::new()) {
                                 device.data_offer(&offer);
@@ -2150,7 +2153,7 @@ mod tests {
     struct TestWindow {
         connection: Connection,
         _surface: WlSurface,
-        queue: Mutex<(EventQueue<ClientGlobals>, ClientGlobals)>,
+        queue: Arc<Mutex<(EventQueue<ClientGlobals>, ClientGlobals)>>,
     }
 
     impl TestWindow {
@@ -2163,13 +2166,46 @@ mod tests {
             queue.roundtrip(&mut globals).unwrap();
             let surface = globals.compositor.as_ref().unwrap().create_surface(&qh, ());
             queue.roundtrip(&mut globals).unwrap();
-            Self { connection, _surface: surface, queue: Mutex::new((queue, globals)) }
+            Self { connection, _surface: surface, queue: Arc::new(Mutex::new((queue, globals))) }
         }
 
+        /// Returns once the compositor has answered every request sent before.
         fn roundtrip(&self) {
-            let mut guard = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            let (queue, globals) = &mut *guard;
-            queue.roundtrip(globals).unwrap();
+            self.roundtrip_past(|| true);
+        }
+
+        /// Raises `flag` of [`server::Shared`]. On return the compositor has sent the events for it, and the next
+        /// command of the clipboard handles them first.
+        fn raise(&self, flag: &Arc<AtomicBool>) {
+            flag.store(true, Ordering::SeqCst);
+            let flag = Arc::clone(flag);
+            self.roundtrip_past(move || !flag.load(Ordering::SeqCst));
+        }
+
+        /// Fills `slot` of [`server::Shared`], with the same promise as [`raise`](Self::raise).
+        fn hand_over<T: Send + 'static>(&self, slot: &Arc<Mutex<Option<T>>>, value: T) {
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
+            let slot = Arc::clone(slot);
+            self.roundtrip_past(move || slot.lock().unwrap_or_else(PoisonError::into_inner).is_none());
+        }
+
+        /// Makes round trips until the compositor has `taken` what it was given, and one more. The compositor sends the
+        /// events for it before it answers that last one. The round trips run on a thread of their own, so a compositor
+        /// that does not answer fails the test after [`HANG_GUARD`]. One that has ended fails it at once.
+        fn roundtrip_past(&self, taken: impl Fn() -> bool + Send + 'static) {
+            let queue = Arc::clone(&self.queue);
+            let (done, answered) = mpsc::channel();
+            let trips = std::thread::spawn(move || {
+                let mut guard = queue.lock().unwrap_or_else(PoisonError::into_inner);
+                let (queue, globals) = &mut *guard;
+                while !taken() {
+                    queue.roundtrip(globals).unwrap();
+                }
+                queue.roundtrip(globals).unwrap();
+                let _ = done.send(());
+            });
+            answered.recv_timeout(HANG_GUARD).expect("the compositor answered the round trips");
+            trips.join().unwrap();
         }
     }
 
@@ -2185,7 +2221,8 @@ mod tests {
     #[test]
     fn reads_external_offer_writes_multi_mime_checks_ownership_and_stops_cleanly() {
         let (server_end, client_end) = UnixStream::pair().unwrap();
-        let shared = server::Shared::default();
+        let (sent, received) = mpsc::channel();
+        let shared = server::Shared { received_from_client: Some(sent), ..Default::default() };
         *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = vec![
             ("text/plain;charset=utf-8".to_owned(), b"from compositor".to_vec()),
             ("TEXT/HTML".to_owned(), b"<b>uppercase offer</b>".to_vec()),
@@ -2224,28 +2261,13 @@ mod tests {
         assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"other").unwrap(), Some(false));
         assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"hello wayland".to_vec()));
 
-        // Wait briefly for the server's pipe-reader thread to finish draining all offered MIMEs.
-        for _ in 0..100 {
-            if shared.received_from_client.lock().unwrap_or_else(PoisonError::into_inner).len() == 3 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let captured = shared.received_from_client.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let captured = received.recv_timeout(HANG_GUARD).expect("the server read every offered type");
         assert_eq!(captured.len(), 3, "{captured:?}");
         assert!(captured.iter().any(|(m, d)| m == "text/html" && d == large_html.as_bytes()));
 
         // External selection replaces ours and flips ownership back to false.
-        *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(vec![("text/plain;charset=utf-8".to_owned(), b"external again".to_vec())]);
-        for _ in 0..100 {
-            if clip.formats().unwrap() == ["text/plain;charset=utf-8"]
-                && clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap() == Some(false)
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        window.hand_over(&shared.push_external, vec![("text/plain;charset=utf-8".to_owned(), b"external again".to_vec())]);
+        assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8"]);
         assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"external again".to_vec()));
         assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false));
 
@@ -2462,23 +2484,17 @@ mod tests {
         *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = vec![(mime.to_owned(), b"before".to_vec())];
         let stop = Arc::new(AtomicBool::new(false));
         let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
-        let clip = WaylandClipboard::start("test-same-formats", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+        let window = Arc::new(TestWindow::connect(client_end));
+        let clip = WaylandClipboard::start("test-same-formats", Arc::clone(&window)).unwrap().unwrap();
 
         let attempted = clip.write(vec![(mime.to_owned(), b"local".to_vec()), (marker.to_owned(), b"token".to_vec())]);
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(vec![(mime.to_owned(), b"external".to_vec()), (marker.to_owned(), b"theirs".to_vec())]);
         let replaced = destroyed.recv_timeout(HANG_GUARD);
         let focused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-        shared.send_leave.store(true, Ordering::SeqCst);
         // The read stops returning the other program's bytes once the client has the leave.
-        let mut unfocused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-        for _ in 0..100 {
-            if unfocused != focused {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-            unfocused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-        }
+        window.raise(&shared.send_leave);
+        let unfocused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         let token = clip.read(marker, 1024, Instant::now() + READ_TIMEOUT);
         let owns = clip.owns(marker, b"token");
         let formats = clip.formats();
@@ -2508,31 +2524,19 @@ mod tests {
             let marker = "application/x-craft-clipboard-owner";
             let stop = Arc::new(AtomicBool::new(false));
             let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
-            let clip = WaylandClipboard::start("test-refocus-echo", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+            let window = Arc::new(TestWindow::connect(client_end));
+            let clip = WaylandClipboard::start("test-refocus-echo", Arc::clone(&window)).unwrap().unwrap();
 
             clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
-            shared.send_leave.store(true, Ordering::SeqCst);
             // The enter must follow the leave on the wire.
-            for _ in 0..100 {
-                if !shared.send_leave.load(Ordering::SeqCst) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            window.raise(&shared.send_leave);
             let mut unfocused = Vec::new();
             for _ in 0..2 {
                 shared.send_enter.store(true, Ordering::SeqCst);
                 let echoed = destroyed.recv_timeout(HANG_GUARD).is_ok();
-                shared.send_leave.store(true, Ordering::SeqCst);
                 // While focused, the read goes through the compositor, whose offer here carries no bytes.
-                let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-                for _ in 0..100 {
-                    if read != Ok(Some(Vec::new())) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                    read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-                }
+                window.raise(&shared.send_leave);
+                let read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 unfocused.push((echoed, read, clip.owns(marker, b"token")));
                 // One wait for an echo that never comes is enough. The comparison below fails.
                 if !echoed {
@@ -2561,7 +2565,8 @@ mod tests {
             let external = b"external".to_vec();
             let stop = Arc::new(AtomicBool::new(false));
             let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
-            let clip = WaylandClipboard::start("test-replaced-copy", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+            let window = Arc::new(TestWindow::connect(client_end));
+            let clip = WaylandClipboard::start("test-replaced-copy", Arc::clone(&window)).unwrap().unwrap();
 
             clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
             *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -2576,16 +2581,9 @@ mod tests {
                     shared.send_enter.store(true, Ordering::SeqCst);
                     offered_again = destroyed.recv_timeout(HANG_GUARD).is_ok();
                 }
-                shared.send_leave.store(true, Ordering::SeqCst);
                 // The read stops returning the other program's bytes once the client has the leave.
-                let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-                for _ in 0..100 {
-                    if read != Ok(Some(external.clone())) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                    read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-                }
+                window.raise(&shared.send_leave);
+                let read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 unfocused.push((refocus, offered_again, read, clip.read(marker, 1024, Instant::now() + READ_TIMEOUT), clip.owns(marker, b"token")));
             }
             drop(clip);
@@ -2624,41 +2622,21 @@ mod tests {
         let clip = WaylandClipboard::start("test-plain-refocus", Arc::clone(&window)).unwrap().unwrap();
 
         clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
-        shared.send_leave.store(true, Ordering::SeqCst);
         // The enter must follow the leave on the wire.
-        for _ in 0..100 {
-            if !shared.send_leave.load(Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        shared.send_enter.store(true, Ordering::SeqCst);
-        for _ in 0..100 {
-            if !shared.send_enter.load(Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        window.raise(&shared.send_leave);
         // The other program's selection must come after everything the client sent on that enter has been
-        // answered: the window's round trip delivers the enter, the clipboard command handles it, and the second
-        // round trip comes back after any request the clipboard sent while handling it.
-        window.roundtrip();
+        // answered: the clipboard command handles the enter, and the round trip comes back after any request the
+        // clipboard sent while handling it.
+        window.raise(&shared.send_enter);
         let _ = clip.formats();
         window.roundtrip();
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())]);
         let replaced = destroyed.recv_timeout(HANG_GUARD).is_ok();
         let focused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-        shared.send_leave.store(true, Ordering::SeqCst);
         // The read stops returning the other program's bytes once the client has the leave.
-        let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-        for _ in 0..100 {
-            if read != Ok(Some(external.clone())) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-            read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-        }
+        window.raise(&shared.send_leave);
+        let read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         let token = clip.read(marker, 1024, Instant::now() + READ_TIMEOUT);
         let owns = clip.owns(marker, b"token");
         drop(clip);
@@ -2699,26 +2677,13 @@ mod tests {
                 // Whatever the writes replaced is destroyed before the refocus.
                 window.roundtrip();
                 while destroyed.try_recv().is_ok() {}
-                shared.send_leave.store(true, Ordering::SeqCst);
                 // The enter must follow the leave on the wire.
-                for _ in 0..100 {
-                    if !shared.send_leave.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                window.raise(&shared.send_leave);
                 shared.send_enter.store(true, Ordering::SeqCst);
                 let echoed = destroyed.recv_timeout(HANG_GUARD).is_ok();
-                shared.send_leave.store(true, Ordering::SeqCst);
                 // While focused, the read goes through the compositor, whose offer here carries no bytes.
-                let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-                for _ in 0..100 {
-                    if read != Ok(Some(Vec::new())) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                    read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
-                }
+                window.raise(&shared.send_leave);
+                let read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 let formats = clip.formats().map(|formats| formats.len());
                 let outcome = (order, count, written, echoed, read, clip.owns(marker, b"token"), clip.owns(marker, b"before"), formats);
                 drop(clip);
@@ -2805,26 +2770,18 @@ mod tests {
         let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
         let window = Arc::new(TestWindow::connect(client_end));
 
-        let clip = WaylandClipboard::start("test-kb-leave", window).unwrap().unwrap();
+        let clip = WaylandClipboard::start("test-kb-leave", Arc::clone(&window)).unwrap().unwrap();
         clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"focused".to_vec())]).unwrap();
 
-        shared.send_leave.store(true, Ordering::SeqCst);
-        let mut saw_unavailable = false;
-        for _ in 0..100 {
-            match clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"unfocused".to_vec())]) {
-                Err(WriteError::Unavailable) => {
-                    saw_unavailable = true;
-                    break;
-                }
-                Ok(()) => std::thread::sleep(Duration::from_millis(10)),
-                Err(other) => panic!("unexpected error: {other}"),
-            }
+        window.raise(&shared.send_leave);
+        for text in [b"unfocused".to_vec(), b"still unfocused".to_vec()] {
+            assert_eq!(clip.write(vec![("text/plain;charset=utf-8".to_owned(), text)]), Err(WriteError::Unavailable));
         }
-        assert!(saw_unavailable, "expected Unavailable once wl_keyboard.leave is processed");
-        let after_leave = *shared.client_set_selection_count.lock().unwrap_or_else(PoisonError::into_inner);
-        assert_eq!(clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"still unfocused".to_vec())]), Err(WriteError::Unavailable));
         assert_eq!(clip.write(Vec::new()), Err(WriteError::Unavailable));
-        assert_eq!(*shared.client_set_selection_count.lock().unwrap_or_else(PoisonError::into_inner), after_leave);
+        // The round trip comes back after any selection that a refused write sent.
+        window.roundtrip();
+        let selections = *shared.client_set_selection_count.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(selections, 1, "only the write with the focus reached the compositor");
 
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
@@ -2840,32 +2797,16 @@ mod tests {
         let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
         let window = Arc::new(TestWindow::connect(client_end));
 
-        let clip = WaylandClipboard::start("test-leave-offer", window).unwrap().unwrap();
+        let clip = WaylandClipboard::start("test-leave-offer", Arc::clone(&window)).unwrap().unwrap();
         assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8"]);
         assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"still valid".to_vec()));
 
-        shared.send_leave.store(true, Ordering::SeqCst);
-        let mut saw_empty = false;
-        for _ in 0..100 {
-            if clip.formats().unwrap().is_empty() {
-                saw_empty = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(saw_empty, "expected formats to become empty after wl_keyboard.leave");
+        window.raise(&shared.send_leave);
+        assert_eq!(clip.formats().unwrap(), Vec::<String>::new(), "no formats after wl_keyboard.leave");
         assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), None);
 
-        shared.send_enter.store(true, Ordering::SeqCst);
-        let mut restored = false;
-        for _ in 0..100 {
-            if clip.formats().unwrap() == ["text/plain;charset=utf-8"] {
-                restored = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(restored, "expected offer to be preserved across wl_keyboard.enter without a new selection");
+        window.raise(&shared.send_enter);
+        assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8"], "wl_keyboard.enter brings the offer back without a new selection");
         assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"still valid".to_vec()));
 
         stop.store(true, Ordering::SeqCst);
@@ -2881,7 +2822,7 @@ mod tests {
             let server_thread = server::start_with_config(server_end, 5, Some(3), 2, shared.clone(), Arc::clone(&stop));
             let window = Arc::new(TestWindow::connect(client_end));
 
-            let clip = WaylandClipboard::start("test-seat-source", window).unwrap().unwrap();
+            let clip = WaylandClipboard::start("test-seat-source", Arc::clone(&window)).unwrap().unwrap();
             clip.write(vec![
                 ("text/plain;charset=utf-8".to_owned(), b"seat1-own".to_vec()),
                 ("text/html".to_owned(), b"<b>seat1</b>".to_vec()),
@@ -2895,17 +2836,8 @@ mod tests {
                 "selection {order:?} the enter"
             );
 
-            *shared.switch_to_seat2.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some(vec![("text/plain;charset=utf-8".to_owned(), b"seat2-external".to_vec())]);
-            let mut switched = false;
-            for _ in 0..100 {
-                if clip.formats().unwrap() == ["text/plain;charset=utf-8"] {
-                    switched = true;
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            assert!(switched, "selection {order:?} the enter: expected active seat switch to expose seat 2's external offer");
+            window.hand_over(&shared.switch_to_seat2, vec![("text/plain;charset=utf-8".to_owned(), b"seat2-external".to_vec())]);
+            assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8"], "selection {order:?} the enter: the offer of seat 2");
             assert_eq!(
                 clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(),
                 Some(b"seat2-external".to_vec()),

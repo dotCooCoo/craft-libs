@@ -12,8 +12,8 @@ use rustix::io::Errno;
 const READ_CHUNK: usize = 64 * 1024;
 /// Poll interval while transfers or syncs are active.
 pub(crate) const ACTIVE_POLL: Timespec = Timespec { tv_sec: 0, tv_nsec: 20_000_000 };
-/// Idle stall deadline when a peer stops sending on an offer pipe.
-pub const READ_STALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Idle stall deadline when a peer stops sending on an offer pipe, a minute in this crate's unit tests.
+pub const READ_STALL_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 2 });
 
 /// Why reading a MIME payload from the Wayland clipboard failed.
 #[derive(Clone, Debug, PartialEq, Eq)]

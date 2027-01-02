@@ -230,6 +230,14 @@ fn is_closed(reader: &mut impl BufRead) -> bool {
     }
 }
 
+/// Whether the server closed the connection when it refused the line before: a request sent now gets no answer. A server
+/// that still reads answers it, so the end of the idle timeout does not count as the close.
+fn is_closed_to_a_request(stream: &mut TcpStream, reader: &mut impl BufRead) -> bool {
+    // The server may already have closed.
+    let _ = stream.write_all(format!("{}\n", json!({"id": 9, "method": "test.after"})).as_bytes());
+    is_closed(reader)
+}
+
 /// A reader whose every read fails with the given error kind.
 struct Failing(std::io::ErrorKind);
 
@@ -438,7 +446,7 @@ fn an_over_long_request_is_refused_and_closes_the_connection() {
     let reply = read_json(&mut reader).expect("a reply");
     assert_eq!(reply["ok"], false);
     assert!(reply["error"].as_str().expect("an error").starts_with("request exceeds"), "{reply}");
-    assert!(read_json(&mut reader).is_none(), "the connection is closed");
+    assert!(is_closed_to_a_request(&mut stream, &mut reader), "the connection is closed");
     assert!(rx.try_recv().is_err());
 }
 
@@ -450,7 +458,7 @@ fn a_request_at_the_apps_cap_is_served_and_one_past_it_is_refused() {
         server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), ServerLimits::default().max_request(cap))
             .expect("started");
     let handler = std::thread::spawn(move || {
-        let req = rx.recv_timeout(Duration::from_secs(5)).expect("the request at the cap reaches the app");
+        let req = rx.recv_timeout(HANG).expect("the request at the cap reaches the app");
         assert_eq!(req.method, "test.boundary");
         req.reply.send(json!({"ok": true, "result": req.params})).expect("replied");
         rx
@@ -475,17 +483,17 @@ fn a_request_at_the_apps_cap_is_served_and_one_past_it_is_refused() {
     let refused = read_json(&mut reader).expect("a refusal");
     assert_eq!(refused["ok"], false);
     assert!(refused["error"].as_str().is_some_and(|error| error.contains(&cap.to_string())), "{refused}");
-    assert!(is_closed(&mut reader), "a request over the app cap closes the connection");
+    assert!(is_closed_to_a_request(&mut stream, &mut reader), "a request over the app cap closes the connection");
 
     let mut unauthenticated = TcpStream::connect(server.addr).expect("connected");
-    unauthenticated.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    unauthenticated.set_read_timeout(Some(HANG)).expect("timeout");
     let mut reader = BufReader::new(unauthenticated.try_clone().expect("cloned"));
     unauthenticated.write_all(request_line(MAX_REQUEST_BYTES + 1).as_bytes()).expect("pre-auth request written");
     let refused = read_json(&mut reader).expect("the pre-authentication cap still applies");
     assert_eq!(refused["ok"], false);
     assert!(refused["error"].as_str().is_some_and(|error| error.contains(&MAX_REQUEST_BYTES.to_string())), "{refused}");
-    assert!(is_closed(&mut reader));
-    assert!(rx.try_recv().is_err(), "neither oversized line was dispatched");
+    assert!(is_closed_to_a_request(&mut unauthenticated, &mut reader), "a request over the fixed cap closes the connection");
+    assert!(rx.try_recv().is_err(), "neither oversized line was dispatched, nor a request after one");
 }
 
 /// A request no frame picks up within the pickup deadline is answered at once with the reason and withdrawn, so a frame

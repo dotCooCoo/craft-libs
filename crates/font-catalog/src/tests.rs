@@ -597,14 +597,14 @@ fn installed_and_removed_fonts_are_seen_without_a_restart() {
         let _ = tx.send((c.family("New Face"), c.family("Later")));
     });
     write(&root.join("usr/share/fonts/test/new/NewFace.otf"), font(&spec("New Face", "Regular", 400)));
-    assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (Some("New Face".into()), None));
+    assert_eq!(rx.recv_timeout(PATIENCE).unwrap(), (Some("New Face".into()), None));
     assert!(cat.generation() > generation);
     // A font store install, then a removal.
     write(&root.join("home/.local/share/craft-fonts/Later.ttf"), font(&spec("Later", "Regular", 400)));
-    assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (Some("New Face".into()), Some("Later".into())));
+    assert_eq!(rx.recv_timeout(PATIENCE).unwrap(), (Some("New Face".into()), Some("Later".into())));
     assert_eq!(cat.styles("Later")[0].source, Source::Store);
     std::fs::remove_file(root.join("usr/share/fonts/test/new/NewFace.otf")).unwrap();
-    assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (None, Some("Later".into())));
+    assert_eq!(rx.recv_timeout(PATIENCE).unwrap(), (None, Some("Later".into())));
 }
 
 /// On Windows a font registered from a folder no scan has read is a change, also for an app that lists the font
@@ -1781,7 +1781,7 @@ fn a_font_store_install_shows_in_the_change_list() {
     let refresh = Arc::new(app::Refresh::new(Arc::clone(&cat), Duration::MAX, Some(on_change)));
     refresh.watch_store(Duration::from_millis(20));
     let wait_for = |since: u64, added: &[&str], removed: &[&str], changed: &[&str]| loop {
-        rx.recv_timeout(Duration::from_secs(10)).expect("a store change wakes the app");
+        rx.recv_timeout(PATIENCE).expect("a store change wakes the app");
         let c = cat.changes_since(since);
         if c.added == added && c.removed == removed && c.changed == changed {
             return c.generation;
@@ -2606,7 +2606,7 @@ fn the_scan_skips_fifos_and_link_loops() {
         cat.set_app_dirs(vec![scan_dir]);
         let _ = tx.send(cat.families().iter().any(|f| f == "Real Face"));
     });
-    let found = rx.recv_timeout(Duration::from_secs(30)).expect("the scan hung");
+    let found = rx.recv_timeout(PATIENCE).expect("the scan hung");
     assert!(found, "the real font beside them was found");
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
@@ -3199,7 +3199,7 @@ fn adding_fonts_does_not_wait_for_the_installed_fonts() {
     let bold = cat.add_bytes(font(&spec("Test Sans", "Bold", 700)), Source::Bundled, &Limits::default()).unwrap();
     assert!(!cat.is_ready(), "adding started no scan");
     cat.scan_in_background();
-    scan_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    scan_entered.recv_timeout(PATIENCE).unwrap();
     let adding = Arc::clone(&cat);
     let (added, add_returned) = mpsc::channel();
     std::thread::spawn(move || {
@@ -3207,7 +3207,7 @@ fn adding_fonts_does_not_wait_for_the_installed_fonts() {
     });
     // The scan cannot end before `release` sends, so an add that returns now did not wait for it. The limit only stops a
     // test whose add waits.
-    let returned = add_returned.recv_timeout(Duration::from_secs(10));
+    let returned = add_returned.recv_timeout(PATIENCE);
     release.send(()).unwrap();
     // Later scans (the rescans below) go straight through.
     drop(release);
@@ -3240,13 +3240,13 @@ fn notify_when_ready_fires_once_scan_completes_and_immediately_afterward() {
         let _ = woke_tx.send(1u32);
     });
     let handle = cat.start_background_scan().expect("starts scan");
-    scan_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    scan_entered.recv_timeout(PATIENCE).unwrap();
     assert!(woke_rx.try_recv().is_err(), "callback waits until scan completes");
 
     release.send(()).unwrap();
     drop(release);
     handle.join().unwrap();
-    assert_eq!(woke_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+    assert_eq!(woke_rx.recv_timeout(PATIENCE).unwrap(), 1);
 
     let immediate = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&immediate);

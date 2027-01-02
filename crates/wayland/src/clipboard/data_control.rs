@@ -483,7 +483,8 @@ mod wire_tests {
                 }
             });
             let conn = Connection::from_socket(client).unwrap();
-            let result = read_connection(&conn, MIME, MARKER, 64, Instant::now() + Duration::from_secs(2));
+            // The limit only ends a test whose compositor does not answer.
+            let result = read_connection(&conn, MIME, MARKER, 64, Instant::now() + Duration::from_secs(60));
             stop.store(true, Ordering::Relaxed);
             worker.join().unwrap();
             assert_eq!(result.unwrap(), if replace { None } else { Some(b"original".to_vec()) });
