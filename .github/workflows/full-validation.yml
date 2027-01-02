@@ -22,6 +22,3 @@ jobs:
           git log -1 --format='%H %s'
       - name: Parts of GDI's font list
         run: cargo run --release -p craft-font-os-windows --example gdi_parts
-      - name: Times of a launch
-        if: ${{ !cancelled() }}
-        run: cargo run --release -p craft-font-catalog --example launch_time

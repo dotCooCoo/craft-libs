@@ -28,7 +28,7 @@ mod parts {
     };
     use windows::core::{BOOL, HSTRING, Interface};
 
-    const MODES: [&str; 4] = ["none", "all", "grouped", "design"];
+    const MODES: [&str; 1] = ["design"];
 
     /// A font as GDI lists it: its full name, and its metrics without the character set.
     type Looks = ([u16; 64], [i64; 18]);
@@ -154,9 +154,8 @@ mod parts {
                 let mut picked: BTreeMap<String, usize> = BTreeMap::new();
                 for e in &group {
                     with_font(dc, &e.0, || {
-                        let path = face_file(&interop, dc);
-                        let file = path.as_ref().and_then(|p| p.file_name()).map_or("none".into(), |f| f.to_string_lossy().into_owned());
-                        *picked.entry(file).or_default() += 1;
+                        let path = face_file(&interop, dc).map_or("none".into(), |p| p.to_string_lossy().into_owned());
+                        *picked.entry(path).or_default() += 1;
                     });
                 }
                 println!(
@@ -168,16 +167,10 @@ mod parts {
                     looks.len()
                 );
             }
-            for check in [false, true] {
-                let set = font_set(&factory, check);
-                let names = set_names(&set);
-                let with: BTreeMap<(i32, bool), usize> =
-                    names.iter().filter(|(n, _)| text(&n.0) == family).map(|(n, count)| ((n.1, n.2), *count)).collect();
-                // SAFETY: a count of the set's fonts, and numbers below it.
-                let has = (0..unsafe { set.GetFontCount() })
-                    .filter_map(|i| path_of(&unsafe { set.GetFontFaceReference(i).ok()?.GetFontFile().ok()? }))
-                    .any(|p| p.file_name().is_some_and(|f| f == file));
-                println!("   DirectWrite, check {check}: {with:?} for {family}, it has {file}: {has}");
+            look(&factory, &[false, true, false, true], family, file);
+            for first in ["false", "true"] {
+                let out = Command::new(std::env::current_exe().unwrap()).args(["look", family, file, first]).output().unwrap();
+                print!("   a new process:\n{}", String::from_utf8_lossy(&out.stdout));
             }
         };
         show("nothing loaded", "Tahoma", "tahoma.ttf");
@@ -207,12 +200,39 @@ mod parts {
         show("all unloaded", "Tahoma", "tahoma.ttf");
     }
 
+    /// What DirectWrite's set has for a family and a file, asked once for each of `checks`, and how long each answer took.
+    fn look(factory: &IDWriteFactory3, checks: &[bool], family: &str, file: &str) {
+        for &check in checks {
+            let start = Instant::now();
+            let set = font_set(factory, check);
+            // SAFETY: a count of the set's fonts.
+            let count = unsafe { set.GetFontCount() };
+            let took = start.elapsed().as_secs_f64() * 1000.0;
+            let names = set_names(&set);
+            let with: BTreeMap<(i32, bool), usize> =
+                names.iter().filter(|(n, _)| text(&n.0) == family).map(|(n, count)| ((n.1, n.2), *count)).collect();
+            let at: BTreeSet<String> = (0..count)
+                // SAFETY: the number is below the set's count.
+                .filter_map(|i| path_of(&unsafe { set.GetFontFaceReference(i).ok()?.GetFontFile().ok()? }))
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|p| p.to_lowercase().ends_with(&file.to_lowercase()))
+                .collect();
+            println!("   DirectWrite, check {check} ({took:.1} ms): {count} fonts, {with:?} for {family}, {file} at {at:?}");
+        }
+    }
+
     pub fn main() {
-        if let Some(mode) = std::env::args().nth(1) {
-            if mode == "same-name" {
-                same_name()
-            } else {
-                child(&mode)
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if let Some(mode) = args.first() {
+            match mode.as_str() {
+                "same-name" => same_name(),
+                "look" => {
+                    // SAFETY: a DirectWrite call checked for failure.
+                    let factory: IDWriteFactory3 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap() };
+                    let first = args[3] == "true";
+                    look(&factory, &[first, !first, first], &args[1], &args[2]);
+                }
+                _ => child(mode),
             }
             return;
         }
