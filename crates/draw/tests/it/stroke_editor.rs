@@ -88,8 +88,9 @@ enum End {
 /// the field does not put its own number into the new pattern.
 #[trial]
 fn a_line_style_picked_while_a_dash_field_is_canceled_keeps_its_pattern() {
-    let start = StrokeStyle { dashes: vec![4.0, 2.0], dash_offset: 1.0, ..StrokeStyle::default() };
-    let fields = ["Dash 1", "Gap 1", "Dash offset"];
+    // No number is the one that the Dotted pattern has in its place.
+    let start = StrokeStyle { dashes: vec![4.0, 3.0], dash_offset: 1.0, ..StrokeStyle::default() };
+    let fields =["Dash 1", "Gap 1", "Dash offset"];
     // The click on a preset moves the focus to the list, which ends typing with a commit. So Escape ends a drag there. A
     // gap that is left empty ends the pattern and is no cancel. The check of a dashed stroke makes it solid.
     for (pick, left, end, labels) in [
