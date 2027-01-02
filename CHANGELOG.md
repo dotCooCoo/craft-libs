@@ -8,7 +8,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `zune-jpeg` is now at least 0.5.19, also for the lossy tiles of a DNG file. It reads files that 0.5.15 read in other
   colors or refused: a file with a scan for each component and fewer samples of the color differences, a CMYK file whose
-  inks have different numbers of samples, and a file whose Adobe marker says that its components are red, green and blue.
+  inks have different numbers of samples, and a file whose APP14 marker says that its components are red, green and blue.
 - `decode_jpeg_inks` and `validate_jpeg_rgba8` accept the CMYK files whose black has more samples than the other inks.
   Before, `decode_jpeg_inks` refused some of them, and so did `validate_jpeg_rgba8` in a build where a panic ends the
   program.
