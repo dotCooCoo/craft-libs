@@ -528,6 +528,7 @@ fn a_paste_while_a_searchable_list_opens_acts_in_its_search_field() {
             for at in 0..=3 {
                 let case = format!("{os:?}, Shift: {shift}, {at} events with the opener");
                 let bed = Palette::new(os, Control::Searchable);
+                bed.windows.child_modifiers_as_sent();
                 bed.key(Key::Tab, Modifiers::NONE);
                 let paste = [Event::ModifiersChanged(chord), Event::Paste("arial".into()), Event::ModifiersChanged(Modifiers::NONE)];
                 let (with_opener, after) = paste.split_at(at);
@@ -588,6 +589,7 @@ fn a_requested_paste_behind_an_opening_key_goes_to_the_command_that_asked() {
 fn a_paste_for_a_list_that_goes_away_runs_the_command_of_its_chord() {
     for os in EVERY_OS {
         let bed = Palette::new(os, Control::Searchable);
+        bed.windows.child_modifiers_as_sent();
         bed.key(Key::Tab, Modifiers::NONE);
         let chord = Mods { cmd: true, shift: true, ..Mods::NONE }.to_egui(os);
         let opener = [key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE), Event::ModifiersChanged(chord)];

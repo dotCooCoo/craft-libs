@@ -820,15 +820,17 @@ fn a_pinch_with_two_finger_translation_pans_the_zoomed_page_once() {
         fixture.idle(4);
         let idle = state.borrow().offset;
         assert!((idle.0 - offset.0).abs() < 0.1 && (idle.1 - offset.1).abs() < 0.1, "idle frames must not reapply the pan");
-        (zoom, offset)
+        (zoom / before, offset)
     };
 
     let pan = vec2(30.0, -24.0);
-    let (plain_zoom, plain) = run(egui::Vec2::ZERO);
-    let (mixed_zoom, mixed) = run(pan);
-    assert!((plain_zoom - mixed_zoom).abs() < 1e-9, "the two samples have the same pinch");
-    assert!((plain.0 - mixed.0 - f64::from(pan.x)).abs() < 0.1, "horizontal pan: {plain:?} vs {mixed:?}");
-    assert!((plain.1 - mixed.1 - f64::from(pan.y)).abs() < 0.1, "vertical pan: {plain:?} vs {mixed:?}");
+    let (plain_scale, plain) = run(egui::Vec2::ZERO);
+    let (mixed_scale, mixed) = run(pan);
+    assert!((plain_scale - mixed_scale).abs() < 1e-9, "the two samples have the same pinch");
+    // The point of the page between the fingers stays between them, so the page moves by their way at its new scale.
+    let moved = (f64::from(pan.x) * mixed_scale, f64::from(pan.y) * mixed_scale);
+    assert!((plain.0 - mixed.0 - moved.0).abs() < 0.1, "horizontal pan: {plain:?} vs {mixed:?}");
+    assert!((plain.1 - mixed.1 - moved.1).abs() < 0.1, "vertical pan: {plain:?} vs {mixed:?}");
 }
 
 #[trial]

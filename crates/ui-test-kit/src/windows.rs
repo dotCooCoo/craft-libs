@@ -30,8 +30,9 @@ thread_local! {
     /// The events of the running frame's child passes (the renderer runs on the trial's thread), each for the child it
     /// is addressed to, or else for the first child pass.
     static CHILD_EVENTS: RefCell<Vec<(Option<ViewportId>, Event)>> = const { RefCell::new(Vec::new()) };
-    /// The modifiers held in the child's window, which every child pass reports.
-    static CHILD_MODIFIERS: Cell<Modifiers> = const { Cell::new(Modifiers::NONE) };
+    /// The modifiers held in the child's window, which every child pass reports, or `None` after
+    /// [`Windows::child_modifiers_as_sent`].
+    static CHILD_MODIFIERS: Cell<Option<Modifiers>> = const { Cell::new(Some(Modifiers::NONE)) };
     /// The child viewport that receives the files, or the next child pass when none is named.
     static FILES_VIEWPORT: Cell<Option<ViewportId>> = const { Cell::new(None) };
     /// The files hovering over and dropped on the child's window in the next child pass.
@@ -397,7 +398,9 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
         own.into_iter().map(|(_, event)| event).collect()
     });
     // This egui takes the held modifiers as an event, not a RawInput field.
-    events.insert(0, egui::Event::ModifiersChanged(CHILD_MODIFIERS.with(Cell::get)));
+    if let Some(held) = CHILD_MODIFIERS.with(Cell::get) {
+        events.insert(0, egui::Event::ModifiersChanged(held));
+    }
     let (hovered_files, dropped) = if FILES_VIEWPORT.with(|to| to.get().is_none_or(|to| to == this)) {
         CHILD_FILES.with(|files| std::mem::take(&mut *files.borrow_mut()))
     } else {
@@ -597,7 +600,7 @@ impl Windows {
         CHILD_EVENTS.with(|events| events.borrow_mut().clear());
         FILES_VIEWPORT.with(|to| to.set(None));
         CHILD_FILES.with(|files| *files.borrow_mut() = Default::default());
-        CHILD_MODIFIERS.with(|held| held.set(Modifiers::NONE));
+        CHILD_MODIFIERS.with(|held| held.set(Some(Modifiers::NONE)));
         CHILD_INFO.with(|info| *info.borrow_mut() = ViewportInfo::default());
         OWN_INFO.with(|own| own.borrow_mut().clear());
         LISTED.with(|listed| *listed.borrow_mut() = None);
@@ -703,7 +706,13 @@ impl Windows {
 
     /// The modifiers held in the child's window, which its passes report from now on.
     pub fn child_modifiers(&self, held: Modifiers) {
-        CHILD_MODIFIERS.with(|kept| kept.set(held));
+        CHILD_MODIFIERS.with(|kept| kept.set(Some(held)));
+    }
+
+    /// Makes the child windows' passes report no modifiers of their own from now on. A change comes only from
+    /// [`send`](Self::send), once, as a window system reports it.
+    pub fn child_modifiers_as_sent(&self) {
+        CHILD_MODIFIERS.with(|kept| kept.set(None));
     }
 
     /// The window in which the app's own egui code shows a modal (`FrameInput::app_modal`), from the next frame on.
