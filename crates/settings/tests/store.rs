@@ -345,6 +345,108 @@ fn repairing_a_list_keeps_entries_that_fit_with_required_siblings() {
     assert_eq!(store.get().profiles["work"], Profile { name: "Work".into(), themes: vec![Theme::Light, Theme::Dark] });
 }
 
+/// Settings with map entries that do not read without their lists.
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+struct Needed {
+    level: u32,
+    profiles: std::collections::BTreeMap<String, NeededProfile>,
+    extra: Option<std::collections::BTreeMap<String, NeededProfile>>,
+    pairs: std::collections::BTreeMap<String, NeededPair>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+struct NeededProfile {
+    name: String,
+    themes: Vec<Theme>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+struct NeededPair {
+    name: String,
+    look: NeededLook,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+struct NeededLook {
+    themes: [Theme; 2],
+}
+
+impl crate::Settings for Needed {
+    const APP_ID: &'static str = "neededcraft";
+    const SCHEMA_VERSION: u32 = 1;
+
+    fn merge_rule(path: &[&str]) -> crate::MergeRule {
+        match path {
+            ["profiles" | "extra", _, "themes"] | ["pairs", _, "look", "themes"] => <Listed as crate::Settings>::merge_rule(&["themes"]),
+            _ => crate::MergeRule::ByKey,
+        }
+    }
+}
+
+#[test]
+fn repairing_a_required_list_keeps_the_other_values_of_its_map_entry() {
+    use Theme::{Dark, Light};
+
+    let profile = |name: &str, themes: &[Theme]| (name.to_lowercase(), NeededProfile { name: name.into(), themes: themes.to_vec() });
+    let home = "[profiles.home]\nname = \"Home\"\nthemes = [\"dark\"]\n";
+    // The outside edit, the values reset, and the settings after the save. This store changes only the level.
+    let cases: [(String, &[&str], Needed); 6] = [
+        (
+            format!("{home}[profiles.work]\nname = \"Work\" # kept\nthemes = [\"light\", \"plaid\", \"dark\"]\nfuture = 1\n"),
+            &["profiles.work.themes"],
+            Needed { profiles: [profile("Home", &[Dark]), profile("Work", &[Light, Dark])].into(), ..Needed::default() },
+        ),
+        (
+            format!("{home}[profiles.work]\nthemes = [\"plaid\"]\nname = \"Work\"\n"),
+            &["profiles.work.themes"],
+            Needed { profiles: [profile("Home", &[Dark]), profile("Work", &[])].into(), ..Needed::default() },
+        ),
+        (
+            "[pairs.work]\nname = \"Work\"\nlook = { themes = [\"light\", \"plaid\", \"dark\"] }\n".into(),
+            &["pairs.work.look.themes"],
+            Needed {
+                pairs: [("work".into(), NeededPair { name: "Work".into(), look: NeededLook { themes: [Light, Dark] } })].into(),
+                ..Needed::default()
+            },
+        ),
+        (
+            "[extra.home]\nname = \"Home\"\nthemes = [\"dark\"]\n[extra.work]\nname = \"Work\"\nthemes = [\"light\", \"plaid\"]\n".into(),
+            &["extra.work.themes"],
+            Needed { extra: Some([profile("Home", &[Dark]), profile("Work", &[Light])].into()), ..Needed::default() },
+        ),
+        // The name does not read either, or the pair has one readable entry, so the map's entry is left out.
+        (
+            format!("{home}[profiles.work]\nname = 5\nthemes = [\"light\", \"plaid\"]\n"),
+            &["profiles.work.name", "profiles.work.themes"],
+            Needed { profiles: [profile("Home", &[Dark])].into(), ..Needed::default() },
+        ),
+        (
+            "[pairs.work]\nname = \"Work\"\nlook = { themes = [\"light\", \"plaid\"] }\n".into(),
+            &["pairs.work.name", "pairs.work.look.themes"],
+            Needed::default(),
+        ),
+    ];
+    for (edit, reset, want) in cases {
+        let config = config_path(Path::new("/m"));
+        let files = Arc::new(MemoryFiles::new());
+        files.put_bytes(&config, "schema_version = 1\n");
+        let open = || SettingsStore::<Needed>::open_with(OpenOptions::new(Location::Dir("/m".into())).probe(empty_probe()).files(files.clone()));
+        let (mut store, _) = open();
+        files.put_bytes(&config, format!("schema_version = 1\n{edit}"));
+        store.update(|p| p.level = 1);
+        store.flush().unwrap();
+
+        assert_eq!(sections(&store.take_reset_values()), reset, "{edit}");
+        assert_eq!(store.get(), &Needed { level: 1, ..want }, "{edit}");
+        let text = files.text(&config).unwrap();
+        assert_eq!(text.contains("name = \"Work\" # kept") && text.contains("future = 1"), edit.contains("future"), "{text}");
+        let (reopened, report) = open();
+        assert!(report.section_errors.is_empty(), "{edit}: {report:?}");
+        assert_eq!(reopened.get(), store.get(), "{edit}");
+    }
+}
+
 #[test]
 fn repairing_more_bad_list_entries_does_not_redecode_unrelated_settings() {
     use std::sync::atomic::AtomicUsize;

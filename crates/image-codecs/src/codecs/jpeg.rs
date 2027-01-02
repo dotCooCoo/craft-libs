@@ -1431,11 +1431,11 @@ fn exif_app1(exif: &[u8]) -> Option<Vec<u8>> {
 
 /// The EXIF APP1 segment, or `None` when it doesn't fit in one segment. Without room for a
 /// YResolution that the block lacks, the resolution is written in place; the JFIF density has both
-/// axes.
+/// axes. The result is also `None` when writing it in place would change the value of another tag.
 pub(crate) fn exif_segment(exif: &[u8], dpi: Option<(f32, f32)>) -> Option<Vec<u8>> {
     // The pixels are written as they are shown: never let a viewer rotate them again; and store
     // the output resolution, not the source's (#1691).
-    exif_app1(&export_exif(exif, dpi)).or_else(|| exif_app1(&export_exif_in_place(exif, dpi)))
+    exif_app1(&export_exif(exif, dpi)).or_else(|| exif_app1(&export_exif_in_place(exif, dpi)?))
 }
 
 /// Build an EXIF APP1 segment, adding missing resolution tags when the source metadata is valid.
@@ -1443,7 +1443,7 @@ pub(crate) fn exif_segment(exif: &[u8], dpi: Option<(f32, f32)>) -> Option<Vec<u
 /// block cannot hold it.
 fn exif_segment_with_resolution(exif: &[u8], dpi: Option<(f32, f32)>) -> Option<Vec<u8>> {
     exif_app1(&crate::resolution::export_exif_adding_missing_resolution(exif, dpi)).or_else(|| {
-        let exif = export_exif_in_place(exif, dpi);
+        let exif = export_exif_in_place(exif, dpi)?;
         exif_resolution(&exif).and_then(|_| exif_app1(&exif))
     })
 }

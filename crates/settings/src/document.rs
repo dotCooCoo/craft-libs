@@ -298,7 +298,8 @@ pub fn merge_changes<T: Settings>(base: &DocumentMut, ours: &DocumentMut, theirs
 }
 
 /// [`merge_changes`], then a repair of each value in the result that `T` cannot read. A list that merges entry by entry
-/// keeps its readable entries if the resulting list fits. For other repairs, this instance's changed value is written
+/// keeps its readable entries if the resulting list fits, and a map's entry that such a list completes keeps its other
+/// values, which are then not reported. For other repairs, this instance's changed value is written
 /// if there is one; elsewhere the default is, and a map's entry without one is left out. Every other value keeps its
 /// text and its unknown keys. Returns what `T` reads and the values that were repaired.
 pub(crate) fn merge_and_repair<T: Settings>(base: &DocumentMut, ours: &DocumentMut, theirs: &mut DocumentMut) -> (T, Vec<SectionError>) {
@@ -312,9 +313,14 @@ pub(crate) fn merge_and_repair<T: Settings>(base: &DocumentMut, ours: &DocumentM
     expand_inline_tables(defaults.as_table_mut());
     let mut recovered = toml_edit::ser::to_document(&value).unwrap_or_default();
     expand_inline_tables(recovered.as_table_mut());
+    let lists: HashMap<Vec<String>, FittingList> =
+        resets.iter().filter_map(|reset| Some((reset.path.clone(), fitting_list::<T>(&defaults, &recovered, theirs, &reset.path)?))).collect();
+    // Without the list, no value of the map's entry fits on its own, so each of them was reset.
+    let completed: HashSet<&[String]> = lists.values().filter_map(|list| list.entry.as_deref()).collect();
+    resets.retain(|Reset { path, .. }| lists.contains_key(path) || !(1..path.len()).any(|end| completed.contains(&path[..end])));
     for Reset { path, .. } in &resets {
-        if let Some(kept) = fitting_list::<T>(&defaults, &recovered, theirs, path) {
-            replace_at(theirs.as_table_mut(), path, &kept);
+        if let Some(list) = lists.get(path) {
+            replace_at(theirs.as_table_mut(), path, &list.kept);
             continue;
         }
         let was = item_at(base.as_table(), path);
@@ -325,18 +331,32 @@ pub(crate) fn merge_and_repair<T: Settings>(base: &DocumentMut, ours: &DocumentM
         }
     }
     // What is left does not fit without the values taken out, as a map's entry that lacks a required key.
-    let (value, left) = read::<T>(theirs);
-    for Reset { path, message } in left {
-        remove_at(theirs.as_table_mut(), &path);
-        if !resets.iter().any(|reset| reset.path.starts_with(&path)) {
-            resets.push(Reset { path, message });
+    // Each round takes out at least one value, and a table that this empties goes in the next round.
+    let value = loop {
+        let (value, left) = read::<T>(theirs);
+        if left.is_empty() {
+            break value;
         }
-    }
+        for Reset { path, message } in left {
+            remove_at(theirs.as_table_mut(), &path);
+            if !resets.iter().any(|reset| reset.path.starts_with(&path)) {
+                resets.push(Reset { path, message });
+            }
+        }
+    };
     (value, resets.into_iter().map(Reset::into_error).collect())
 }
 
-/// The readable entries of an entry-by-entry list, provided they still form a list that `T` can read.
-fn fitting_list<T: Settings>(defaults: &DocumentMut, recovered: &DocumentMut, doc: &DocumentMut, path: &[String]) -> Option<Item> {
+/// The repair of an entry-by-entry list.
+struct FittingList {
+    /// The list with its readable entries.
+    kept: Item,
+    /// The key path of the map's entry that reads only with this list, and then reads with all its values in the document.
+    entry: Option<Vec<String>>,
+}
+
+/// The readable entries of the entry-by-entry list at `path` in `doc`, provided they still form a list that `T` can read.
+fn fitting_list<T: Settings>(defaults: &DocumentMut, recovered: &DocumentMut, doc: &DocumentMut, path: &[String]) -> Option<FittingList> {
     let keys: Vec<&str> = path.iter().map(String::as_str).collect();
     if !matches!(T::merge_rule(&keys), MergeRule::Recent { .. } | MergeRule::Entries { .. }) {
         return None;
@@ -352,6 +372,21 @@ fn fitting_list<T: Settings>(defaults: &DocumentMut, recovered: &DocumentMut, do
         place(context.as_table_mut(), parent, table.clone());
     }
     remove_at(context.as_table_mut(), path);
+    if let Some(kept) = fitting_entries::<T>(&context, path, item, &entries) {
+        return Some(FittingList { kept, entry: None });
+    }
+    // A required list leaves nothing of its map's entry in `recovered`, so the entry's other values come from `doc`.
+    (1..path.len()).rev().map(|end| &path[..end]).take_while(|entry| item_at(context.as_table(), entry).is_none()).find_map(|entry| {
+        let mut context = context.clone();
+        place(context.as_table_mut(), entry, item_at(doc.as_table(), entry)?.clone());
+        remove_at(context.as_table_mut(), path);
+        Some(FittingList { kept: fitting_entries::<T>(&context, path, item, &entries)?, entry: Some(entry.to_vec()) })
+    })
+}
+
+/// `item`, a list at `path` with the values `entries`, cut to the entries that `T` reads when the list is put into
+/// `context`. `None` when that list does not read.
+fn fitting_entries<T: Settings>(context: &DocumentMut, path: &[String], item: &Item, entries: &[Value]) -> Option<Item> {
     let fits_item = |item: Item| {
         let mut candidate = context.clone();
         place(candidate.as_table_mut(), path, item);
@@ -365,7 +400,7 @@ fn fitting_list<T: Settings>(defaults: &DocumentMut, recovered: &DocumentMut, do
             || (run.len() < filled && fits_item(list_item(item, run.iter().cycle().take(filled).cloned().collect())))
     };
     let mut kept = Vec::new();
-    keep_fitting(&entries, &fits, &mut kept);
+    keep_fitting(entries, &fits, &mut kept);
     let kept = list_item(item, kept);
     fits_item(kept.clone()).then_some(kept)
 }

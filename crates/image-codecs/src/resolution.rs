@@ -37,8 +37,9 @@ pub fn export_exif(exif: &[u8], ppi: Option<(f32, f32)>) -> Cow<'_, [u8]> {
     craft_metadata::edit::export_exif(exif, ppi)
 }
 
-/// [`export_exif`] for a block that must not get longer.
-pub(crate) fn export_exif_in_place(exif: &[u8], ppi: Option<(f32, f32)>) -> Cow<'_, [u8]> {
+/// [`export_exif`] for a block that must not get longer, or `None` when it cannot be set to `ppi`
+/// without changing the value of another tag.
+pub(crate) fn export_exif_in_place(exif: &[u8], ppi: Option<(f32, f32)>) -> Option<Cow<'_, [u8]>> {
     craft_metadata::edit::export_exif_in_place(exif, ppi)
 }
 
