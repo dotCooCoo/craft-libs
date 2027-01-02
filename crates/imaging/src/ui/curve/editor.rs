@@ -67,6 +67,20 @@ struct Memory {
     selected: Option<usize>,
     /// For the input and the output field, the coordinate that the field's gesture edits.
     fields: [Option<Coordinate>; 2],
+    /// The selected point as the fields left it, and the number of points.
+    seen: (Option<[f32; 2]>, usize),
+    /// How often another point took the index of the selected one.
+    replaced: u64,
+}
+
+impl Memory {
+    /// Takes in the selected point and the number of points as a pass begins. A point that differs from the one that the
+    /// fields left, in a curve with another number of points, is another point.
+    fn follow(&mut self, point: Option<[f32; 2]>, count: usize) {
+        if point != self.seen.0 && count != self.seen.1 {
+            self.replaced += 1;
+        }
+    }
 }
 
 /// The point that a field's gesture edits, and the exact level of the field's axis that a cancel gives the point.
@@ -463,6 +477,11 @@ impl FieldsRow<'_> {
     /// one curve. Returns the edit this pass made.
     fn show(&self, ui: &mut Ui, root: &mut BodyCx<'_>, curve: &mut Bind<'_, Curve>) -> EditEvents<Curve> {
         let points = self.now.points().unwrap_or_default();
+        // When the app removes the edited point, the point that takes its index can show the same number. The edit target
+        // ends the edit then.
+        let memory = root.memory::<Memory>();
+        memory.follow(self.at.map(|i| points[i]), points.len());
+        let target = (self.at, memory.replaced);
         // Each field's axis, its edit, and whether its text holds no number.
         let mut reports: Vec<(usize, EditResponse<Option<f64>>, bool)> = Vec::new();
         Row::new().show(ui, |ui, row| {
@@ -481,6 +500,7 @@ impl FieldsRow<'_> {
                 let value = Some(self.to_field(self.at.map_or(0.0, |i| points[i][axis])));
                 let step = self.step();
                 let mut field = NumberField::new(name.clone(), Bind::given(Mixed::Same(value)))
+                    .edit_target(target)
                     .range(self.range(axis))
                     .step(step)
                     .commit_decimals(0)
@@ -532,6 +552,8 @@ impl FieldsRow<'_> {
                 }
             }
         }
+        let left = now.points().unwrap_or_default();
+        root.memory::<Memory>().seen = (self.at.and_then(|i| left.get(i).copied()), left.len());
         if self.corners {
             let mut on = self.at.is_some_and(|i| now.is_corner(i));
             let check = Checkbox::new(Bind::bound(&mut on)).label(self.words.corner.clone()).enabled(self.at.is_some()).show(ui);

@@ -246,6 +246,9 @@ fn linked_at(source: PixelSize, size: PixelSize, lock: bool) -> LinkedSize {
     linked
 }
 
+/// What a pick in the Format list sets: the id of the format, the quality and Lossless.
+type FormatPart = (String, u8, bool);
+
 /// What the dialog keeps while it is open besides the settings: the preview request it has numbered, the answer the app
 /// gave, the preview view and the scale edit the last pass refused.
 #[derive(Clone)]
@@ -265,6 +268,8 @@ struct Held {
     size_seen: Option<ExportSize>,
     /// The size from before a running edit of the Scale, the Width and the Height field, which a cancel puts back.
     size_edits: [EditedPart<SizeEdit>; 3],
+    /// The format, the quality and Lossless from before a running edit of the Format list, which a cancel puts back.
+    format_edit: EditedPart<FormatPart>,
     /// For the Width and the Height field, the number of a running edit and the output size that it gave. The field shows
     /// that number until the edit ends, also where the linked limit gives a smaller side.
     side_typed: [Option<(ExportSize, f64)>; 2],
@@ -290,6 +295,7 @@ impl Default for Held {
             inexact: false,
             size_seen: None,
             size_edits: Default::default(),
+            format_edit: EditedPart::default(),
             side_typed: [None; 2],
             picker: PresetState::default(),
             value_row: 0,
@@ -655,10 +661,12 @@ impl<'a> ExportAsDialog<'a> {
                         // Another asset is selected: the picture and estimate shown belong to the one before, and the
                         // app is asked for this one's even when its settings equal the other's. The size error a
                         // rejected edit left belongs to that one before too: the new row's own settings are valid. So do
-                        // the sizes that a cancel puts back; the fields drop their open edits by their edit target.
+                        // the sizes and the format that a cancel puts back; the fields drop their open edits by their
+                        // edit target.
                         held.shown = None;
                         held.error = None;
                         held.size_edits = Default::default();
+                        held.format_edit = EditedPart::default();
                         held.side_typed = [None; 2];
                         held.revisions.renew();
                     }
@@ -1617,7 +1625,7 @@ impl Pass<'_> {
     fn settings(&self, ui: &mut Ui, options: &mut ExportOptions, held: &mut Held) {
         let words = self.words;
         let mut format = None;
-        Section::fixed(words.file_settings.clone()).id_salt("file").show(ui, |ui, _| format = self.file_settings(ui, options));
+        Section::fixed(words.file_settings.clone()).id_salt("file").show(ui, |ui, _| format = self.file_settings(ui, options, held));
         let Some(format) = format else { return };
         Section::fixed(words.color_space.clone()).id_salt("color-space").show(ui, |ui, _| {
             let mut srgb = options.profile == ExportProfile::Srgb;
@@ -1634,17 +1642,15 @@ impl Pass<'_> {
     }
 
     /// File Settings: the format, its options and the metadata; the format shown, `None` when the list has none.
-    fn file_settings(&self, ui: &mut Ui, options: &mut ExportOptions) -> Option<&ExportFormat> {
+    fn file_settings(&self, ui: &mut Ui, options: &mut ExportOptions, held: &mut Held) -> Option<&ExportFormat> {
         let words = self.words;
         let chosen = self.formats.iter().position(|format| format.id == options.format).unwrap_or(0);
         let entries: Vec<Entry<usize>> = self.formats.iter().enumerate().map(|(at, format)| Entry::new(at, format.name)).collect();
-        Field::new(words.format.clone()).id_salt("format").show(ui, |ui, cx| {
+        Field::new(words.format.clone()).id_salt("format").show(ui, |ui, _| {
             let picked = Select::new(words.format.clone(), Bind::given(chosen), &entries).edit_target(self.row.get()).show(ui);
             // A format sets the quality and Lossless too. Escape, and a format that the app sets while the list is open, put
             // the others back, except what the app set since.
-            type FormatPart = (String, u8, bool);
             let mut part: FormatPart = (options.format.clone(), options.quality, options.lossless);
-            let edited = cx.memory::<EditedPart<FormatPart>>();
             let merged = |start: &FormatPart, left: &FormatPart, now: &FormatPart| {
                 let format = newer_or_start(&start.0, &left.0, &now.0);
                 let mut quality = newer_or_start(&start.1, &left.1, &now.1);
@@ -1657,7 +1663,7 @@ impl Pass<'_> {
                 (format, quality, newer_or_start(&start.2, &left.2, &now.2))
             };
             let base = options.clone();
-            let wrote = edited.land_merged(&picked.events.clone().map(Some), false, &mut part, merged, |part, at| {
+            let wrote = held.format_edit.land_merged(&picked.events.clone().map(Some), false, &mut part, merged, |part, at| {
                 if self.formats.get(at).is_some_and(|format| format.id != part.0) {
                     let mut switched = base.clone();
                     (switched.format, switched.quality, switched.lossless) = part.clone();

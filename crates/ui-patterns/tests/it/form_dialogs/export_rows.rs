@@ -394,6 +394,34 @@ fn a_number_typed_for_one_row_leaves_the_row_selected_next_alone() {
     }
 }
 
+/// Automation selects another row while the Format list of the first row is open on a format that an arrow key applied. The
+/// first row keeps that format, and the other row, which has the same format, keeps its own settings.
+#[trial]
+fn a_format_applied_in_the_open_list_of_one_row_leaves_the_row_selected_next_alone() {
+    let row = |id: &str, format: &str, quality| {
+        let mut options = settings(format);
+        (options.quality, options.lossless) = (quality, false);
+        ExportAsAsset::new(id, id, PixelSize::new(100, 100)).options(options)
+    };
+    let (host, mut fixture) = dialog_over([row("first", "jpg", 30), row("second", "webp", 55)]);
+    let options = |at: usize| {
+        let host = host.borrow();
+        let rows = host.get::<HostedExportAs>().and_then(HostedExportAs::asset_rows).expect("the rows are open");
+        rows.rows[at].options.clone()
+    };
+    let second = options(1);
+    assert_eq!((second.format.as_str(), second.quality, second.lossless), ("webp", 55, false), "the second row opens with its settings");
+    let format = fixture.by_label("Format").expect("the format select");
+    fixture.click(&format).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let first = options(0);
+    assert_eq!((first.format.as_str(), first.quality), ("webp", 85), "the arrow key applies WebP with its own quality");
+    let set = host.borrow_mut().get_mut::<HostedExportAs>().map(|dialog| dialog.set_json_field(fixture.ctx(), "row", "second".into()));
+    assert_eq!(set, Some(Ok(())), "the second row is selected");
+    fixture.settle();
+    assert_eq!([options(0), options(1)], [first, second]);
+}
+
 /// A host running one Export As over `assets`, the first of them selected.
 fn dialog_over(assets: [ExportAsAsset; 2]) -> (Rc<RefCell<DialogHost>>, Fixture) {
     let host = Rc::new(RefCell::new(DialogHost::new()));

@@ -313,7 +313,7 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
                 preset_menu(ui, kit, options, live, asked);
             });
             // The name rows follow the entry's greying: a named preset holds these settings, so there is nothing to name.
-            if kit.presets.iter().any(|preset| preset.is_set_in(options)) {
+            if held_preset(kit, options, live.picked_preset.as_deref()).is_some() {
                 live.save_settings = None;
             }
             if live.save_settings.is_some() {
@@ -357,8 +357,10 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
 }
 
 /// Sets `options` to what `preset` sets, keeping what belongs to the document: the size and its link, the resample
-/// method, the slices and the artboard; and the preview colour, which is how the previews look, not a setting.
-pub(super) fn apply_preset(options: &mut SaveForWebOptions, preset: &WebPreset) {
+/// method, the slices and the artboard; and the preview colour, which is how the previews look, not a setting. A
+/// preset's Foreground Color or Background Color becomes the host's `foreground` or `background`, not the colour saved
+/// with the preset. Where the host gives no such colour, the matte becomes Other with the saved colour.
+pub(super) fn apply_preset(options: &mut SaveForWebOptions, preset: &WebPreset, foreground: Option<[u8; 3]>, background: Option<[u8; 3]>) {
     *options = SaveForWebOptions {
         preview_color: options.preview_color,
         percent: options.percent,
@@ -369,16 +371,24 @@ pub(super) fn apply_preset(options: &mut SaveForWebOptions, preset: &WebPreset) 
         artboard: options.artboard,
         ..preset.options.clone()
     };
+    options.settle_matte(foreground, background);
 }
 
 /// Switches the format of `options` to `format`: to the preset of `presets` that a switch from the current format
 /// lands on ([`WebPreset::switched_from`]), the first of them in `presets` when several name the switch, else to
-/// `format` alone. Returns the name of the preset it applied, which the caller treats as a pick of that preset.
-pub(super) fn switch_format(options: &mut SaveForWebOptions, presets: &[WebPreset], format: WebFormat) -> Option<String> {
+/// `format` alone. Returns the name of the preset it applied ([`apply_preset`], with the host's `foreground` and
+/// `background`), which the caller treats as a pick of that preset.
+pub(super) fn switch_format(
+    options: &mut SaveForWebOptions,
+    presets: &[WebPreset],
+    format: WebFormat,
+    foreground: Option<[u8; 3]>,
+    background: Option<[u8; 3]>,
+) -> Option<String> {
     let from = options.format;
     match presets.iter().find(|preset| from != format && preset.options.format == format && preset.switched_from.contains(&from)) {
         Some(preset) => {
-            apply_preset(options, preset);
+            apply_preset(options, preset, foreground, background);
             Some(preset.name.clone())
         }
         None => {
@@ -424,9 +434,7 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
         match event {
             NamedPresetEvent::Apply(key) => {
                 if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
-                    apply_preset(options, preset);
-                    // A preset's Foreground Color or Background Color is this host's colour now, not the saved one.
-                    options.settle_matte(kit.foreground, kit.background);
+                    apply_preset(options, preset, kit.foreground, kit.background);
                     asked.picked_preset = Some(key);
                 }
             }
@@ -676,7 +684,7 @@ fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
         edit.preset.take_in(options);
         let applied = RefCell::new(None);
         edit.options.land(&picked.events.clone().map(Some), false, options, |options, format| {
-            applied.replace(switch_format(options, kit.presets, format));
+            applied.replace(switch_format(options, kit.presets, format, kit.foreground, kit.background));
         });
         let applied = applied.into_inner().filter(|_| picked.value().is_some());
         let again = edit.preset.follow(&picked.events, options, applied.as_ref(), (live.picked_preset.as_ref(), kit.presets));
