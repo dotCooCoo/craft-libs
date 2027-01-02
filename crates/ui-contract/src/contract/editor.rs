@@ -72,12 +72,14 @@ impl<C: Component> PartsCx<'_, C> {
     }
 }
 
-/// The keys an editor part keeps: a code editor keeps Tab.
+/// The keys an editor part keeps: a code editor keeps Tab. The part reads them in order with the input method's edits
+/// ([`run`]).
 pub(crate) fn keys_of(base: KeyUse, purpose: EditorPurpose) -> KeyUse {
-    match purpose {
+    let keys = match purpose {
         EditorPurpose::Code => base.with_keep(crate::runtime::focus::KeepKeys::Tab),
         _ => base,
-    }
+    };
+    KeyUse { reads_in_order: true, ..keys }
 }
 
 /// Step 8b for an editor part: its focus widget, then the pass's inputs in order (IME edits, AccessKit selection and

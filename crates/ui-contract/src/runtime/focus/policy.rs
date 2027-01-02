@@ -441,6 +441,9 @@ pub struct KeyUse {
     /// footer: the unit list beside a size, which Tab from the size passes on its way to the next field. Elsewhere it
     /// keeps its place.
     pub tab_last: bool,
+    /// The focus is in an editor part, which reads the input method's edits and its keys in the order they arrived
+    /// (`Cx::editor_input`). A text field applies a pass's edits first, so its keys and those edits wait for one another.
+    pub(crate) reads_in_order: bool,
 }
 
 /// Where a dialog with the default first focus (`Initial::FirstField`) puts the focus when it opens.
@@ -495,6 +498,7 @@ impl KeyUse {
         shift_tab_leaves: false,
         tab_moves_on: false,
         tab_last: false,
+        reads_in_order: false,
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
@@ -544,6 +548,7 @@ impl KeyUse {
             shift_tab_leaves: false,
             tab_moves_on: false,
             tab_last: false,
+            reads_in_order: false,
         }
     }
 

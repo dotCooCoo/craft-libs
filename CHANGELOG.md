@@ -10,7 +10,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   modifiers. Before, they were a single nudge, so art moved too little while an arrow was held in a drawing that takes
   long to draw. Another key between two arrows (Ctrl+Z, Enter) acts between the two moves, also in the frame in which Tab
   or `focus::request` moves the focus. So does a step that assistive technology asks for. Arrows of one frame that leave a
-  canvas control where it was make no edit, and arrows during a drag in the warp grid or the cylinder warp do nothing.
+  canvas control where it was make no edit, and arrows during a drag in the warp grid or the cylinder warp do nothing. An
+  arrow that arrives with the release that splits the warp grid's mesh moves the picked point of the split mesh. Before, it
+  took the split back.
 - `Intents::take_nudge` returns the next nudge each time it is called. A widget that calls it once in a pass moves by one
   press however many arrived: change `if let Some((direction, mods)) = intents.take_nudge()` to `while let`, and make one
   edit of all the moves. If the position has a limit, apply the limit after each move. A `CanvasTool` in a `ToolHost`

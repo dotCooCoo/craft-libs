@@ -284,6 +284,30 @@ fn an_arrow_during_a_drag_of_a_warp_point_changes_nothing() {
     assert_eq!(h.mesh(), before);
 }
 
+/// An arrow that arrives with the release that splits the mesh moves the picked point of the split mesh, where it has another
+/// number. The point is the handle right of the bottom left corner: the split through it adds a column of patches.
+#[trial]
+fn an_arrow_in_the_frame_of_a_split_moves_the_picked_point_of_the_split_mesh() {
+    let before = WarpMesh::identity(RECT, 2, 2);
+    let mut h = harness(before.clone());
+    let at = h.screen(before.points[6 * 7 + 1]);
+    h.fixture.hold(Modifiers::ALT);
+    h.fixture.frame(vec![pointer::moved(at)]);
+    h.fixture.frame(vec![pointer::press(at)]);
+    h.fixture.hold(Modifiers::NONE);
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let arrow = [press(Key::ArrowRight, Modifiers::NONE), release(Key::ArrowRight, Modifiers::NONE)];
+    h.fixture.frame(std::iter::once(pointer::release(at)).chain(arrow).collect()).settle();
+
+    assert_eq!(h.size(), (3, 2));
+    let edits = h.edits.borrow();
+    let [split @ WarpEdit::Split { .. }, arrow @ WarpEdit::Point { index, by, .. }] = edits.as_slice() else {
+        panic!("a split and a move, not {edits:?}")
+    };
+    assert_eq!((*index, *by), (6 * 10 + 1, doc_shift(NUDGE, 0.0)));
+    assert_eq!(before.edited(split).edited(arrow), h.mesh());
+}
+
 #[trial]
 fn shift_drag_keeps_the_group_when_enter_is_pressed() {
     let before = WarpMesh::identity(RECT, 3, 3);
