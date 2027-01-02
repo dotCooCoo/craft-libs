@@ -317,18 +317,12 @@ fn resolution_in_place(body: &[u8], ifd: &Ifd0, ppi: (f32, f32), drop_xy: bool) 
     }
     let table = Tiff { order, big: ifd.big, body }.table(ifd.start(), ifd.count);
     let (old, new) = (body.get(table.clone())?, out.get(table.clone())?);
-    if old == new {
+    // The offsets of the bytes that change, in increasing order.
+    let changed: Vec<usize> = table.zip(old.iter().zip(new)).filter(|(_, (a, b))| a != b).map(|(at, _)| at).collect();
+    if changed.is_empty() {
         return Some(out);
     }
-    // How many bytes of the table change before each position, so that a range is checked in two reads.
-    let mut total = 0usize;
-    let mut changed_before = vec![0];
-    changed_before.extend(old.iter().zip(new).map(|(a, b)| {
-        total += usize::from(a != b);
-        total
-    }));
-    let before = |at: usize| changed_before.get(at.clamp(table.start, table.end) - table.start);
-    let changes = |value: &Range<usize>| before(value.start) != before(value.end);
+    let changes = |value: &Range<usize>| changed.get(changed.partition_point(|at| *at < value.start)).is_some_and(|at| *at < value.end);
     let kept = without_values(body, &removed);
     let mut budget = MAX_OVERLAP_ENTRIES;
     let conflict = overlaps_ifd0_data(Tiff { order, big: ifd.big, body: &kept }, ifd.start(), ifd.count, &changes, &mut budget);
