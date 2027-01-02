@@ -359,9 +359,16 @@ impl<'a> PhotoFilterEditor<'a> {
             if let Some(mut picked) = preset_edit {
                 picked.submitted = false;
                 picked.escaped = false;
+                // The entry that the events so far leave. Two arrow keys in one pass can come back to the first entry, and
+                // the second of them is an edit.
+                let mut entry = preset;
                 picked.events = std::mem::take(&mut picked.events)
                     .into_iter()
-                    .filter(|event| !matches!(event, EditEvent::Set { after, .. } if *after == preset))
+                    .filter(|event| {
+                        let repeats = matches!(event, EditEvent::Set { after, .. } if *after == entry);
+                        entry = event.landed().copied().unwrap_or(entry);
+                        !repeats
+                    })
                     .map(|mut event| {
                         if let EditEvent::Begin { label, .. } | EditEvent::Set { label, .. } = &mut event {
                             *label = Arc::from(words.filter.as_str());

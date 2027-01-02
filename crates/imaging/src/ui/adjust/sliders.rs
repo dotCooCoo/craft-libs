@@ -577,6 +577,12 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         self.stored.as_ref().unwrap_or(&self.now).clone()
     }
 
+    /// The value a one-step edit names as the one before it: what earlier events of this pass left, so each of two steps
+    /// in one pass can be undone.
+    fn before_set(&self) -> V {
+        self.events.landed().cloned().unwrap_or_else(|| self.before())
+    }
+
     /// The value a gesture that runs on began with, for the editor's memory.
     pub(super) fn began(&self) -> Option<V> {
         self.began.clone()
@@ -617,8 +623,7 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         if after == self.landed() {
             return;
         }
-        let before = self.events.landed().cloned().unwrap_or_else(|| self.before());
-        let event = EditEvent::set(Mixed::Same(before), after, Arc::from(label.as_str()), None);
+        let event = EditEvent::set(Mixed::Same(self.before_set()), after, Arc::from(label.as_str()), None);
         let _ = self.bind.reborrow().write(cx, &event);
         self.events.push(event);
     }
@@ -641,7 +646,7 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
             }
             EditEvent::Cancel { id, reason, .. } => Some(EditEvent::cancel(*id, *reason, self.began.take().map(Mixed::Same))),
             EditEvent::Set { after, label, doc_key, .. } => {
-                Some(EditEvent::set(Mixed::Same(self.before()), make(&self.now, after), label.clone(), *doc_key))
+                Some(EditEvent::set(Mixed::Same(self.before_set()), make(&self.now, after), label.clone(), *doc_key))
             }
             _ => None,
         }

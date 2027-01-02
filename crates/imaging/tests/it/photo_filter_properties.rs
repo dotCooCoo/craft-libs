@@ -33,26 +33,36 @@ fn rig(context: AdjustContext, value: PhotoFilter) -> (Fixture, Rc<RefCell<Vec<O
 }
 
 /// Two arrow keys in one pass that leave the closed preset list and come back to its preset keep every digit of the stored
-/// color, which the preset's own color rounds.
+/// color, which the preset's own color rounds. Each key is an edit that names the value that the one before it left.
 #[trial]
 fn arrow_keys_back_to_the_preset_in_one_pass_keep_the_stored_color() {
     let preset = PhotoFilterPreset::WarmingLba.color();
     let start = PhotoFilter::new(Srgba { r: preset.r - 0.0003, ..preset }, 25.0, true);
     let held = Rc::new(RefCell::new(start));
     let shown = Rc::clone(&held);
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let filed = Rc::clone(&steps);
     let mut fixture = Fixture::new(move |ui| {
-        let _ = PhotoFilterEditor::new("Photo Filter", Bind::bound(&mut *shown.borrow_mut())).context(AdjustContext::properties(false)).show(ui);
+        let out = PhotoFilterEditor::new("Photo Filter", Bind::bound(&mut *shown.borrow_mut())).context(AdjustContext::properties(false)).show(ui);
+        for event in &out.edit.events {
+            if let EditEvent::Set { before, after, .. } = event {
+                filed.borrow_mut().push((before.same().copied(), *after));
+            }
+        }
     });
     fixture.room(vec2(320.0, 400.0)).settle();
     let list = fixture.by_role(Role::COMBO_BOX)[0];
     fixture.click(&list).key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(*held.borrow(), start, "opening and closing the list changes nothing");
     fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
-    assert_ne!(held.borrow().color, start.color, "an arrow key in the closed list applies the next preset");
+    let next = PhotoFilter { color: PhotoFilterPreset::Warming81.color(), ..start };
+    assert_eq!(*held.borrow(), next, "an arrow key in the closed list applies the next preset");
     *held.borrow_mut() = start;
     fixture.settle();
+    steps.borrow_mut().clear();
     fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE), key_press(Key::ArrowUp, Modifiers::NONE)]).settle();
     assert_eq!(*held.borrow(), start);
+    assert_eq!(*steps.borrow(), [(Some(start), next), (Some(next), start)], "one edit for each key");
 }
 
 /// The node of `role` named `name`.

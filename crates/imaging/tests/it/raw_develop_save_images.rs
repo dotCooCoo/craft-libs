@@ -8,7 +8,7 @@ use craft_ui::runtime::access::Role;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::trial;
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, Vec2};
 use serde_json::json;
 
 use super::raw_develop_sync::{Harness, NAMES, open_with, settings};
@@ -156,28 +156,42 @@ fn a_number_that_the_app_sets_while_the_preset_list_is_open_stays() {
     assert_eq!(options(&harness), start, "the last quality of the app");
 }
 
-/// The options can hold a number outside the range of its field. A typed number is kept in the range, and an edit that is
-/// canceled, or whose text is deleted as the field loses the focus, gives back the exact number from before it.
+/// The options can hold a number outside the range of its field. A typed or dragged number is kept in the range. Escape
+/// during the drag, or deleting the typed text as the field loses the focus, gives back the exact number from before the
+/// edit. Escape during the typing closes the window, so that row drags.
 #[trial]
 fn a_canceled_number_of_the_save_options_keeps_its_exact_value() {
     let percentage = |percent: f64| json!({"resize": true, "fit": "percentage", "percent": percent});
-    for (name, field, options, start, typed, kept) in [
-        ("Resolution", "resolution", json!({"resolution": 1200}), json!(1200), "300", json!(300)),
-        ("Percent", "percent", percentage(0.5), json!(0.5), "70", json!(70.0)),
+    for (name, field, options, start, by, typed, kept) in [
+        ("Resolution", "resolution", json!({"resolution": 1200}), json!(1200), -250.0, "300", json!(300)),
+        ("Percent", "percent", percentage(0.5), json!(0.5), 250.0, "70", json!(70.0)),
     ] {
-        for ending in [vec![Key::Escape], vec![Key::Backspace, Key::Tab]] {
-            let case = format!("{name}, ended with {ending:?}");
+        for drags in [true, false] {
+            let case = format!("{name}, a drag: {drags}");
             let mut harness = Harness::new(open());
             harness.set("saveImages", json!(true)).expect("the window opens");
             harness.set("saveOptions", options.clone()).expect("the window takes the options");
             let now = |harness: &Harness| harness.fields()["saveImages"]["options"][field].clone();
             assert_eq!(now(&harness), start, "{case}: the options hold the number");
-            let number = harness.named(Role::SPIN_BUTTON, name).expect("the number field");
-            harness.fixture.access(AccessActionKind::Focus, &number).settle();
-            harness.fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
-            assert_eq!(now(&harness), kept, "{case}: the typed number applies");
-            harness.fixture.key(Key::A, Modifiers::COMMAND);
-            harness.fixture.frame(ending.iter().map(|&key| key_press(key, Modifiers::NONE)).collect()).settle();
+            if drags {
+                // The focus scrolls the list below the number fields into view, and the fields with it.
+                let below = harness.named(Role::COMBO_BOX, "Sharpen For").expect("the list below the number fields");
+                harness.fixture.access(AccessActionKind::Focus, &below).settle();
+                let from = harness.named(Role::SPIN_BUTTON, name).expect("the number field").center();
+                let by = Vec2::new(by, 0.0);
+                harness.fixture.drag_hold_at(from, by);
+                let dragged = now(&harness).as_f64().expect("the dragged number");
+                assert!(dragged > 100.0 && dragged < 999.5, "{case}: the dragged number applies: {dragged}");
+                harness.fixture.key(Key::Escape, Modifiers::NONE).release_at(from + by).settle();
+            } else {
+                let number = harness.named(Role::SPIN_BUTTON, name).expect("the number field");
+                harness.fixture.access(AccessActionKind::Focus, &number).settle();
+                harness.fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+                assert_eq!(now(&harness), kept, "{case}: the typed number applies");
+                harness.fixture.key(Key::A, Modifiers::COMMAND);
+                harness.fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+            }
+            assert_eq!(harness.fields()["saveImages"]["windowOpen"], true, "{case}: the window stays open");
             assert_eq!(now(&harness), start, "{case}");
         }
     }
