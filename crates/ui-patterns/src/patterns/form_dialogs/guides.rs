@@ -651,9 +651,10 @@ fn group_box(ui: &mut Ui, measure: &Measure<'_>, group: &mut GuideGroup, kind: G
             let field = measure.input(ui, size_label.clone(), shown, extent);
             measure.note_edit(&field.edit.events);
             let edited = cx.memory::<EditedPart<Option<GuideLength>>>();
-            // An empty field is a value of its own here: the automatic size.
+            // A field that is left empty gives a value of its own here: the automatic size. While its text is deleted or
+            // refused, the exact size from before the typing holds.
             let events = field.edit.events.clone().map(Some);
-            edited.land_whole(&events, false, &mut group.size, |size, typed: Option<f64>| {
+            edited.land_whole(&events, field.empty_draft, &mut group.size, |size, typed: Option<f64>| {
                 *size = typed.map(|number| match *size {
                     Some(now) => measure.typed(now, number, extent),
                     None => GuideLength::new(number, measure.units.ruler),

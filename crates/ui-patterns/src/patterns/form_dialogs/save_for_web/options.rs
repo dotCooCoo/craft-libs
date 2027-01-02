@@ -1366,7 +1366,8 @@ impl WebSize {
 }
 
 /// Applies the `events` of the size field whose running gesture is in `edited`. A typed number goes through `set`. A
-/// canceled or empty edit puts back the exact size from before it, and keeps what another field changed in the meantime.
+/// canceled or empty edit puts back the exact size from before it, and keeps what another field changed in the meantime,
+/// also when that change ended the edit.
 fn land_size(
     options: &mut SaveForWebOptions,
     link: &mut LinkedSize,
@@ -1375,12 +1376,13 @@ fn land_size(
     set: impl Fn(&mut SaveForWebOptions, &mut LinkedSize, f64),
 ) {
     let mut now = WebSize::of(options, link);
-    edited.take_in(&now, |start, left, now| WebSize::merged(start, left, now, link));
     if events.is_empty() {
+        edited.take_in(&now, |start, left, now| WebSize::merged(start, left, now, link));
         return;
     }
     let (base, base_link) = (options.clone(), link.clone());
-    let wrote = edited.land(events, empty, &mut now, |size, number| {
+    let merged = |start: &WebSize, left: &WebSize, now: &WebSize| WebSize::merged(start, left, now, &base_link);
+    let wrote = edited.land_merged(events, empty, &mut now, merged, |size, number| {
         let (mut options, mut link) = (base.clone(), base_link.clone());
         size.clone().write_to(&mut options, &mut link);
         set(&mut options, &mut link, number);

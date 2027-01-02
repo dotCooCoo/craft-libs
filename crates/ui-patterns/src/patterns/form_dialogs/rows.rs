@@ -426,11 +426,12 @@ impl<'a> ParamRows<'a> {
                     _ => None,
                 };
                 pass.begin(&filled, state, cx.keep::<Memo>().clone());
-                // Where a change rule took a value away, the row's default written above is still what the rule left. Any
-                // other difference is a change by something else, which a cancel keeps.
+                // Where a change rule took a value away, a default that its row fills in is still what the rule left, whether
+                // the row is in this group or in another one over the same values. Any other difference is a change by
+                // something else, which a cancel keeps.
                 for (key, kept) in pass.memo.linked.values_mut().flat_map(|linked| &mut linked.keys) {
                     let now = slot(&filled, key);
-                    if kept.left == (None, false) && slot(&before, key) == kept.left {
+                    if kept.left == (None, false) && (slot(&before, key) == kept.left || filled.is_defaulted(key)) {
                         kept.left = now;
                     } else {
                         kept.take_in(now);

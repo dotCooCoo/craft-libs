@@ -696,6 +696,32 @@ fn a_guide_length_that_the_app_sets_in_another_unit_during_the_typing_stays() {
     }
 }
 
+/// A column width that Enter refuses, or whose text is deleted, is the percentage from before the typing. A field that is
+/// left empty gives the automatic width.
+#[trial]
+fn a_refused_guide_width_keeps_its_percentage() {
+    let layout = |width| {
+        let mut values = GuideLayoutValues::default();
+        values.options.columns = GuideGroup::new(true, 3, width, GuideLength::pixels(10.0));
+        open_guide_layout(values)
+    };
+    let (_, other, other_id) = layout(None);
+    let automatic = listed(&other, other_id)["columns"].clone();
+    let (mut fixture, host, id) = layout(Some(GuideLength::percent(20.0)));
+    let columns = || listed(&host, id)["columns"].clone();
+    let before = columns();
+    let field = fixture.by_label("Width").expect("the width of the columns");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+    assert_ne!(columns(), before, "the typed width applies");
+    fixture.type_text("x").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(columns(), before, "Enter refuses the text");
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(columns(), before, "the text is deleted");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(columns(), automatic, "the field is left empty");
+}
+
 /// New Guide Layout opened on a preset with rows of the user's own keeps both after a refused list.
 #[trial]
 fn a_refused_list_leaves_the_guide_layout_preset_and_its_rows() {

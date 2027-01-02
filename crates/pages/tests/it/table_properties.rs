@@ -90,7 +90,6 @@ fn two_cells(length: TableLength) -> (Fixture, Rc<RefCell<Vec<f64>>>) {
             TableLength::RowHeight => values.row_height = shared,
             TableLength::ColumnWidth => values.column_width = shared,
             TableLength::Inset(index) => values.insets[index] = shared,
-            _ => {}
         }
         let out = TableProperties::new(&values, UnitKind::Points).show(ui);
         for edit in &out.length_edits {

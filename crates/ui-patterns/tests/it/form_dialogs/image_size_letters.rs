@@ -3,7 +3,7 @@
 //! Size field that is left empty keeps its size.
 
 use craft_behavior::PixelSize;
-use craft_ui::dialog::{DialogHost, DialogResult};
+use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     CanvasSize, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues,
 };
@@ -111,6 +111,22 @@ fn a_linked_width_set_while_the_height_ends_empty_keeps_its_height() {
     events.extend([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)));
     fixture.frame(events).idle(3);
     assert_eq!(confirm(&mut fixture, &host).size, PixelSize::new(602, 452));
+}
+
+/// A width that the app sets while a linked width is typed ends the typing. With the sides unlinked in the same step, the
+/// height is the one from before the typing.
+#[trial]
+fn a_width_that_the_app_sets_unlinked_during_the_typing_puts_the_height_back() {
+    let host = image_host();
+    let mut fixture = open_fixture(&host);
+    // The linked height is 450 while the width of 600 is typed.
+    type_over(&mut fixture, "Width", "600");
+    for (field, value) in [("constrain", false.into()), ("width", 300.0.into())] {
+        let set = host.borrow_mut().get_mut::<HostedImageSize>().map(|dialog| dialog.set_json_field(fixture.ctx(), field, value));
+        assert_eq!(set, Some(Ok(())), "{field}: the dialog takes the field");
+    }
+    fixture.idle(3);
+    assert_eq!(confirm(&mut fixture, &host).size, PixelSize::new(300, 900));
 }
 
 /// Resample turned off while a typed width is open keeps the pixels of the document when the width is left empty, also

@@ -4130,6 +4130,37 @@ fn escape_in_a_row_puts_back_a_value_that_its_change_rule_took_away() {
     assert_eq!(*values.borrow(), start);
 }
 
+/// The row whose value the change rule takes away can be in another group over the same values, such as the rows of a tab
+/// beside the shared rows. Escape puts its value back there too, and leaves a value that the app sets in the meantime, also
+/// when it is the default.
+#[trial]
+fn escape_in_a_row_puts_back_a_value_that_its_change_rule_took_from_another_group() {
+    for (set, left) in [(None, 8.0), (Some(2.0), 2.0), (Some(5.0), 5.0)] {
+        let start = DialogFields::from_pairs([("row", FieldValue::Number(3.0)), ("linked", FieldValue::Number(8.0))]);
+        let values = Rc::new(RefCell::new(start));
+        let shared = [Param::number("row", "Row", 1.0, 1.0, 0).on_change(clear_linked)];
+        let tab = [Param::number("linked", "Linked", 2.0, 1.0, 0)];
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let fields = &mut *shown.borrow_mut();
+            let _ = ParamRows::new("Shared", &shared, Bind::bound(&mut *fields)).show(ui);
+            let _ = ParamRows::new("Tab", &tab, Bind::bound(&mut *fields)).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+        let held = |key: &str| values.borrow().number(key);
+        assert_eq!((held("row"), held("linked")), (Some(7.0), Some(2.0)), "{set:?}: the other row has its default");
+        if let Some(number) = set {
+            values.borrow_mut().set("linked", FieldValue::Number(number));
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!((held("row"), held("linked")), (Some(3.0), Some(left)), "{set:?}");
+    }
+}
+
 /// Escape leaves the value that the app gives a row after the change rule took the older one away.
 #[trial]
 fn escape_in_a_choice_row_keeps_a_newer_value_that_its_change_rule_would_take_away() {

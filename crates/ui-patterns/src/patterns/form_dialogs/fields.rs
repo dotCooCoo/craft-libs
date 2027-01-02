@@ -121,6 +121,10 @@ pub struct DialogFields {
     /// The keys of the tabs a reset button reset ([`DialogFields::mark_reset`]).
     #[serde(skip)]
     reset: BTreeSet<String>,
+    /// The keys whose values are defaults that their rows filled in, and that nothing has set since
+    /// ([`DialogFields::fill_default`]).
+    #[serde(skip)]
+    defaulted: BTreeSet<String>,
 }
 
 /// Equal when the values are; the opening snapshot is bookkeeping, not content.
@@ -144,6 +148,7 @@ impl DialogFields {
             mixed: BTreeSet::new(),
             opening_mixed: BTreeSet::new(),
             reset: BTreeSet::new(),
+            defaulted: BTreeSet::new(),
         }
     }
 
@@ -151,7 +156,19 @@ impl DialogFields {
     pub fn set(&mut self, key: impl Into<String>, value: impl Into<FieldValue>) {
         let key = key.into();
         self.mixed.remove(&key);
+        self.defaulted.remove(&key);
         self.values.insert(key, value.into());
+    }
+
+    /// Sets `key` to `value`, the default of its row, and notes that the row filled it in.
+    pub(super) fn fill_default(&mut self, key: &str, value: FieldValue) {
+        self.set(key, value);
+        self.defaulted.insert(key.to_owned());
+    }
+
+    /// Whether the value under `key` is the default that its row filled in, and nothing has set the key since.
+    pub(super) fn is_defaulted(&self, key: &str) -> bool {
+        self.defaulted.contains(key)
     }
 
     /// Marks `key` as differing over what the dialog or panel edits: its value is removed and its row shows blank. The
@@ -159,6 +176,7 @@ impl DialogFields {
     pub fn set_mixed(&mut self, key: impl Into<String>) {
         let key = key.into();
         self.values.remove(&key);
+        self.defaulted.remove(&key);
         self.mixed.insert(key);
     }
 
@@ -174,12 +192,14 @@ impl DialogFields {
 
     /// The value under `key`, mutably.
     pub fn get_mut(&mut self, key: &str) -> Option<&mut FieldValue> {
+        self.defaulted.remove(key);
         self.values.get_mut(key)
     }
 
     /// Removes `key` and returns its value; the key is no longer marked mixed.
     pub fn remove(&mut self, key: &str) -> Option<FieldValue> {
         self.mixed.remove(key);
+        self.defaulted.remove(key);
         self.values.remove(key)
     }
 
@@ -331,12 +351,14 @@ impl DialogFields {
             if self.values.get(key) != Some(value) {
                 self.values.insert(key.clone(), value.clone());
                 self.mixed.remove(key);
+                self.defaulted.remove(key);
                 changed = true;
             }
         }
         for key in &self.opening_mixed {
             if self.mixed.insert(key.clone()) {
                 self.values.remove(key);
+                self.defaulted.remove(key);
                 changed = true;
             }
         }

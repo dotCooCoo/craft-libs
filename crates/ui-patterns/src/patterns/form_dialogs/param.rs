@@ -2991,13 +2991,13 @@ pub(crate) fn fill_defaults(params: &[Param], fields: &mut DialogFields) {
             && !fields.is_mixed(&param.key)
             && let Some(value) = param.default_value()
         {
-            fields.set(param.key.as_str(), value);
+            fields.fill_default(&param.key, value);
         }
         if let Some(units) = param.options.as_deref().and_then(|o| o.units()).filter(|units| !units.is_shared())
             && !fields.contains(units.key())
             && let Some(unit) = units.list().get(units.initial())
         {
-            fields.set(units.key(), FieldValue::Text(unit.id.clone()));
+            fields.fill_default(units.key(), FieldValue::Text(unit.id.clone()));
         }
     }
 }

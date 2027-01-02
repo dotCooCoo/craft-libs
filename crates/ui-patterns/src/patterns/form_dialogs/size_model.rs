@@ -297,7 +297,7 @@ impl LinkedSize {
 
     /// Applies the `events` of the width, height or resolution field whose running gesture is in `edited`. A typed number
     /// goes through `set`. A canceled or empty edit puts back the exact size from before it, and keeps what another field
-    /// changed in the meantime.
+    /// changed in the meantime, also when that change ended the edit.
     pub(super) fn land(
         &mut self,
         edited: &mut EditedPart<SizePart>,
@@ -306,9 +306,9 @@ impl LinkedSize {
         set: impl Fn(&mut LinkedSize, f64),
     ) {
         let mut part = self.part();
-        edited.take_in(&part, |start, left, now| self.merged(start, left, now));
         let base = self.clone();
-        let wrote = edited.land(events, empty, &mut part, |part, number| {
+        let merged = |start: &SizePart, left: &SizePart, now: &SizePart| base.merged(start, left, now);
+        let wrote = edited.land_merged(events, empty, &mut part, merged, |part, number| {
             let mut size = base.clone();
             size.put(part.clone());
             set(&mut size, number);

@@ -186,6 +186,23 @@ fn a_web_percent_unlinked_during_its_edit_comes_back_exactly() {
     assert_eq!((now.size, now.percent, now.constrain_proportions), (None, 100.0, false));
 }
 
+/// An unlinked width that is set while a percent is typed ends the typing. The width stays, and the height is the one from
+/// before the typing.
+#[trial]
+fn a_web_width_set_while_a_percent_is_typed_puts_the_height_back() {
+    let mut options = SaveForWebOptions::default();
+    options.constrain_proportions = false;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+    let [width, percent] = ["Width", "Percent"].map(|label| fixture.by_label(label).expect("the size field"));
+    fixture.click(&percent).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("50").idle(4);
+    assert_eq!((current(&host).size, current(&host).percent), (None, 50.0), "the typed percent applies");
+    // Setting Width moves the focus to it. The focus returns to Percent in the same frame, so the typing stays open.
+    let events = vec![access_request_on(AccessActionKind::SetValue(70.0), &width), access_request_on(AccessActionKind::Focus, &percent)];
+    fixture.frame(events).idle(4);
+    assert_eq!(current(&host).size, Some(PixelSize::new(70, 100)));
+}
+
 #[trial]
 fn initial_exact_size_respects_save_for_webs_side_limit() {
     let mut options = SaveForWebOptions::default();

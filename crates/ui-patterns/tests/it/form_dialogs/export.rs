@@ -1125,3 +1125,21 @@ fn an_export_scale_unlinked_during_its_edit_comes_back_exactly() {
     fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
     assert_eq!((options.borrow().size, options.borrow().lock_aspect), (ExportSize::Scale(100.0), false));
 }
+
+/// An unlinked width that the app sets while a scale is typed ends the typing. The width stays, and the height is the one
+/// from before the typing.
+#[trial]
+fn an_export_width_that_the_app_sets_while_a_scale_is_typed_puts_the_height_back() {
+    let mut given = ExportOptions::default();
+    given.size = ExportSize::Scale(100.0);
+    given.lock_aspect = false;
+    let options = Rc::new(RefCell::new(given));
+    let mut fixture = export_as(PixelSize::new(100, 100), &options);
+    let scale = fixture.by_label("Scale").expect("the scale field");
+    fixture.click(&scale).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("50").idle(2);
+    assert_eq!(options.borrow().size, ExportSize::Scale(50.0), "the typed scale applies");
+    options.borrow_mut().size = ExportSize::pixels(70, 50);
+    fixture.settle();
+    assert_eq!(options.borrow().size, ExportSize::pixels(70, 100));
+}

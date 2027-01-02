@@ -366,6 +366,45 @@ fn automation_edits_the_row_it_selects() {
     assert!(refused.is_some_and(|set| set.is_err()), "an id the list has no row for is refused");
 }
 
+/// A number typed for one row does not change the row that automation selects next, also when that row has the same number.
+/// Text deleted in the field then puts back the number of the row that is selected.
+#[trial]
+fn a_number_typed_for_one_row_leaves_the_row_selected_next_alone() {
+    let row = |id: &str, width, quality| {
+        let mut options = settings("jpg");
+        (options.size, options.quality, options.lock_aspect) = (ExportSize::pixels(width, 100), quality, false);
+        ExportAsAsset::new(id, id, PixelSize::new(100, 100)).options(options)
+    };
+    for (label, typed) in [("Width", "50"), ("Quality", "30")] {
+        let (host, mut fixture) = dialog_over([row("first", 100, 80), row("second", 50, 30)]);
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        let field = fields.into_iter().find(|target| fixture.tree().name_of(target.node) == Some(label)).expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        let set = host.borrow_mut().get_mut::<HostedExportAs>().map(|dialog| dialog.set_json_field(fixture.ctx(), "row", "second".into()));
+        assert_eq!(set, Some(Ok(())), "{label}: the second row is selected");
+        fixture.settle();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+        let host = host.borrow();
+        let rows = &host.get::<HostedExportAs>().and_then(HostedExportAs::asset_rows).expect("the rows are open").rows;
+        let second = &rows[1].options;
+        assert_eq!((second.size, second.quality), (ExportSize::pixels(50, 100), 30), "{label}: the second row");
+        let first = if label == "Width" { (ExportSize::pixels(50, 100), 80) } else { (ExportSize::pixels(100, 100), 30) };
+        assert_eq!((rows[0].options.size, rows[0].options.quality), first, "{label}: the first row has the typed number");
+    }
+}
+
+/// A host running one Export As over `assets`, the first of them selected.
+fn dialog_over(assets: [ExportAsAsset; 2]) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1500.0, 1000.0));
+    host.borrow_mut().open(HostedExportAs::new("Poster", document(), ExportOptions::default()).rows(assets));
+    fixture.idle(10);
+    (host, fixture)
+}
+
 /// A list whose last field is refused leaves the selected row, each row's own settings, the ticks and the empty path as
 /// they were; the same list without that field applies.
 #[trial]

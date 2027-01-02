@@ -517,6 +517,7 @@ impl<'a> ExportAsDialog<'a> {
             formats: &formats,
             methods: &methods,
             source: Cell::new(source),
+            row: Cell::new(0),
             words: &words,
             sizing: env.words::<SizingWords>(),
             units: env.units(),
@@ -642,6 +643,7 @@ impl<'a> ExportAsDialog<'a> {
                     // The list ran first, so the settings, the preview and the answer follow the row it selected.
                     let at = pass.row_of(cell);
                     pass.source.set(cell.borrow().rows[at].asset.source);
+                    pass.row.set(at);
                     // The row's settings are the value the form edits. They are read when the row changes rather than
                     // in every pass: settings a host or a Reset put into the value stay, and the pass that follows
                     // writes them into the row. A pass that edits nothing still writes its value back into the row,
@@ -652,9 +654,12 @@ impl<'a> ExportAsDialog<'a> {
                     if !first && held.value_row != at {
                         // Another asset is selected: the picture and estimate shown belong to the one before, and the
                         // app is asked for this one's even when its settings equal the other's. The size error a
-                        // rejected edit left belongs to that one before too: the new row's own settings are valid.
+                        // rejected edit left belongs to that one before too: the new row's own settings are valid. So do
+                        // the sizes that a cancel puts back; the fields drop their open edits by their edit target.
                         held.shown = None;
                         held.error = None;
+                        held.size_edits = Default::default();
+                        held.side_typed = [None; 2];
                         held.revisions.renew();
                     }
                     held.value_row = at;
@@ -1403,6 +1408,9 @@ struct Pass<'p> {
     /// The size the settings, the preview and the answer are for: the document's, or the selected asset's once the
     /// asset list has run in this pass.
     source: Cell<PixelSize>,
+    /// The row of the row list whose settings the fields edit, which is the edit target of each field; 0 without a row
+    /// list.
+    row: Cell<usize>,
     words: &'p ExportWords,
     sizing: std::sync::Arc<SizingWords>,
     units: Units,
@@ -1631,7 +1639,7 @@ impl Pass<'_> {
         let chosen = self.formats.iter().position(|format| format.id == options.format).unwrap_or(0);
         let entries: Vec<Entry<usize>> = self.formats.iter().enumerate().map(|(at, format)| Entry::new(at, format.name)).collect();
         Field::new(words.format.clone()).id_salt("format").show(ui, |ui, cx| {
-            let picked = Select::new(words.format.clone(), Bind::given(chosen), &entries).show(ui);
+            let picked = Select::new(words.format.clone(), Bind::given(chosen), &entries).edit_target(self.row.get()).show(ui);
             // A format sets the quality and Lossless too. Escape puts all three back, except what the app set since.
             let mut part = (options.format.clone(), options.quality, options.lossless);
             let edited = cx.memory::<EditedPart<(String, u8, bool)>>();
@@ -1670,6 +1678,7 @@ impl Pass<'_> {
             row(ui, &words.quality, "quality", |ui| {
                 let field = SliderField::new(words.quality.clone(), Bind::given(f64::from(options.quality)), range.clone())
                     .step(1.0)
+                    .edit_target(self.row.get())
                     .layout(SliderFieldLayout::Inline);
                 let marks = quality_marks(format, words);
                 let field = if marks.is_empty() { field } else { field.marks_labelled(marks) };
@@ -1683,7 +1692,7 @@ impl Pass<'_> {
             let entries: Vec<Entry<u8>> = std::iter::once(Entry::new(0, words.auto.clone()))
                 .chain(format.bits.iter().map(|bits| Entry::new(*bits, bits.to_string())))
                 .collect();
-            choose(ui, &words.bits, "bits", &entries, &mut options.bits);
+            choose(ui, &words.bits, "bits", &entries, self.row.get(), &mut options.bits);
         }
         if format.transparency {
             check(ui, &words.transparency, "transparency", &mut options.transparency);
@@ -1781,12 +1790,16 @@ impl Pass<'_> {
             let n = (at + 1).to_string();
             Row::new().id_salt(("scale-row", at)).show(ui, |ui, _| {
                 let name = words.size_n.fill(&[("n", n.as_str())]);
-                if let Some(size) = Select::new(name, Bind::given(row.size), &sizes).show(ui).landed().copied() {
+                let target = self.row.get();
+                if let Some(size) = Select::new(name, Bind::given(row.size), &sizes).edit_target(target).show(ui).landed().copied() {
                     row.size = size;
                 }
                 let name = Label::from(words.suffix_n.fill(&[("n", n.as_str())]));
-                let typed =
-                    TextField::new(name, Bind::given(row.suffix.clone())).limit(ScaleRow::MAX_SUFFIX).placeholder(words.suffix.clone()).show(ui);
+                let typed = TextField::new(name, Bind::given(row.suffix.clone()))
+                    .limit(ScaleRow::MAX_SUFFIX)
+                    .placeholder(words.suffix.clone())
+                    .edit_target(target)
+                    .show(ui);
                 if let Some(suffix) = typed.value().cloned() {
                     row.suffix = suffix;
                 }
@@ -1853,6 +1866,7 @@ impl Pass<'_> {
                 .step(UnitKind::Percent.step())
                 .range(1.0..=top_scale)
                 .presets(presets.as_slice())
+                .edit_target(self.row.get())
                 .show(ui);
             let picked = match field.preset {
                 Some(NumberPick::Number(picked)) => Some(picked),
@@ -1861,8 +1875,7 @@ impl Pass<'_> {
             // A preset past the limit (500 percent of a 100000 pixel side) applies held to it and says so.
             let scale_held = field.out_of_range.is_some() || picked.is_some_and(|picked| picked > top_scale);
             let set = |edit: &mut SizeEdit, scale: f64| edit.set_scale(source, scale.clamp(1.0, top_scale), scale_held);
-            scale_edit.take_in(&edit, merged);
-            scale_edit.land(&field.edit.events, field.empty_draft, &mut edit, set);
+            scale_edit.land_merged(&field.edit.events, field.empty_draft, &mut edit, merged, set);
             if let Some(picked) = picked {
                 set(&mut edit, picked);
             }
@@ -1884,10 +1897,11 @@ impl Pass<'_> {
                     .unit_kind(UnitKind::Pixels)
                     .step(UnitKind::Pixels.step())
                     .range(min..=top)
+                    .edit_target(self.row.get())
                     .show(ui);
                 let held = field.out_of_range.is_some();
-                side_edit.take_in(&edit, merged);
-                side_edit.land(&field.edit.events, field.empty_draft, &mut edit, |edit, typed| edit.set_side(source, is_width, typed, held));
+                let set = |edit: &mut SizeEdit, typed: f64| edit.set_side(source, is_width, typed, held);
+                side_edit.land_merged(&field.edit.events, field.empty_draft, &mut edit, merged, set);
                 match field.edit.events.last() {
                     Some(EditEvent::Update { value: Some(typed), .. }) if !field.empty_draft => *side_typed = Some((edit.size, *typed)),
                     Some(_) => *side_typed = None,
@@ -1909,7 +1923,8 @@ impl Pass<'_> {
         held.size_seen = Some(options.size);
         row(ui, &self.sizing.resample, "resample", |ui| {
             let entries = Resample::entries(&self.sizing, self.methods);
-            if let Some(method) = Select::new(self.sizing.resample.clone(), Bind::given(options.resample), &entries).show(ui).landed().copied() {
+            let list = Select::new(self.sizing.resample.clone(), Bind::given(options.resample), &entries).edit_target(self.row.get());
+            if let Some(method) = list.show(ui).landed().copied() {
                 options.resample = method;
             }
         });
@@ -2030,10 +2045,10 @@ fn check(ui: &mut Ui, name: &Label, salt: &str, value: &mut bool) {
     }
 }
 
-/// A select of `entries` in a field named `name`, over `value`.
-fn choose<T: craft_behavior::Value>(ui: &mut Ui, name: &Label, salt: &str, entries: &[Entry<T>], value: &mut T) {
+/// A select of `entries` in a field named `name`, over `value`. The value belongs to the row `target` of the row list.
+fn choose<T: craft_behavior::Value>(ui: &mut Ui, name: &Label, salt: &str, entries: &[Entry<T>], target: usize, value: &mut T) {
     row(ui, name, salt, |ui| {
-        if let Some(picked) = Select::new(name.clone(), Bind::given(value.clone()), entries).show(ui).landed().cloned() {
+        if let Some(picked) = Select::new(name.clone(), Bind::given(value.clone()), entries).edit_target(target).show(ui).landed().cloned() {
             *value = picked;
         }
     });
