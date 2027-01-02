@@ -1,5 +1,7 @@
 //! The screen tests of craft-theme-store, folded into the lib's test target.
 
+#![allow(clippy::expect_used, reason = "trial code: clippy.toml allows expect in tests, and trials are compiled into the library")]
+
 use craft_theme::builtins;
 use craft_theme_store::ui::AppearancePage;
 use craft_theme_store::{SelectionChange, SuiteClient};
