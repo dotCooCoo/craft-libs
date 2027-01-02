@@ -209,8 +209,25 @@ fn escape_in_the_amount_field_changes_only_the_pin_that_was_edited() {
         });
         fixture.settle();
         let field = fixture.by_role(Role::SPIN_BUTTON)[0];
-        fixture.click(&field).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text("30").settle();
+        let probe = |fixture: &Fixture, at: &str| {
+            let texts: Vec<_> = fixture.texts().iter().map(|text| format!("{text:?}").chars().take(160).collect::<String>()).collect();
+            eprintln!("PROBE {at}: focus {:?} role {:?} amount {} texts {texts:?}", fixture.focused_stop(), fixture.focused_role(), pins.borrow().pins[0].amount);
+        };
+        eprintln!("PROBE field {:?} at {:?}", field.node, field.rect);
+        for target in fixture.by_role(Role::SPIN_BUTTON).iter().chain(&fixture.by_role(Role::SLIDER)) {
+            eprintln!("PROBE target {:?} {:?}", target.node, target.rect);
+        }
+        probe(&fixture, "start");
+        fixture.click(&field);
+        probe(&fixture, "clicked");
+        fixture.settle();
+        probe(&fixture, "settled");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        probe(&fixture, "all");
+        fixture.type_text("30");
+        probe(&fixture, "typed");
+        fixture.settle();
+        probe(&fixture, "typed and settled");
         assert_eq!(pins.borrow().pins[0].amount, 30.0, "the typed amount shows at once");
         if app_selects {
             pins.borrow_mut().selected = Some(1);
