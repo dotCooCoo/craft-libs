@@ -3731,7 +3731,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 group = group.wheel_selects_tabs();
             }
             if scene.config.tab_double_click_minimizes {
-                group = group.tab_double_click_minimizes();
+                group = group.tab_double_click_minimizes().layout_minimized(scene.unpruned.minimized(&members[at]));
             }
             group
         };
