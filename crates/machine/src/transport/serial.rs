@@ -5,7 +5,7 @@
 use std::io::{Read as _, Write as _};
 use std::time::Duration;
 
-use super::{DEFAULT_TIMEOUT, Transport};
+use super::{DEFAULT_TIMEOUT, Transport, WAITING_LIMIT};
 use crate::MachineError;
 
 pub struct SerialTransport {
@@ -35,6 +35,24 @@ impl Transport for SerialTransport {
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(0),
             Err(e) => Err(MachineError::Transport(format!("{}: {e}", self.name))),
         }
+    }
+
+    fn take_waiting(&mut self) -> Result<Vec<u8>, MachineError> {
+        let mut taken = Vec::new();
+        let mut buf = [0u8; 256];
+        while taken.len() < WAITING_LIMIT {
+            let waiting = self.port.bytes_to_read().map_err(|e| MachineError::Transport(format!("{}: {e}", self.name)))?;
+            let n = usize::try_from(waiting).unwrap_or(usize::MAX).min(buf.len());
+            if n == 0 {
+                break;
+            }
+            let got = self.read(buf.get_mut(..n).unwrap_or_default())?;
+            if got == 0 {
+                break;
+            }
+            taken.extend_from_slice(buf.get(..got).unwrap_or_default());
+        }
+        Ok(taken)
     }
 
     fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, MachineError> {

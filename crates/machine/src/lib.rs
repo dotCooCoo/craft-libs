@@ -666,10 +666,15 @@ pub fn send_program(transport: &mut dyn Transport, program: &CutProgram) -> Resu
     transport.write(&program.to_stream())
 }
 
-fn read_reply(transport: &mut dyn Transport) -> Result<Vec<u8>, MachineError> {
-    let mut buf = [0u8; 64];
-    let n = transport.read(&mut buf)?;
-    Ok(buf.get(..n).map(<[u8]>::to_vec).unwrap_or_default())
+/// One GP-GL reply, up to and with its ETX. A reply without one ends when nothing follows it.
+/// Empty when nothing arrives.
+pub(crate) fn read_reply(transport: &mut dyn Transport) -> Result<Vec<u8>, MachineError> {
+    let mut reply = Vec::new();
+    transport::collect(transport, &mut reply, None, &|r| r.contains(&ETX))?;
+    if let Some(end) = reply.iter().position(|b| *b == ETX) {
+        reply.truncate(end.saturating_add(1));
+    }
+    Ok(reply)
 }
 
 /// Ask a Silhouette-family device for its status (`ESC ENQ`).

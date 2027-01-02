@@ -18,13 +18,15 @@ use web_sys::{
 
 use super::{
     AsyncTransport,
-    ble_gatt::{INDICATE, MAX_REPLY, PACKET, SERVICE, WRITE},
-    silhouette_ble_probe::{SilhouetteBleProbe, by_advertised_name, chooser_names, probe},
+    ble_gatt::{INDICATE, PACKET, SERVICE, WRITE},
+    silhouette_ble_probe::{REPLY_LIMIT, SilhouetteBleProbe, append_piece, by_advertised_name, chooser_names, probe},
 };
 use crate::{DeviceRegistry, ESC_STATUS, MachineError};
 
 const OP_TIMEOUT_MS: i32 = 5_000;
 const CONNECT_TIMEOUT_MS: i32 = 20_000;
+/// How long the next piece of a reply may take.
+const REPLY_GAP_MS: i32 = 500;
 
 fn error(message: &str) -> MachineError {
     MachineError::Transport(format!("Web Bluetooth: {message}"))
@@ -148,11 +150,10 @@ async fn probe_with_filter(require_service: bool) -> Result<Option<SilhouetteBle
             return;
         }
         let mut inbox = notifier_inbox.borrow_mut();
-        if data.byte_length() > MAX_REPLY || inbox.reply.is_some() {
+        // DataView#getUint8 honors its own byte offset. One byte past the limit is enough to refuse.
+        let piece: Vec<u8> = (0..data.byte_length().min(REPLY_LIMIT + 1)).map(|i| data.get_uint8(i)).collect();
+        if !append_piece(inbox.reply.get_or_insert_default(), &piece) {
             inbox.failure = Some("unexpected cutter reply");
-        } else {
-            // DataView#getUint8 honors its own byte offset.
-            inbox.reply = Some((0..data.byte_length()).map(|i| data.get_uint8(i)).collect());
         }
         inbox.wake();
     })?;
@@ -210,6 +211,21 @@ impl Inbox {
     }
 }
 
+/// What has arrived since the last read, once there is something.
+fn next_piece(inbox: &RefCell<Inbox>) -> impl Future<Output = Result<Vec<u8>, MachineError>> {
+    poll_fn(move |cx| {
+        let mut inbox = inbox.borrow_mut();
+        if let Some(failure) = inbox.failure {
+            return Poll::Ready(Err(error(failure)));
+        }
+        if let Some(reply) = inbox.reply.take() {
+            return Poll::Ready(Ok(reply));
+        }
+        inbox.waiter = Some(cx.waker().clone());
+        Poll::Pending
+    })
+}
+
 struct ReadOnlyTransport {
     window: Window,
     connection: Option<Connection>,
@@ -246,18 +262,20 @@ impl AsyncTransport for ReadOnlyTransport {
         let Some(connection) = self.connection.take() else {
             return Err(error("the connection is closed"));
         };
-        let reply = poll_fn(|cx| {
-            let mut inbox = self.inbox.borrow_mut();
-            if let Some(failure) = inbox.failure {
-                return Poll::Ready(Err(error(failure)));
-            }
-            if let Some(reply) = inbox.reply.take() {
-                return Poll::Ready(Ok(reply));
-            }
-            inbox.waiter = Some(cx.waker().clone());
-            Poll::Pending
-        });
-        let result = deadline(&self.window, OP_TIMEOUT_MS, reply).await??;
+        let result = deadline(&self.window, OP_TIMEOUT_MS, next_piece(&self.inbox)).await??;
+        self.connection = Some(connection);
+        Ok(result)
+    }
+
+    async fn read_more(&mut self) -> Result<Vec<u8>, MachineError> {
+        let Some(connection) = self.connection.take() else {
+            return Err(error("the connection is closed"));
+        };
+        // Silence after a part of a reply ends the reply, not the connection.
+        let result = match within(&self.window, REPLY_GAP_MS, next_piece(&self.inbox)).await? {
+            Some(piece) => piece?,
+            None => Vec::new(),
+        };
         self.connection = Some(connection);
         Ok(result)
     }
@@ -280,6 +298,12 @@ impl Drop for Timer {
 }
 
 pub(super) async fn deadline<F: IntoFuture>(window: &Window, ms: i32, operation: F) -> Result<F::Output, MachineError> {
+    within(window, ms, operation).await?.ok_or_else(|| error("cutter did not respond in time"))
+}
+
+/// What `operation` gives, or `None` when it takes longer than `ms`. An error means that the
+/// browser could not start the timer.
+async fn within<F: IntoFuture>(window: &Window, ms: i32, operation: F) -> Result<Option<F::Output>, MachineError> {
     let expired = Rc::new(Cell::new(false));
     let waiter = Rc::new(RefCell::new(None::<Waker>));
     let callback_expired = Rc::clone(&expired);
@@ -297,10 +321,10 @@ pub(super) async fn deadline<F: IntoFuture>(window: &Window, ms: i32, operation:
     let mut operation = std::pin::pin!(operation.into_future());
     poll_fn(|cx| {
         if expired.get() {
-            return Poll::Ready(Err(error("cutter did not respond in time")));
+            return Poll::Ready(Ok(None));
         }
         *waiter.borrow_mut() = Some(cx.waker().clone());
-        operation.as_mut().poll(cx).map(Ok)
+        operation.as_mut().poll(cx).map(|output| Ok(Some(output)))
     })
     .await
 }

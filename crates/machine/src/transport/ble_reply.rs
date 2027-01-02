@@ -14,6 +14,8 @@ enum Query {
 pub(super) struct Reply {
     query: Query,
     waiting: bool,
+    /// Part of the reply has arrived, so silence after it ends the reply.
+    answered: bool,
 }
 
 impl Reply {
@@ -28,12 +30,16 @@ impl Reply {
         } else {
             Query::Other
         };
+        self.answered = false;
         Ok(())
     }
 
-    pub(super) fn received(&mut self, n: usize) -> Result<(), MachineError> {
-        self.waiting = n == 0;
-        if self.waiting && matches!(self.query, Query::OneShot) {
+    /// Takes note of what one read returned. Empty means that nothing arrived in time.
+    pub(super) fn received(&mut self, bytes: &[u8]) -> Result<(), MachineError> {
+        // Padding can arrive well before the reply it belongs to.
+        self.answered |= bytes.iter().any(|b| *b != b' ');
+        self.waiting = !self.answered;
+        if self.waiting && bytes.is_empty() && matches!(self.query, Query::OneShot) {
             return Err(MachineError::Transport("Bluetooth LE cutter query timed out. Check the cutter and reconnect.".into()));
         }
         Ok(())
@@ -67,7 +73,7 @@ mod tests {
         }
         fn read(&mut self, buf: &mut [u8]) -> Result<usize, MachineError> {
             let n = self.link.read(buf)?;
-            self.reply.received(n)?;
+            self.reply.received(&buf[..n])?;
             Ok(n)
         }
     }
@@ -84,6 +90,16 @@ mod tests {
     }
 
     #[test]
+    fn silence_after_a_reply_without_an_end_mark_leaves_the_link_usable() {
+        let mut t = Delayed { link: MockTransport::with_replies(&[b"CAMEO 4", b" V1.20", b"", b"0", b"", b"1\x03"]), ..Default::default() };
+        assert_eq!(crate::query_version(&mut t).unwrap(), "CAMEO 4 V1.20");
+        assert_eq!(query_status(&mut t).unwrap(), DeviceStatus::Ready);
+        assert!(!t.status_pending());
+        assert_eq!(query_status(&mut t).unwrap(), DeviceStatus::Moving);
+        assert_eq!(t.link.written, [silhouette::VERSION_QUERY, ESC_STATUS.as_bytes(), ESC_STATUS.as_bytes()].concat());
+    }
+
+    #[test]
     fn silent_ble_probe_and_tool_query_report_transport_errors() {
         let mut probe = Delayed::default();
         assert!(matches!(crate::DeviceRegistry::builtin().probe(&mut probe), Err(MachineError::Transport(_))));
@@ -93,11 +109,14 @@ mod tests {
 
     #[test]
     fn delayed_registration_can_finish_without_allowing_a_status_query_in_between() {
-        let mut t = Delayed { link: MockTransport::with_replies(&[b"", b"0\x03"]), ..Default::default() };
+        let mut t = Delayed { link: MockTransport::with_replies(&[b"", b"    ", b"", b"0\x03"]), ..Default::default() };
         t.write(b"registration").unwrap();
         let mut buf = [0; 16];
-        assert_eq!(t.read(&mut buf).unwrap(), 0);
-        assert!(query_status(&mut t).is_err());
+        // Neither silence nor padding is the result.
+        for n in [0, 4, 0] {
+            assert_eq!(t.read(&mut buf).unwrap(), n);
+            assert!(query_status(&mut t).is_err());
+        }
         assert_eq!(t.read(&mut buf).unwrap(), 2);
         assert_eq!(&buf[..2], b"0\x03");
         assert!(t.write(b"next").is_ok());

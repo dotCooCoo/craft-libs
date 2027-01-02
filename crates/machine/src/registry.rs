@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-use crate::{Capabilities, MachineError, Transport};
+use crate::{Capabilities, MachineError, ProtocolId, Transport};
 
 /// The built-in table, compiled into the binary.
 pub const BUILTIN_MACHINES_TOML: &str = include_str!("../machines.toml");
@@ -39,6 +39,11 @@ pub struct UsbIds {
 /// USB vendor ids worth enumerating for cutters (Graphtec/Silhouette, Cameo 5 Alpha).
 pub const USB_VENDORS: &[u16] = &[0x0b4d, 0x3844];
 
+/// Whether two machine ids name the same machine: case and outer spaces don't count.
+pub(crate) fn same_id(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
 impl DeviceRegistry {
     /// The built-in table. Never panics: a table that failed to parse (caught
     /// by the test suite) reads as empty, and `builtin_error` says why.
@@ -59,13 +64,14 @@ impl DeviceRegistry {
         Ok(reg)
     }
 
-    /// This registry plus a user table; entries with an existing id replace it.
+    /// This registry plus a user table. An entry with an existing id (case and outer spaces don't
+    /// count) replaces that one, and the id keeps the spelling it has in this registry.
     pub fn with_overrides(&self, text: &str) -> Result<DeviceRegistry, MachineError> {
         let extra = DeviceRegistry::from_toml(text)?;
         let mut machines = self.machines.clone();
         for m in extra.machines {
-            match machines.iter_mut().find(|x| x.id == m.id) {
-                Some(slot) => *slot = m,
+            match machines.iter_mut().find(|x| same_id(&x.id, &m.id)) {
+                Some(slot) => *slot = Capabilities { id: std::mem::take(&mut slot.id), ..m },
                 None => machines.push(m),
             }
         }
@@ -78,8 +84,16 @@ impl DeviceRegistry {
         let bad = |m: String| Err(MachineError::Config(m));
         let mut ids = std::collections::HashSet::new();
         for m in &self.machines {
-            if m.id.trim().is_empty() || !ids.insert(m.id.as_str()) {
+            if m.id.trim().is_empty() || !ids.insert(m.id.trim().to_ascii_lowercase()) {
                 return bad(format!("machine id `{}` is empty or duplicated", m.id));
+            }
+            // Settings that the protocol has no command for.
+            let no_force = matches!(m.protocol, ProtocolId::Gpgl | ProtocolId::Dmpl);
+            let no_speed = m.protocol == ProtocolId::Dmpl;
+            for (name, panel_only, range) in [("force", no_force, &m.force), ("speed", no_speed, &m.speed)] {
+                if panel_only && range.is_some() {
+                    return bad(format!("{}: {} can't send {name}: remove its range and set {name} on the machine's panel", m.id, m.protocol.id()));
+                }
             }
             if m.usb.is_some() && m.usb_ids().is_none() {
                 return bad(format!("{}: usb must be \"vvvv:pppp\" hex", m.id));
@@ -88,6 +102,9 @@ impl DeviceRegistry {
                 if r.min > r.max {
                     return bad(format!("{}: range {}..{} is inverted", m.id, r.min, r.max));
                 }
+            }
+            if m.protocol == ProtocolId::Gcode && m.speed.as_ref().is_some_and(|r| r.max == 0) {
+                return bad(format!("{}: the speed range must allow a feed above 0", m.id));
             }
             for v in [m.cut_width_mm, m.cut_length_mm, m.media_width_mm].into_iter().flatten() {
                 if !v.is_finite() || v <= 0.0 {
@@ -106,8 +123,7 @@ impl DeviceRegistry {
     }
 
     pub fn by_id(&self, id: &str) -> Option<&Capabilities> {
-        let id = id.trim();
-        self.machines.iter().find(|m| m.id.eq_ignore_ascii_case(id))
+        self.machines.iter().find(|m| same_id(&m.id, id))
     }
 
     pub fn by_usb(&self, vendor_id: u16, product_id: u16) -> Option<&Capabilities> {
@@ -137,6 +153,8 @@ impl DeviceRegistry {
     /// firmware query and identify the machine. Sends `ESC EOT` (initialize)
     /// and `FG`; never moves the head.
     pub fn probe(&self, transport: &mut dyn Transport) -> Result<Option<&Capabilities>, MachineError> {
+        // A late answer to an earlier query would read as the firmware name.
+        transport.take_waiting()?;
         transport.write(crate::ESC_INIT.as_bytes())?;
         let version = crate::query_version(transport)?;
         Ok(self.by_firmware(&version))

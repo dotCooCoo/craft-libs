@@ -5,7 +5,7 @@
 use super::{DriverEvent, MachineStatus, Protocol, SendReport, SessionHooks, refused};
 use crate::{
     Capabilities, Command, CutJob, CutProgram, DeviceRegistry, DeviceStatus, ESC_INIT, MachineError, Operation, ProtocolId, Transport, parse_status,
-    query_status, query_version,
+    query_status, query_version, read_reply, registry::same_id,
 };
 use craft_plotter::gpgl::silhouette::{self, Generation, Setup};
 use craft_plotter::stream;
@@ -44,6 +44,18 @@ const READY_POLLS: usize = 15;
 /// Reads to wait for the registration result (each read times out on its own).
 const REGISTRATION_READS: usize = 20;
 
+/// Whether `caps` describes the built-in model `actual` that reported `version`: the same id, or a
+/// user's row of another id with the same protocol whose firmware name is part of `version` and
+/// names this model, alone or with more of the version.
+fn same_model(actual: &Capabilities, caps: &Capabilities, version: &str) -> bool {
+    let firmware = |c: &Capabilities| c.firmware.as_deref().map(|f| f.trim().to_ascii_uppercase());
+    let named = match (firmware(actual), firmware(caps)) {
+        (Some(model), Some(own)) => own.contains(&model) && version.to_ascii_uppercase().contains(&own),
+        _ => false,
+    };
+    same_id(&actual.id, &caps.id) || (named && actual.protocol == caps.protocol)
+}
+
 impl Protocol for SilhouetteProtocol {
     fn id(&self) -> ProtocolId {
         self.0
@@ -80,11 +92,13 @@ impl Protocol for SilhouetteProtocol {
             hooks.event(DriverEvent::Done);
             return Ok(SendReport { version: None, bytes });
         }
+        // A late answer to an earlier job would read as the firmware name.
+        t.take_waiting()?;
         t.write(ESC_INIT.as_bytes())?;
         let version = query_version(t)?;
         hooks.event(DriverEvent::Identified(version.clone()));
         if let Some(actual) = DeviceRegistry::builtin().by_firmware(&version)
-            && actual.id != caps.id
+            && !same_model(actual, caps, &version)
         {
             return Err(MachineError::Protocol(format!("device reports {version:?} ({}) but the job was encoded for {}", actual.id, caps.id)));
         }
@@ -113,14 +127,13 @@ impl Protocol for SilhouetteProtocol {
             hooks.event(DriverEvent::Waiting("registration marks"));
             let mut found = false;
             for _ in 0..REGISTRATION_READS {
-                let mut buf = [0u8; 64];
-                let n = t.read(&mut buf)?;
-                let reply = buf.get(..n).unwrap_or_default();
-                if reply.is_empty() {
+                let reply = read_reply(t)?;
+                // Padding can arrive well before the result it belongs to.
+                if reply.iter().all(|b| *b == b' ') {
                     hooks.wait();
                     continue;
                 }
-                found = parse_status(reply) == DeviceStatus::Ready;
+                found = parse_status(&reply) == DeviceStatus::Ready;
                 break;
             }
             if !found {

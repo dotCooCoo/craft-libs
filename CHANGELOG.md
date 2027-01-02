@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-machine: a failed G-code send always sends M5, and replies in pieces are read whole
+
+- Every failed send to a Grbl controller now sends `M5`, also after a read or write error. The error says whether the
+  controller accepted it, whether it was only sent, or whether it could not be sent.
+- Firmware, status, tool and registration replies are read up to their end mark, so a reply that arrives in pieces over
+  serial, TCP or Bluetooth is no longer cut off. `Transport::take_waiting` and `AsyncTransport::read_more` are new, both
+  with a default.
+- A custom machine profile with its own id is accepted when its `firmware` and `protocol` fit the connected model. Ids in
+  a user table match without regard to case. Two rows whose ids differ only in case are an error, and so is a `gcode` row
+  whose speed range ends at 0.
+- A user table with a force range on a `gpgl` row, or a force or speed range on a `dmpl` row, is refused, because these
+  protocols have no command for it. Remove the range and set the value on the machine's panel.
+- A G-code job without a speed uses the feed in the machine's range that is nearest to 1000 mm/min.
+- A network cutter is tried at every address of its host name.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only

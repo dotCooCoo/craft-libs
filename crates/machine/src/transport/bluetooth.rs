@@ -1,8 +1,11 @@
 //! Bluetooth Classic RFCOMM transport on Linux. Pair with the OS first.
-use super::{DEFAULT_TIMEOUT, Transport};
+use super::{DEFAULT_TIMEOUT, Transport, WAITING_LIMIT};
 use crate::MachineError;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// Long enough for the runtime to notice bytes that the socket already holds.
+const WAITING_POLL: Duration = Duration::from_millis(20);
 
 /// An RFCOMM stream to a paired device. Opening does not send cutter commands.
 pub struct BluetoothTransport {
@@ -56,6 +59,18 @@ impl Transport for BluetoothTransport {
     }
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, MachineError> {
         self.read_timeout(buf, DEFAULT_TIMEOUT)
+    }
+    fn take_waiting(&mut self) -> Result<Vec<u8>, MachineError> {
+        let mut taken = Vec::new();
+        let mut buf = [0u8; 256];
+        while taken.len() < WAITING_LIMIT {
+            let n = self.read_timeout(&mut buf, WAITING_POLL)?;
+            if n == 0 {
+                break;
+            }
+            taken.extend_from_slice(buf.get(..n).unwrap_or_default());
+        }
+        Ok(taken)
     }
     fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, MachineError> {
         super::ensure_blocking_context()?;

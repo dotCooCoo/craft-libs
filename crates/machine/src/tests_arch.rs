@@ -387,6 +387,225 @@ fn cut_by_layer_skips_assigns_holders_and_overrides() {
 }
 
 #[test]
+fn an_override_matches_its_id_in_any_case() {
+    let row = |id: &str| format!("[[machine]]\nid = \"{id}\"\nname = \"mine\"\nprotocol = \"silhouette-cameo4\"\ncut_width_mm = 200.0\n");
+    for id in ["Cameo-4", " cameo-4 "] {
+        let r = reg().with_overrides(&row(id)).unwrap();
+        assert_eq!(r.machines().len(), reg().machines().len());
+        for asked in ["cameo-4", "CAMEO-4 "] {
+            let caps = r.by_id(asked).unwrap();
+            assert_eq!((caps.id.as_str(), caps.cut_width_mm), ("cameo-4", Some(200.0)));
+        }
+    }
+    let twice = format!("{}{}", row("mine"), row("Mine"));
+    assert!(matches!(reg().with_overrides(&twice), Err(MachineError::Config(m)) if m.contains("duplicated")));
+}
+
+#[test]
+fn a_range_the_protocol_cannot_send_is_refused() {
+    for (protocol, setting, sent) in [
+        ("gpgl", "force", false),
+        ("gpgl", "speed", true),
+        ("dmpl", "force", false),
+        ("dmpl", "speed", false),
+        ("hpgl", "force", true),
+        ("hpgl", "speed", true),
+        ("gcode", "force", true),
+    ] {
+        let row = format!("[[machine]]\nid = \"mine\"\nname = \"mine\"\nprotocol = \"{protocol}\"\n{setting} = {{ min = 1, max = 300 }}\n");
+        match reg().with_overrides(&row) {
+            Ok(_) => assert!(sent, "{protocol} {setting}"),
+            Err(MachineError::Config(m)) => assert!(!sent && m.contains(setting) && m.contains("panel"), "{protocol} {setting}: {m}"),
+            Err(e) => panic!("{protocol} {setting}: {e}"),
+        }
+    }
+}
+
+#[test]
+fn a_custom_profile_cuts_on_the_model_its_firmware_names() {
+    let program = CutProgram { commands: vec![Command::Raw("M0,0".into())], framing: Framing::Etx, ..CutProgram::default() };
+    for (protocol, firmware, version, accepted) in [
+        ("silhouette-cameo4", Some("CAMEO 4"), "CAMEO 4 V1.20", true),
+        ("silhouette-cameo4", Some("Cameo 4"), "CAMEO 4 V1.20", true),
+        ("silhouette-cameo4", Some("CAMEO 4 V1.20"), "CAMEO 4 V1.20", true),
+        ("silhouette-cameo4", Some("CAMEO 4 V1.20"), "CAMEO 4 V1.30", false),
+        ("silhouette-cameo4", Some("CAMEO 4"), "CAMEO 4 PRO V1.02", false),
+        ("silhouette-cameo4", Some("CAMEO"), "CAMEO 4 V1.20", false),
+        ("silhouette-cameo4", None, "CAMEO 4 V1.20", false),
+        ("silhouette-legacy", Some("CAMEO 4"), "CAMEO 4 V1.20", false),
+    ] {
+        let firmware_line = firmware.map(|f| format!("firmware = \"{f}\"\n")).unwrap_or_default();
+        let row = format!("[[machine]]\nid = \"my-cameo\"\nname = \"mine\"\nprotocol = \"{protocol}\"\n{firmware_line}");
+        let r = reg().with_overrides(&row).unwrap();
+        let caps = r.by_id("my-cameo").unwrap();
+        let mut mock = MockTransport::with_replies(&[format!("{version}\x03").as_bytes(), b"0\x03"]);
+        let sent = protocol_for(caps.protocol).send(&mut mock, caps, &program, &mut NoHooks);
+        assert_eq!(mock.written.ends_with(b"M0,0\x03"), accepted, "{firmware:?} {version}");
+        match sent {
+            Ok(_) => assert!(accepted, "{firmware:?} {version}"),
+            Err(e) => assert!(!accepted && e.to_string().contains("encoded for my-cameo"), "{firmware:?} {version}: {e}"),
+        }
+    }
+}
+
+#[test]
+fn a_job_without_a_speed_gets_a_feed_the_machine_allows() {
+    for (range, feed) in [(Some((1500, 2000)), "F1500"), (Some((10, 500)), "F500"), (Some((1, 60000)), "F1000"), (None, "F1000")] {
+        let mut caps = reg().by_id("grbl-laser").unwrap().clone();
+        caps.speed = range.map(|(min, max)| Range { min, max, unit: String::new() });
+        let op = Operation { tool: Some(ToolKind::Laser), holder: 1, paths: square_paths(), ..Operation::default() };
+        let job = CutJob { operations: vec![op], media_size_mm: Some((400.0, 400.0)), ..CutJob::default() };
+        let lines = dry_run(&caps, &job).unwrap().transcript();
+        let cuts: Vec<&String> = lines.iter().filter(|l| l.starts_with("G1 ")).collect();
+        assert!(!cuts.is_empty() && cuts.iter().all(|l| l.ends_with(&format!(" {feed}"))), "{range:?}: {lines:?}");
+    }
+    // A range without a feed that moves the machine is refused when the table is read.
+    let row = "[[machine]]\nid = \"mine\"\nname = \"mine\"\nprotocol = \"gcode\"\nspeed = { min = 0, max = 0 }\n";
+    assert!(matches!(reg().with_overrides(row), Err(MachineError::Config(m)) if m.contains("speed range")));
+}
+
+/// A scripted link on which the numbered reads and writes (from 1) fail. A failing write still
+/// delivers the first half of its bytes. `waiting` is input that has arrived before the session.
+#[derive(Default)]
+struct Faulty {
+    link: MockTransport,
+    reads: usize,
+    writes: usize,
+    bad_read: usize,
+    bad_write: usize,
+    waiting: Vec<u8>,
+}
+
+impl Transport for Faulty {
+    fn write(&mut self, data: &[u8]) -> Result<usize, MachineError> {
+        self.writes += 1;
+        if self.writes == self.bad_write {
+            self.link.write(&data[..data.len() / 2])?;
+            return Err(MachineError::Transport("write failed".into()));
+        }
+        self.link.write(data)
+    }
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, MachineError> {
+        if !self.waiting.is_empty() {
+            let n = buf.len().min(self.waiting.len());
+            buf[..n].copy_from_slice(&self.waiting[..n]);
+            self.waiting.drain(..n);
+            return Ok(n);
+        }
+        self.reads += 1;
+        if self.reads == self.bad_read { Err(MachineError::Transport("read failed".into())) } else { self.link.read(buf) }
+    }
+    fn take_waiting(&mut self) -> Result<Vec<u8>, MachineError> {
+        Ok(std::mem::take(&mut self.waiting))
+    }
+}
+
+fn grbl_program(lines: &[&str]) -> CutProgram {
+    CutProgram { commands: lines.iter().map(|l| Command::Raw((*l).into())).collect(), framing: Framing::Newline, ..CutProgram::default() }
+}
+
+#[test]
+fn every_failed_grbl_send_switches_the_tool_off_and_says_what_is_known() {
+    const ACCEPTED: &str = "the controller accepted M5, which switches the laser or spindle off";
+    const CHECK: &str = "M5 was sent, check that the laser or spindle is off";
+    const ON: &str = "M5 could not be sent: the laser or spindle may still be on";
+    let transport = |e: &str| MachineError::Transport(e.into());
+    let protocol = |e: &str| MachineError::Protocol(e.into());
+    let silent = |then: &'static [u8]| [vec![b"ok\r\n".as_slice()], vec![b"".as_slice(); 30], vec![then]].concat();
+    let ok = b"ok\r\n".as_slice();
+    // Name, replies, failing read and write, what was written, the error.
+    let cases = [
+        ("read error", vec![ok, ok], 3, 0, "G21\nM4 S800\nG1 X9\nM5\n", transport(&format!("read failed; {CHECK}"))),
+        ("read error, then both answers", vec![ok, b"ok\r\nok\r\n"], 2, 0, "G21\nM4 S800\nM5\n", transport(&format!("read failed; {ACCEPTED}"))),
+        (
+            "read error, then a rejected line and M5",
+            vec![ok, b"error:22\r\nok\r\n"],
+            2,
+            0,
+            "G21\nM4 S800\nM5\n",
+            transport(&format!("read failed; {ACCEPTED}")),
+        ),
+        // The part of the line that arrived is made invalid, so that it is not run.
+        ("write error", vec![ok, b"error:1\r\n", ok], 0, 2, "G21\nM4 S)*\nM5\n", transport(&format!("write failed; {CHECK}"))),
+        (
+            "rejected line",
+            vec![ok, b"error:2", b"2\r\n", ok],
+            0,
+            0,
+            "G21\nM4 S800\nM5\n",
+            protocol(&format!("controller rejected `M4 S800`: error:22; {ACCEPTED}")),
+        ),
+        (
+            "rejected M5",
+            vec![ok, b"error:22\r\n", b"error:9\r\n"],
+            0,
+            0,
+            "G21\nM4 S800\nM5\n",
+            protocol(&format!("controller rejected `M4 S800`: error:22; {CHECK}")),
+        ),
+        ("alarm", vec![ok, b"ALARM:1\r\n", ok], 0, 0, "G21\nM4 S800\nM5\n", protocol(&format!("controller rejected `M4 S800`: ALARM:1; {CHECK}"))),
+        ("no ok", silent(b""), 0, 0, "G21\nM4 S800\nM5\n", protocol(&format!("no `ok` for `M4 S800`; {CHECK}"))),
+        ("one late ok", silent(b"ok\r\n"), 0, 0, "G21\nM4 S800\nM5\n", protocol(&format!("no `ok` for `M4 S800`; {CHECK}"))),
+        ("no ok, no M5", silent(b""), 0, 3, "G21\nM4 S800\nM", protocol(&format!("no `ok` for `M4 S800`; {ON}"))),
+    ];
+    let caps = reg().by_id("grbl-laser").unwrap();
+    for (name, replies, bad_read, bad_write, written, error) in cases {
+        let mut t = Faulty { link: MockTransport::with_replies(&replies), bad_read, bad_write, ..Faulty::default() };
+        let sent = protocol_for(ProtocolId::Gcode).send(&mut t, caps, &grbl_program(&["G21", "M4 S800", "G1 X9", "M5"]), &mut NoHooks);
+        assert_eq!(sent, Err(error), "{name}");
+        assert_eq!(String::from_utf8_lossy(&t.link.written), written, "{name}");
+    }
+}
+
+#[test]
+fn an_answer_to_an_earlier_job_does_not_answer_the_next() {
+    let caps = reg().by_id("grbl-laser").unwrap();
+    let gcode = protocol_for(ProtocolId::Gcode);
+    let program = grbl_program(&["G21", "G90"]);
+    let mut mock = MockTransport::with_replies(&[b"error:22\r\n", b"ok\r\n", b"error:9\r\n"]);
+    assert!(gcode.send(&mut mock, caps, &program, &mut NoHooks).unwrap_err().to_string().contains("error:22"));
+    assert!(gcode.send(&mut mock, caps, &program, &mut NoHooks).unwrap_err().to_string().contains("`G21`: error:9"));
+    assert_eq!(mock.written, b"G21\nM5\nG21\nM5\n");
+
+    // Input that waits before the first line: old answers are dropped, a failed startup line stops the job.
+    // A startup line that has only begun is read to its end before the first line of the job.
+    let ok = b"ok\r\n".as_slice();
+    let cases = [
+        ("error:22\r\nok\r\n>G54:ok\r\n", vec![ok, ok], "G21\nG90\n"),
+        ("Grbl 1.1h\r\n>G54:error:9\r\n", vec![ok], "M5\n"),
+        ("Grbl 1.1h\r\n>G54:error:", vec![b"9\r\n".as_slice(), ok], "M5\n"),
+        (">G54:", vec![b"".as_slice(), ok], "M5\n"),
+        (">G54:o", vec![b"k\r\n".as_slice(), ok, ok], "G21\nG90\n"),
+        ("o", vec![b"k\r\n".as_slice(), b"error:9\r\n", ok], "G21\nM5\n"),
+    ];
+    for (waiting, replies, written) in cases {
+        let mut t = Faulty { link: MockTransport::with_replies(&replies), waiting: waiting.into(), ..Faulty::default() };
+        let sent = gcode.send(&mut t, caps, &program, &mut NoHooks);
+        assert_eq!(sent.is_ok(), written == "G21\nG90\n", "{sent:?}");
+        assert_eq!(String::from_utf8_lossy(&t.link.written), written);
+    }
+}
+
+#[test]
+fn a_late_answer_is_not_read_as_the_firmware_name() {
+    let mut t = Faulty { link: MockTransport::with_replies(&[b"CAMEO 4 V1.20\x03"]), waiting: b"0\x03".to_vec(), ..Faulty::default() };
+    assert_eq!(reg().probe(&mut t).unwrap().map(|m| m.id.as_str()), Some("cameo-4"));
+}
+
+#[test]
+fn a_grbl_status_report_in_pieces_is_read_whole() {
+    let cases: [(&[&[u8]], MachineStatus); 4] = [
+        (&[b"<I", b"dle|MPos:0,0,0>"], MachineStatus::Ready),
+        (&[b"ok\r\n", b"<Run|MPos:0,0,0>\r\n"], MachineStatus::Busy),
+        (&[b"<Idle"], MachineStatus::Ready),
+        (&[b"ok\r\n"], MachineStatus::Unknown("ok".into())),
+    ];
+    for (replies, status) in cases {
+        assert_eq!(protocol_for(ProtocolId::Gcode).status(&mut MockTransport::with_replies(replies)).unwrap(), status, "{replies:?}");
+    }
+}
+
+#[test]
 fn grbl_startup_failure_does_not_advance_the_job() {
     #[derive(Default)]
     struct Log(Vec<DriverEvent>);

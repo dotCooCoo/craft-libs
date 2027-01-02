@@ -13,6 +13,12 @@ pub trait AsyncTransport {
     fn write(&mut self, bytes: &[u8]) -> impl Future<Output = Result<(), MachineError>>;
     /// Read the next chunk of bytes without blocking the browser event loop.
     fn read(&mut self) -> impl Future<Output = Result<Vec<u8>, MachineError>>;
+    /// Read the next chunk of a reply that may be complete already. Empty when
+    /// nothing follows within a short time. A transport that can't stop waiting
+    /// for a read keeps this default, which waits like `read`.
+    fn read_more(&mut self) -> impl Future<Output = Result<Vec<u8>, MachineError>> {
+        self.read()
+    }
     /// Release the session. This does not revoke browser permission.
     fn disconnect(&mut self) -> impl Future<Output = Result<(), MachineError>>;
 }

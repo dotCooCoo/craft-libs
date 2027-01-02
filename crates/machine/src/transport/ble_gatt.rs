@@ -9,4 +9,5 @@ pub(super) const WRITE: &str = "6d92661d-f429-4d67-929b-28e7a9780912";
 pub(super) const INDICATE: &str = "8dcf199a-30e7-4bd4-beb6-beb57dca866c";
 /// Fits the minimum BLE ATT MTU, including protocol overhead.
 pub(super) const PACKET: usize = 20;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const MAX_REPLY: usize = 65_536;

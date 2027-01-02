@@ -21,6 +21,9 @@ mod ble_reply;
 mod async_transport;
 pub use async_transport::AsyncTransport;
 
+mod collect;
+pub(crate) use collect::collect;
+
 #[cfg(all(feature = "webusb", target_arch = "wasm32"))]
 mod web_usb;
 #[cfg(all(feature = "webusb", target_arch = "wasm32"))]
@@ -76,6 +79,9 @@ fn ensure_blocking_context() -> Result<(), crate::MachineError> {
     Ok(())
 }
 
+/// Most bytes [`Transport::take_waiting`] takes in one call.
+const WAITING_LIMIT: usize = 65_536;
+
 /// Default read timeout for interactive transports.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -88,6 +94,11 @@ pub trait Transport {
     /// Read with an explicit timeout (transports without a clock ignore it).
     fn read_timeout(&mut self, buf: &mut [u8], _timeout: Duration) -> Result<usize, MachineError> {
         self.read(buf)
+    }
+    /// Takes input that has already arrived, without waiting for more: answers to an earlier
+    /// job, or what a controller said when it started. Empty for a transport that can't tell.
+    fn take_waiting(&mut self) -> Result<Vec<u8>, MachineError> {
+        Ok(Vec::new())
     }
     /// A timed-out status read can continue without issuing another untagged request.
     fn status_pending(&self) -> bool {
@@ -146,6 +157,10 @@ impl<T: Transport> Transport for PacketTransport<T> {
 
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, MachineError> {
         self.inner.read(buf)
+    }
+
+    fn take_waiting(&mut self) -> Result<Vec<u8>, MachineError> {
+        self.inner.take_waiting()
     }
 
     fn status_pending(&self) -> bool {
@@ -211,7 +226,8 @@ impl Transport for RecordingTransport {
 }
 
 /// Scripted transport for tests and simulations: records writes and answers
-/// each read with the next canned reply (empty once the script runs out).
+/// each read with the next canned reply (empty once the script runs out). The
+/// replies answer later writes, so none of them counts as waiting input.
 #[derive(Debug, Clone, Default)]
 pub struct MockTransport {
     pub written: Vec<u8>,

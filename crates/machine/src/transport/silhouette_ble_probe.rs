@@ -1,6 +1,6 @@
 //! Read-only model and readiness checks for the built-in Silhouette BLE profiles.
 use super::AsyncTransport;
-use crate::{Capabilities, DeviceRegistry, DeviceStatus, ESC_STATUS, MachineError, MakeConnection, Support, parse_status};
+use crate::{Capabilities, DeviceRegistry, DeviceStatus, ESC_STATUS, ETX, MachineError, MakeConnection, Support, parse_status};
 use craft_plotter::gpgl::silhouette::{VERSION_QUERY, parse_version};
 use std::collections::BTreeSet;
 
@@ -72,10 +72,36 @@ fn firmware_model<'a>(registry: &'a DeviceRegistry, firmware: &str) -> Option<&'
     (shared_match.id == model.id).then_some(model)
 }
 
+/// Most bytes of one reply, over all its pieces.
+pub(super) const REPLY_LIMIT: usize = 64;
+
+/// Adds a piece to a reply that has not been read yet. False, with nothing added, when the reply
+/// has its ETX already or would pass [`REPLY_LIMIT`].
+pub(super) fn append_piece(reply: &mut Vec<u8>, piece: &[u8]) -> bool {
+    let fits = !reply.contains(&ETX) && piece.len() <= REPLY_LIMIT.saturating_sub(reply.len());
+    if fits {
+        reply.extend_from_slice(piece);
+    }
+    fits
+}
+
+/// One reply, in as many pieces as it takes: up to its ETX, or until nothing follows.
+async fn read_reply(transport: &mut impl AsyncTransport) -> Result<Vec<u8>, MachineError> {
+    let mut reply = transport.read().await?;
+    while !reply.is_empty() && !reply.contains(&ETX) && reply.len() <= REPLY_LIMIT {
+        let piece = transport.read_more().await?;
+        if piece.is_empty() {
+            break;
+        }
+        reply.extend(piece);
+    }
+    Ok(reply)
+}
+
 pub(super) async fn probe(transport: &mut impl AsyncTransport, model: &Capabilities) -> Result<SilhouetteBleProbe, MachineError> {
     transport.write(VERSION_QUERY).await?;
-    let reply = transport.read().await?;
-    if reply.len() > 64 {
+    let reply = read_reply(transport).await?;
+    if reply.len() > REPLY_LIMIT {
         return Err(MachineError::Protocol("firmware reply is too long".into()));
     }
     let firmware = parse_version(&reply);
@@ -89,9 +115,11 @@ pub(super) async fn probe(transport: &mut impl AsyncTransport, model: &Capabilit
         return Err(MachineError::Protocol(format!("the cutter identifies as {}. You selected {}.", actual.name, model.name)));
     }
     transport.write(ESC_STATUS.as_bytes()).await?;
-    let reply = transport.read().await?;
-    let mut payload = reply.iter().copied().filter(|b| *b != crate::ETX && !b.is_ascii_whitespace());
-    if reply.len() > 64 || !matches!(payload.next(), Some(b'0'..=b'2')) || payload.next().is_some() {
+    let reply = read_reply(transport).await?;
+    // Nothing may follow the ETX, so that a digit after an empty reply does not count.
+    let (body, end) = reply.split_at(reply.iter().position(|b| *b == ETX).unwrap_or(reply.len()));
+    let mut payload = body.iter().copied().filter(|b| !b.is_ascii_whitespace());
+    if reply.len() > REPLY_LIMIT || end.len() > 1 || !matches!(payload.next(), Some(b'0'..=b'2')) || payload.next().is_some() {
         return Err(MachineError::Protocol("invalid cutter readiness reply".into()));
     }
     let status = parse_status(&reply);
@@ -189,15 +217,49 @@ make_connections = ["bluetooth-le"]
             assert_eq!(report.status, DeviceStatus::Ready);
             assert_eq!(written, queries);
         }
-        for firmware in [b"CAMEO 4 PLUS V1.20".as_slice(), b"CAMEO 4-1A2B3C4 V1.20", b"CAMEO 4 V1.", b"CAMEO 4", b"UNLISTED CAMEO 4 V1.20"] {
+        for firmware in
+            [b"CAMEO 4 PLUS V1.20\x03".as_slice(), b"CAMEO 4-1A2B3C4 V1.20\x03", b"CAMEO 4 V1.\x03", b"CAMEO 4\x03", b"UNLISTED CAMEO 4 V1.20\x03"]
+        {
             let (report, written) = run("CAMEO 4", &[firmware, b"0\x03"]);
             assert!(report.is_err());
             assert_eq!(written, VERSION_QUERY);
         }
-        for status in [b"".as_slice(), b"\x03", b"9\x03", b"00\x03", b"0junk\x03"] {
-            let (report, written) = run("CAMEO 4", &[b"CAMEO 4 V1.20", status]);
+        for status in [b"".as_slice(), b"\x03", b"9\x03", b"00\x03", b"0junk\x03", b"\x030\x03"] {
+            let (report, written) = run("CAMEO 4", &[b"CAMEO 4 V1.20\x03", status]);
             assert!(report.is_err());
             assert_eq!(written, queries);
         }
+    }
+
+    #[test]
+    fn replies_in_pieces_are_read_whole() {
+        let pieces: [&[&[u8]]; 3] = [
+            &[b"CAMEO 4 V1.", b"20\x03", b" ", b"0\x03"],
+            // Without an end mark, silence ends the reply.
+            &[b"CAMEO 4 V1.20", b"", b"0", b""],
+            &[b"CAMEO 4 ", b"V1.20", b"\x03", b"0\x03"],
+        ];
+        for replies in pieces {
+            let report = run("CAMEO 4", replies).0.unwrap();
+            assert_eq!((report.model_id.as_str(), report.firmware.as_str(), report.status), ("cameo-4", "CAMEO 4 V1.20", DeviceStatus::Ready));
+        }
+        let long = [b'a'; REPLY_LIMIT];
+        let (report, written) = run("CAMEO 4", &[&long, b"a", b"\x03"]);
+        assert!(report.unwrap_err().to_string().contains("too long"));
+        assert_eq!(written, VERSION_QUERY);
+    }
+
+    #[test]
+    fn a_piece_past_the_limit_or_the_end_mark_is_refused_whole() {
+        let mut reply = Vec::new();
+        assert!(append_piece(&mut reply, b"CAMEO 4 V1."));
+        assert!(append_piece(&mut reply, b"20\x03"));
+        assert!(!append_piece(&mut reply, b"0\x03"));
+        assert_eq!(reply, b"CAMEO 4 V1.20\x03");
+        let mut reply = b"CAMEO 4 V1.20".to_vec();
+        assert!(append_piece(&mut reply, &[b'a'; REPLY_LIMIT - 13]));
+        assert_eq!(reply.len(), REPLY_LIMIT);
+        assert!(!append_piece(&mut reply, b"b"));
+        assert_eq!(reply.len(), REPLY_LIMIT);
     }
 }

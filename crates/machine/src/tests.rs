@@ -399,6 +399,16 @@ fn registration_commands_and_session_wait() {
     let err = send_job(&mut mock, model, &p, &mut || {}).expect_err("marks missing");
     assert!(err.to_string().contains("registration marks not found"));
     assert!(!mock.written.ends_with(b"SO0\x03"));
+
+    // The result can come in pieces, its padding first, and with a silence between them.
+    let cases: [(&[&[u8]], bool); 4] =
+        [(&[b"    ", b"0\x03"], true), (&[b"    ", b"", b"0\x03"], true), (&[b"  ", b"  1\x03"], false), (&[b"\x03", b"0\x03"], false)];
+    for (pieces, found) in cases {
+        let mut mock = MockTransport::with_replies(&[b"CAMEO 4 PRO V1.02\x03", b"0\x03"]);
+        mock.replies.extend(pieces.iter().map(|piece| piece.to_vec()));
+        assert_eq!(send_job(&mut mock, model, &p, &mut || {}).is_ok(), found, "{pieces:?}");
+        assert_eq!(mock.written.ends_with(b"SO0\x03"), found, "{pieces:?}");
+    }
 }
 
 #[test]
@@ -424,6 +434,19 @@ fn status_and_tool_queries_through_a_mock() {
     assert_eq!(query_tools(&mut mock).expect("tools"), vec![Some(ToolKind::AutoBlade), Some(ToolKind::Empty)]);
     assert_eq!(query_version(&mut mock).expect("version"), "CAMEO 5 V1.0");
     assert_eq!(mock.written, b"\x1b\x05\x1b\x15FG\x03".to_vec());
+}
+
+#[test]
+fn replies_in_pieces_are_read_whole() {
+    let mut mock = MockTransport::with_replies(&[b"CAMEO 4", b" PRO V1.02\x03", b"    ", b"1\x03", b"0", b"", b"2,", b"0\x03"]);
+    assert_eq!(query_version(&mut mock).expect("version"), "CAMEO 4 PRO V1.02");
+    assert_eq!(query_status(&mut mock).expect("status"), DeviceStatus::Moving);
+    // A digit without its end mark counts when nothing follows it.
+    assert_eq!(query_status(&mut mock).expect("status"), DeviceStatus::Ready);
+    assert_eq!(query_tools(&mut mock).expect("tools"), vec![Some(ToolKind::AutoBlade), Some(ToolKind::Empty)]);
+    // What comes after the end mark is not part of the reply.
+    let mut mock = MockTransport::with_replies(&[b"CAMEO 4 V1.20\x030\x03"]);
+    assert_eq!(query_version(&mut mock).expect("version"), "CAMEO 4 V1.20");
 }
 
 #[test]

@@ -343,19 +343,19 @@ impl Transport for BleTransport {
                     return Err(MachineError::Transport("Bluetooth LE notification stream closed".into()));
                 }
                 Err(_) => {
-                    self.reply.received(0)?;
+                    self.reply.received(&[])?;
                     return Ok(0);
                 }
             }
         }
         let n = buf.len().min(self.pending.len());
-        if !buf.is_empty() {
-            self.reply.received(n)?;
-        }
         for byte in buf.iter_mut().take(n) {
             if let Some(value) = self.pending.pop_front() {
                 *byte = value;
             }
+        }
+        if !buf.is_empty() {
+            self.reply.received(buf.get(..n).unwrap_or_default())?;
         }
         Ok(n)
     }
