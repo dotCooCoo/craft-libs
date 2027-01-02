@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use super::*;
+use crate::recent::tests::in_the_same_step;
 use crate::tests::{RemoveOnDrop, font, linux_env, spec, temp, write};
 use crate::{FontEnv, Lister, Os};
 
@@ -228,17 +229,31 @@ fn a_store_watch_reloads_for_the_store_alone() {
     assert_eq!(calls.get(), 1, "the store is as the last scan found it");
 }
 
-/// Returns once a change gets another modification time than `folder` has: file systems keep times in steps.
-#[cfg(feature = "system")]
-fn until_time_moves_from(folder: &Path, probe: &Path) {
-    let modified = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
-    let was = modified(folder);
-    loop {
-        write(probe, b"probe");
-        if modified(probe) != was {
-            return;
-        }
-        std::thread::yield_now();
+/// The scan that runs can list a folder that was just made while it is still empty. The notice of the font that follows
+/// is the only one, and the folder's time can be the one the scan noted.
+#[test]
+fn a_font_that_leaves_its_folders_time_as_it_was_is_one_rescan() {
+    let root = temp("watch-same-step");
+    let _remove = RemoveOnDrop(root.clone());
+    let everything = Look { folders: true, service: true };
+    for (scope, folder) in [(Scope::Fonts, root.join("usr/share/fonts/new/deeper")), (Scope::Store, store_in(&root).join("ofl/new"))] {
+        std::fs::create_dir_all(&folder).unwrap();
+        let cat = catalog(&root, &Service::default());
+        cat.rescan();
+        let calls = Cell::new(0);
+        let alive = Arc::new(());
+        let mut worker = scoped_worker(scope, &cat, Arc::downgrade(&alive), TIMING, |cat: &Catalog| {
+            calls.set(calls.get() + 1);
+            cat.rescan();
+        });
+        worker.look(&cat, everything);
+        assert_eq!(calls.get(), 0, "nothing changed yet");
+        in_the_same_step(&folder, || write(&folder.join("Deep.ttf"), font(&spec("Deep", "Regular", 400))));
+        worker.look(&cat, everything);
+        assert_eq!((calls.get(), cat.family("Deep").as_deref()), (1, Some("Deep")));
+        worker.look(&cat, everything);
+        assert_eq!(calls.get(), 1, "the folder is as the last scan found it");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
 
@@ -254,7 +269,6 @@ fn an_app_hears_installs_and_removals_in_its_font_store() {
     let (refresh, changes) = store_refresh(&cat);
     refresh.watch_store(HOUR);
     for _ in 0..2 {
-        until_time_moves_from(&store.join("ofl"), &root.join("probe"));
         write(&store.join("ofl/new/New.ttf"), font(&spec("New", "Regular", 400)));
         wait_until(&changes, "an install", || cat.family("New").is_some());
         std::fs::remove_dir_all(store.join("ofl/new")).unwrap();

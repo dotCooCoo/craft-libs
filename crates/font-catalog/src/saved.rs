@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use crate::confined::FoundIn;
-use crate::scan::{Face, FaceInfo, IndexedStamp, Keys, LocalizedName, Outlines, Source};
+use crate::scan::{Face, FaceInfo, IndexedStamp, Keys, LocalizedName, Outlines, Rewritten, Source};
 
 /// The list's name in the folder the app gives.
 pub(crate) const LIST_FILE: &str = "craft-font-list.bin";
@@ -30,17 +30,18 @@ const SCAN_CODE: u64 = {
 };
 /// The largest list read or written.
 const MAX_LIST: usize = 64 << 20;
-/// How long a file must have been left alone when a scan starts for its record to be saved. A file system keeps times in
-/// steps of up to two seconds (FAT), so a file changed twice within a step keeps its times.
+/// How long a file must have been left alone when a scan starts for its record to be saved, and a folder or file for its
+/// time alone to tell a change ([`crate::recent`]). A file system keeps times in steps of up to two seconds (FAT), so a
+/// file changed twice within a step keeps its times.
 const SETTLED: i128 = 3_000_000_000;
 
 /// The age from which an unfinished file of an atomic write belongs to no write any more.
 const ABANDONED: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-const DIGEST_START: u64 = 0xCBF2_9CE4_8422_2325;
+pub(crate) const DIGEST_START: u64 = 0xCBF2_9CE4_8422_2325;
 
 /// The 64-bit FNV-1a hash of `bytes`, going on from `hash`.
-const fn digest(bytes: &[u8], mut hash: u64) -> u64 {
+pub(crate) const fn digest(bytes: &[u8], mut hash: u64) -> u64 {
     let mut rest = bytes;
     while let [first, tail @ ..] = rest {
         hash = (hash ^ *first as u64).wrapping_mul(0x0000_0100_0000_01B3);
@@ -74,7 +75,7 @@ fn build_of(path: &Path) -> Option<u64> {
 }
 
 /// A time in nanoseconds since 1970, negative before.
-fn nanos(time: SystemTime) -> i128 {
+pub(crate) fn nanos(time: SystemTime) -> i128 {
     let nanos = |d: std::time::Duration| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX);
     time.duration_since(SystemTime::UNIX_EPOCH).map_or_else(|before| -nanos(before.duration()), nanos)
 }
@@ -94,7 +95,12 @@ fn change_time(path: &Path) -> Option<i128> {
     time.map(|time| (i128::from(time) - TO_1970) * 100)
 }
 
-/// The time now, for [`Identity::settled_by`].
+/// Whether `time` is at least [`SETTLED`] before `now`, both in nanoseconds since 1970.
+pub(crate) fn is_settled(time: i128, now: i128) -> bool {
+    time <= now - SETTLED
+}
+
+/// The time now, for [`is_settled`].
 pub(crate) fn now() -> i128 {
     let now = nanos(SystemTime::now());
     #[cfg(test)]
@@ -210,7 +216,7 @@ impl Identity {
     /// Whether the file was left alone for [`SETTLED`] before `scan`, the time a scan started: a later change then shows
     /// in its times.
     pub(crate) fn settled_by(&self, scan: i128) -> bool {
-        self.changed.or(self.modified).is_some_and(|time| time <= scan - SETTLED)
+        self.changed.or(self.modified).is_some_and(|time| is_settled(time, scan))
     }
 }
 
@@ -517,6 +523,7 @@ impl Writer {
             source: _,
             blob: _,
             indexed_stamp: _,
+            rewritten: _,
             hidden: _,
             found_in: _,
         } = info;
@@ -678,6 +685,7 @@ impl<'a> Reader<'a> {
             source: Source::System,
             blob: None,
             indexed_stamp: IndexedStamp::default(),
+            rewritten: Rewritten::default(),
             hidden: false,
             found_in: FoundIn::default(),
         };

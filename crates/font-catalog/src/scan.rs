@@ -130,6 +130,8 @@ pub struct FaceInfo {
     /// For a face added as bytes: which of the catalog's added blobs holds it.
     pub(crate) blob: Option<u64>,
     pub(crate) indexed_stamp: IndexedStamp,
+    /// The file's bytes, when it was saved again without a change of its size and modification time.
+    pub(crate) rewritten: Rewritten,
     /// The platform does not list the face as available ([`FaceInfo::is_hidden`]).
     pub(crate) hidden: bool,
     /// The confined folders its file was found in, which it is read from.
@@ -144,10 +146,12 @@ impl FaceInfo {
         self.hidden
     }
 
-    /// A number that changes when the face's file is saved again (its size or modification time), as the catalog
-    /// last read the file; `None` for a face added as bytes or one whose file the catalog has no record of.
+    /// A number that changes when the face's file is saved again (its size, its modification time, or its bytes soon
+    /// after the save before), as the catalog last read the file; `None` for a face added as bytes or one whose file the
+    /// catalog has no record of.
     pub fn file_revision(&self) -> Option<u64> {
-        self.indexed_stamp.observed()
+        let stamp = self.indexed_stamp.observed()?;
+        Some(self.rewritten.0.map_or(stamp, |contents| crate::saved::digest(&contents.to_le_bytes(), stamp)))
     }
 
     /// Opens the face's file, for a caller that reads it itself in place of [`crate::Catalog::load`]. Opening
@@ -234,6 +238,18 @@ impl PartialEq for IndexedStamp {
     }
 }
 
+/// The digest of the bytes a face was read from ([`crate::recent::contents`]), when the catalog had read other bytes of
+/// a file with the same size and modification time before. `FaceInfo` equality leaves it out, as it does
+/// [`IndexedStamp`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Rewritten(pub(crate) Option<u64>);
+
+impl PartialEq for Rewritten {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// A face record with the normalized names it answers to.
 #[derive(Clone, Debug)]
 pub(crate) struct Face {
@@ -289,6 +305,7 @@ impl PartRead {
         let mut faces = joined.faces(like.info.index, like.info.path.as_deref(), like.info.source)?;
         for face in &mut faces {
             face.info.indexed_stamp = like.info.indexed_stamp;
+            face.info.rewritten = like.info.rewritten;
         }
         Some(faces)
     }
@@ -800,6 +817,7 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         source,
         blob: None,
         indexed_stamp: IndexedStamp::default(),
+        rewritten: Rewritten::default(),
         hidden: false,
         found_in: FoundIn::default(),
     };
