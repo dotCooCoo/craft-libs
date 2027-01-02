@@ -2696,6 +2696,39 @@ fn arrows_of_one_frame_turn_the_opposite_handle_as_arrows_of_separate_frames_do(
     assert_eq!(replayed, together);
 }
 
+// The arrows of one frame that lead back to where they began make no edit, for a handle or an anchor. A step right and one
+// left take a handle from 127.3 to a place 1.4e-14 beside it. The steps of an anchor in a turned view add up to about
+// 1e-16 down the document.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_leave_a_handle_and_an_anchor() {
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let tap = |key| [press(key, egui::Modifiers::NONE), release(key, egui::Modifiers::NONE)];
+    let (left, right, up, down) = (egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown);
+    let path = |knot| EditPath::new(1, vec![EditSubpath::new(vec![Knot::corner(p(60.0, 200.0)), knot, Knot::corner(p(260.0, 200.0))], false)]);
+    let smooth = Knot::new(p(160.0, 100.0), p(192.7, 100.0), p(127.3, 100.0), true);
+    let middle = harness(vec![path(smooth)]).state.borrow().view.expect("shown").center.x;
+    let top = Knot::corner(p(middle, 0.0));
+    let cases = [
+        ("a handle", 0.0, smooth, smooth.out_ctrl, vec![right, left]),
+        ("an anchor in a turned view", 75.0, top, top.anchor, vec![right, right, right, up, left, left, left, down]),
+    ];
+    for (what, rotation, knot, at, keys) in cases {
+        let mut h = harness(vec![path(knot)]);
+        h.update(|st| (st.rotation, st.selection) = (rotation, sel(1, &[(0, 1)])));
+        let at = h.screen(at);
+        h.fixture.click_at(at).settle();
+        h.update(|st| st.changes.clear());
+        h.fixture.frame(keys.into_iter().flat_map(tap).collect()).settle();
+        {
+            let st = h.state.borrow();
+            assert!(st.changes.is_empty(), "{what}: {:?}", st.changes);
+            assert_eq!(st.paths[0], path(knot), "{what}");
+        }
+        h.fixture.frame(tap(right).to_vec()).settle();
+        assert_eq!(h.state.borrow().changes.len(), 1, "{what}: one arrow is one edit");
+    }
+}
+
 // Escape on a focused anchor leaves the anchor selection and the targeted path under Direct, Convert and Curvature; it
 // goes on to the window. A key still reaches the overlay afterwards.
 #[trial]

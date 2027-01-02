@@ -58,6 +58,11 @@ impl ObjectView {
         self.object * p
     }
 
+    /// The length in the document of the object vector `v`, or its own length under a transform that has no inverse.
+    pub(crate) fn document_length(&self, v: Vec2) -> f64 {
+        if self.inverse == Affine::IDENTITY { v.hypot() } else { linear(self.object, v).hypot() }
+    }
+
     /// The object vector a screen vector shows.
     pub(crate) fn unmap_vec(&self, v: ScreenVec) -> Vec2 {
         linear(self.inverse, self.view.unmap_vec(v))
