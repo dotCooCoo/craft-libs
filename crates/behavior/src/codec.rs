@@ -768,9 +768,49 @@ impl NumberCodec {
         self.range_samples(range).max_by_key(|text| text.chars().count()).unwrap_or_default()
     }
 
-    /// The formatted candidates for sizing a range. Callers can measure these in the field's own font.
+    /// The formatted candidates for sizing a range. Callers can measure these in the field's own font. Finding them can
+    /// write a few hundred numbers, so a caller that asks in every frame keeps them under
+    /// [`samples_key`](Self::samples_key).
     pub fn range_samples(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = String> + '_ {
         self.range_numbers(range).map(move |number| self.format(&Some(number)))
+    }
+
+    /// Everything the samples of `range` depend on: the decimal mark, the decimals, the other settings for writing a
+    /// number, and the bits of both ends. While it is the same, [`range_samples`](Self::range_samples),
+    /// [`range_numbers`](Self::range_numbers) and [`widest`](Self::widest) give the same results.
+    pub fn samples_key(&self, range: &RangeInclusive<f64>) -> (char, [Option<usize>; 3], [bool; 4], [u64; 2]) {
+        // Every field is named, so a new one is either part of the key or listed here as one that only reads text.
+        let NumberCodec {
+            reader,
+            decimals,
+            fixed,
+            truncate_display,
+            least,
+            zoom,
+            round_trip_f32,
+            plus,
+            custom: _,
+            primary: _,
+            share: _,
+            signed_zoom: _,
+            colon_ratio: _,
+            empty: _,
+            unreadable: _,
+            numeric_only: _,
+            refuse_letters: _,
+            keep_unit_text: _,
+            keep_marks: _,
+            absolute_plus: _,
+            whole_percent: _,
+            strict: _,
+            leading: _,
+        } = self;
+        (
+            reader.decimal_separator(),
+            [Some(*decimals), *truncate_display, *least],
+            [*fixed, *zoom, *round_trip_f32, *plus],
+            [range.start().to_bits(), range.end().to_bits()],
+        )
     }
 
     /// The numbers [`range_samples`](Self::range_samples) writes: both ends of the range and the number one shown
@@ -1176,6 +1216,39 @@ mod tests {
         let samples: Vec<_> = signed.range_samples(&(-0.001..=0.001)).collect();
         assert_eq!(samples, ["-0.001", "+0.001", "0", "0"]);
         assert_eq!(signed.format(&Some(-0.0009)), "0");
+    }
+
+    /// Samples kept under the key are never those of another codec or range: whatever changes the samples changes the
+    /// key, and a setting that only reads text changes neither.
+    #[test]
+    fn the_samples_key_changes_with_everything_the_samples_depend_on() {
+        let one = || NumberCodec::new(Reader::new(), 1);
+        let range = 0.004..=0.25;
+        let found = |codec: &NumberCodec, range: &RangeInclusive<f64>| {
+            let numbers: Vec<u64> = codec.range_numbers(range).map(f64::to_bits).collect();
+            (numbers, codec.range_samples(range).collect::<Vec<_>>())
+        };
+        for (change, codec, changed) in [
+            ("decimal mark", NumberCodec::new(Reader::new().decimal(','), 1), range.clone()),
+            ("decimals", NumberCodec::new(Reader::new(), 2), range.clone()),
+            ("fixed", one().fixed(), range.clone()),
+            ("least", one().at_least(1), range.clone()),
+            ("cut display", one().truncate_display(0), range.clone()),
+            ("zoom", one().zoom_typing(), range.clone()),
+            ("f32", one().round_trip_f32(true), range.clone()),
+            ("plus", one().explicit_plus(), range.clone()),
+            ("high end", one(), 0.004..=2.0),
+            ("low end", one(), -2.0..=0.25),
+            ("reversed", one(), RangeInclusive::new(0.25, 0.004)),
+        ] {
+            assert_ne!(found(&codec, &changed), found(&one(), &range), "{change}: the samples change");
+            assert_ne!(codec.samples_key(&changed), one().samples_key(&range), "{change}: the key changes");
+        }
+        assert_ne!(found(&one(), &(0.0..=1.0)), found(&one(), &(-0.0..=1.0)), "the two zeros are different ends");
+        assert_ne!(one().samples_key(&(0.0..=1.0)), one().samples_key(&(-0.0..=1.0)), "the two zeros are different ends");
+        let reads = one().numeric_only();
+        assert_eq!(found(&reads, &range), found(&one(), &range));
+        assert_eq!(reads.samples_key(&range), one().samples_key(&range), "a setting for typed text is not in the key");
     }
 
     /// A range whose ends are too large to hold one place of the last decimal is still sized for the fractions its

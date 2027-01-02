@@ -1,7 +1,7 @@
 //! A number field is sized by the shaped width of the widest value it shows, not by the longest text.
 
 use craft_ui::contract::{Bind, Props as _, Show as _, Sizing};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, last_frame_derived_builds, trial};
 use craft_ui::text::{NumberFace, NumberField, NumberLook, StepArrows};
 use egui::{Event, Rect};
 use std::cell::Cell;
@@ -49,6 +49,39 @@ fn a_range_is_sized_by_the_shaped_width_of_every_value_it_shows() {
     assert!(low > high + 1.0, "the label face sets 100 wider than 111: {low} against {high}");
     assert!(ranged + 0.5 >= low, "the range is as wide as its wider end: {ranged} against {low}");
     assert!(ranged + 0.5 >= high, "the range is as wide as its other end: {ranged} against {high}");
+}
+
+/// A field finds the samples of its range once, and again in the frame in which the range or its decimals change, and it
+/// takes the new width.
+#[trial]
+fn a_field_finds_the_samples_of_its_range_only_when_they_change() {
+    for formatted in [false, true] {
+        let given = Rc::new(Cell::new((9.0, 0)));
+        let width = Rc::new(Cell::new(0.0));
+        let (shown, seen) = (given.clone(), width.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let (high, decimals) = shown.get();
+            let mut field = NumberField::new("N", Bind::given(Some(1.0))).range(0.0..=high).fixed_decimals(decimals).sizing(Sizing::Content);
+            if formatted {
+                field = field.format(|number| format!("{number}"));
+            }
+            seen.set(field.show(ui).response.rect.width());
+        });
+        fixture.root_value(NumberLook::Inline);
+        fixture.settle();
+        let builds = |fixture: &Fixture| last_frame_derived_builds(fixture.ctx()).iter().map(|(_, builds)| *builds).sum::<u32>();
+        let mut before = width.get();
+        for next in [(9_999_999.0, 0), (9_999_999.0, 3)] {
+            fixture.frame(Vec::new());
+            assert_eq!(builds(&fixture), 0, "formatted {formatted}, before {next:?}: a field that stays the same finds no samples");
+            given.set(next);
+            fixture.frame(Vec::new());
+            assert!(builds(&fixture) > 0, "formatted {formatted}, {next:?}: the change finds new samples");
+            fixture.settle();
+            assert!(width.get() > before + 1.0, "formatted {formatted}, {next:?}: {} is wider than {before}", width.get());
+            before = width.get();
+        }
+    }
 }
 
 /// What a split-fraction field over a tempo range shows under `look`: each field's rect, the room its step arrows

@@ -2326,8 +2326,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             // value is sized as it shows at rest, in parentheses with its unit.
             let derived = self.derives(shown);
             let env = &cx.env;
+            let fit = if content { self.fit } else { NumberFit::Range };
             codec
-                .samples(shown.unwrap_or(&blank), if content { self.fit } else { NumberFit::Range }, self.format.as_ref())
+                .samples(shown.unwrap_or(&blank), fit, self.format.as_ref(), Some((cx.ui.ctx(), cx.id)))
                 .map(|sample| if derived { self.derived_reading(sample.as_str(), env) } else { sample })
                 .map(|sample| self.sample_size(cx, &sample, decimal))
                 .fold(Vec2::ZERO, Vec2::max)

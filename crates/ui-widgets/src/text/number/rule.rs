@@ -2,12 +2,15 @@
 
 use super::value::NumberValue;
 use super::{DEFAULT_STEP, ON_GRID, whole_bounds};
+use crate::runtime::derived::derived;
 use crate::runtime::env::UnitKind;
 use craft_behavior::nav::{LARGE_STEPS, ValueSteps, snap_to_step};
 use craft_behavior::{Codec, MoveMods, NotAValue, NumberCodec, ParseNote, decimals_for_step};
+use egui::{Context, Id};
 use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 /// The least decimals a step that keeps the value's own is rounded to: few enough to drop the binary noise of a sum
 /// (0.1 + 0.2). A step or scaled step with more decimals rounds to those instead, up to `MAX_KEPT_DECIMALS`.
@@ -481,23 +484,53 @@ impl<V> Clone for Ruled<V> {
     }
 }
 
+/// What `find` gives for the samples of `range`: with `keep`, the value kept for that component while the codec's
+/// samples key is the same.
+fn kept<T: Send + Sync + 'static>(
+    keep: Option<(&Context, Id)>,
+    codec: &NumberCodec,
+    range: &RangeInclusive<f64>,
+    find: impl FnOnce() -> Vec<T>,
+) -> Arc<Vec<T>> {
+    match keep {
+        Some((ctx, id)) => derived(ctx, id.with("range samples"), &codec.samples_key(range), find),
+        None => Arc::new(find()),
+    }
+}
+
 impl<V: NumberValue> Ruled<V> {
     /// The texts the field is sized for: both ends of the range and the number one place of the last decimal just
     /// inside each, with a longer one for an end too large to hold that place, at most six, each written with its unit;
     /// for a name or an open range, the value alone. These are the candidates [`NumberCodec::widest`] weighs by
     /// character count, kept apart so a field can weigh them by the width they take in the face it paints. A field
     /// fitted to its value ([`super::NumberFit::Value`]) is sized for the value alone. With a caller's `format` each sample is that format's text of the number, the whole text the
-    /// field shows at rest.
-    pub(super) fn samples(&self, current: &V, fit: super::NumberFit, format: Option<&NumberFormat<'_>>) -> impl Iterator<Item = String> {
+    /// field shows at rest. With `keep`, the samples of the range are kept there between passes and found again only
+    /// when the range or the way its numbers are written changes.
+    pub(super) fn samples(
+        &self,
+        current: &V,
+        fit: super::NumberFit,
+        format: Option<&NumberFormat<'_>>,
+        keep: Option<(&Context, Id)>,
+    ) -> impl Iterator<Item = String> {
         let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
         let samples: Vec<String> = if current.named().is_none() && ranged {
             // Cap ordinary samples at the commit precision. A display override keeps its own precision.
             let cap = self.decimals.map(|places| places.max(self.shown_places.unwrap_or(0)));
-            let codec = cap.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
+            let codec = match cap {
+                Some(places) if places < self.inner.decimals() => Cow::Owned(self.inner.clone().at_most(places)),
+                _ => Cow::Borrowed(&self.inner),
+            };
             let range = self.rule.low..=self.rule.high;
             match format {
-                Some(format) => codec.range_numbers(&range).map(|number| format.text(number)).collect(),
-                None => codec.range_samples(&range).map(|text| self.written(text)).collect(),
+                Some(format) => {
+                    let numbers: Arc<Vec<f64>> = kept(keep, &codec, &range, || codec.range_numbers(&range).collect());
+                    numbers.iter().map(|number| format.text(*number)).collect()
+                }
+                None => {
+                    let texts: Arc<Vec<String>> = kept(keep, &codec, &range, || codec.range_samples(&range).collect());
+                    texts.iter().map(|text| self.written(text.clone())).collect()
+                }
             }
         } else {
             let formatted = format.zip(self.shown(current).filter(|_| current.named().is_none() && !self.mixed));
@@ -933,6 +966,6 @@ impl<V: NumberValue> Codec for Ruled<V> {
     fn sample(&self, current: &V) -> Cow<'_, str> {
         // The codec outlives a pass and holds no caller's format; the field measures a formatted range itself
         // (`samples` with the format), so this is the codec's own text.
-        Cow::Owned(self.samples(current, super::NumberFit::Range, None).max_by_key(|text| text.chars().count()).unwrap_or_default())
+        Cow::Owned(self.samples(current, super::NumberFit::Range, None, None).max_by_key(|text| text.chars().count()).unwrap_or_default())
     }
 }

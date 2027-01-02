@@ -29,6 +29,7 @@ use crate::patterns::form_dialogs::ParamDialogWords;
 use crate::pickers::{FaceKind, SelectFace};
 use crate::popover::Popover;
 use crate::primitives::FacePaint;
+use crate::runtime::derived::derived;
 use crate::runtime::env::{Env, EnvView, Label};
 use crate::runtime::focus::Initial;
 use crate::runtime::memory::StageAccess;
@@ -1011,9 +1012,11 @@ impl<K: Value + Eq + Hash + 'static> PickerFace<'_, K> {
     }
 
     /// The caption the field measures with: the widest number of `caption_range`, else the caption.
-    fn measured_caption(&self, env: &EnvView<'_>) -> Option<Label> {
+    fn measured_caption(&self, cx: &MeasureCx<'_, Self>) -> Option<Label> {
         let Some((range, decimals)) = &self.caption_range else { return self.caption.clone() };
-        Some(Label::from(NumberCodec::new(env.units().reader(None), *decimals).widest(range)))
+        let codec = NumberCodec::new(cx.env.units().reader(None), *decimals);
+        let widest = derived(cx.ui.ctx(), cx.id.with("caption range"), &codec.samples_key(range), || codec.widest(range));
+        Some(Label::from(String::clone(&widest)))
     }
 
     /// The card's end parts in reading order from the end inward, each with the button that shows it and whether it
@@ -1125,7 +1128,7 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
     /// thumbnail face for the height, each over the widest caption; then a card's end parts.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let words = cx.words::<PresetWords>();
-        let caption = self.measured_caption(&cx.env);
+        let caption = self.measured_caption(cx);
         let caption = caption.as_ref();
         let empty = self.sized_face(Label::Empty);
         let empty = if self.field == PickerField::Name { empty } else { self.empty_thumb(empty, caption) };
