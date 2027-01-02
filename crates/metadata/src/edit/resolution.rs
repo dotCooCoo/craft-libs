@@ -199,7 +199,7 @@ pub fn exif_resolution(exif: &[u8]) -> Option<(f32, f32)> {
 /// values of `ppi` differ.
 ///
 /// A value whose bytes also belong to another tag, to the header or to IFD0 itself is never
-/// rewritten. The block then gets a new IFD0 as well, and both tags are removed when that has no
+/// changed. When it would have to change, the block then gets a new IFD0 as well, and both tags are removed when that has no
 /// room for them or when there is no well-formed XResolution.
 pub fn exif_with_resolution(exif: &[u8], ppi: (f32, f32)) -> Cow<'_, [u8]> {
     exif_with_resolution_inner(exif, ppi, Add::Partner)
@@ -248,7 +248,7 @@ fn exif_with_resolution_inner(exif: &[u8], ppi: (f32, f32), add: Add) -> Cow<'_,
         let x_values: HashSet<usize> = rational_values(TAG_X_RESOLUTION).collect();
         rational_values(TAG_Y_RESOLUTION).any(|at| x_values.contains(&at))
     };
-    let shared = values_are_shared(body, &ifd, rational_values(TAG_X_RESOLUTION).chain(rational_values(TAG_Y_RESOLUTION)).collect());
+    let shared = values_are_shared(body, &ifd, ppi);
     let append = match add {
         Add::Nothing => false,
         Add::Partner => lone_x || split || (has_x && shared),
@@ -270,8 +270,7 @@ fn exif_with_resolution_inner(exif: &[u8], ppi: (f32, f32), add: Add) -> Cow<'_,
         let bytes = match f.tag {
             TAG_RESOLUTION_UNIT if f.short(order, body).is_some() => put_u16(order, 2).to_vec(),
             TAG_X_RESOLUTION | TAG_Y_RESOLUTION if !drop_xy && f.rational(order, body).is_some() => {
-                let (n, d) = rational(if f.tag == TAG_X_RESOLUTION { ppi.0 } else { ppi.1 });
-                [put_u32(order, n), put_u32(order, d)].concat()
+                axis_value(order, f.tag, ppi)
             }
             _ => {
                 removed.push(f.entry);
@@ -292,19 +291,39 @@ fn exif_with_resolution_inner(exif: &[u8], ppi: (f32, f32), add: Add) -> Cow<'_,
     if full == exif { Cow::Borrowed(exif) } else { Cow::Owned(full) }
 }
 
-/// Whether a RATIONAL written over one of the resolution values at the offsets `values` changes
-/// other data: the header, IFD0's table, the value of another tag in IFD0 or in its Exif, GPS or
-/// Interoperability IFD, or part of another offset's value. Equal offsets count as one value. The
-/// answer is also `true` past [`MAX_OVERLAP_ENTRIES`] checks.
-fn values_are_shared(body: &[u8], ifd: &Ifd0, mut values: Vec<usize>) -> bool {
+/// The bytes of XResolution's or YResolution's value (`tag`) for `ppi`.
+fn axis_value(order: Order, tag: u16, ppi: (f32, f32)) -> Vec<u8> {
+    let (n, d) = rational(if tag == TAG_X_RESOLUTION { ppi.0 } else { ppi.1 });
+    [put_u32(order, n), put_u32(order, d)].concat()
+}
+
+/// Whether writing `ppi` over the well-formed XResolution and YResolution values changes other
+/// data: the header, IFD0's table, the value of another tag in IFD0 or in its Exif, GPS or
+/// Interoperability IFD, or one part of another resolution value. A value that already holds the
+/// bytes to write changes nothing. The answer is also `true` past [`MAX_OVERLAP_ENTRIES`] checks.
+fn values_are_shared(body: &[u8], ifd: &Ifd0, ppi: (f32, f32)) -> bool {
     // BigTIFF keeps one RATIONAL inside its entry.
-    if ifd.big || values.is_empty() {
+    if ifd.big {
         return false;
     }
+    // Where each value is, and whether its bytes change.
+    let mut values: Vec<(usize, bool)> = ifd
+        .fields
+        .iter()
+        .filter(|f| f.tag != TAG_RESOLUTION_UNIT && f.rational(ifd.order, body).is_some())
+        .filter_map(|f| {
+            let at = f.value?;
+            Some((at, body.get(at..at.checked_add(8)?)? != axis_value(ifd.order, f.tag, ppi)))
+        })
+        .collect();
     values.sort_unstable();
     values.dedup();
-    if values.windows(2).any(|pair| matches!(pair, [a, b] if b - a < 8)) {
+    if values.windows(2).any(|pair| matches!(pair, [(a, _), (b, _)] if (1..8).contains(&(b - a)))) {
         return true;
+    }
+    values.retain(|&(_, changes)| changes);
+    if values.is_empty() {
+        return false;
     }
     // With type 0 the resolution entries have no value of their own in the check.
     let mut others = body.to_vec();
@@ -314,7 +333,7 @@ fn values_are_shared(body: &[u8], ifd: &Ifd0, mut values: Vec<usize>) -> bool {
         }
     }
     let mut budget = MAX_OVERLAP_ENTRIES;
-    values.iter().any(|&at| at < 8 || overlaps_ifd0(ifd.order, &others, ifd.first - 2, ifd.count, at, 8, &mut budget))
+    values.iter().any(|&(at, _)| at < 8 || overlaps_ifd0(ifd.order, &others, ifd.first - 2, ifd.count, at, 8, &mut budget))
 }
 
 /// Append a replacement IFD0 with fresh resolution tags. Every other entry keeps its original
