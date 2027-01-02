@@ -44,7 +44,8 @@ struct Harness {
     view: Rc<Cell<Option<CanvasView>>>,
     seen: Rc<RefCell<Vec<Seen>>>,
     edit: Rc<Cell<Option<WarpEdit>>>,
-    /// The edits of the last pass that had one.
+    /// The edits of all passes, in order, since the start or since a test cleared them. A key that waits for an arrow before
+    /// it makes its edit in a later pass than the arrow.
     edits: Rc<RefCell<Vec<WarpEdit>>>,
     picked: Rc<Cell<Option<usize>>>,
     by_keyboard: Rc<Cell<bool>>,
@@ -107,7 +108,7 @@ fn harness_with_rule(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<W
             id.set(output.mesh.response.id);
             if output.edit.is_some() {
                 edit.set(output.edit);
-                edits.replace(output.edits);
+                edits.borrow_mut().extend(output.edits);
             }
             picked.set(output.picked);
             let phases = output.mesh.events.iter().map(|event| match event {
@@ -247,6 +248,7 @@ fn the_edits_of_a_frame_give_its_mesh_under_a_rule_that_limits_one_arrow() {
     let mut h = harness_with_rule(before.clone(), 0.0, false, None, false, Some(stops_at_edge));
     h.click(h.screen(before.points[0]), Modifiers::NONE);
     let sets = h.count(Seen::Set);
+    h.edits.borrow_mut().clear();
     let keys = [Key::ArrowRight, Key::ArrowRight, Key::ArrowLeft];
     let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
     h.fixture.frame(keys.into_iter().flat_map(|key| [press(key, Modifiers::NONE), release(key, Modifiers::NONE)]).collect()).settle();
@@ -334,6 +336,7 @@ fn enter_in_the_frame_of_an_arrow_splits_the_moved_mesh() {
     h.split.set(Some(WarpSplit::Cross));
     h.fixture.settle();
     let sets = h.count(Seen::Set);
+    h.edits.borrow_mut().clear();
     h.fixture.frame(there_and_back(Key::ArrowRight, Key::Enter)).settle();
 
     assert_eq!(h.count(Seen::Set), sets + 2);
