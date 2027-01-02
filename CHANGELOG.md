@@ -9,6 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Save for Web: when a `ColorTableEdit::Restore` drops the edits of the Custom table, `SaveForWebOptions::color_table`
   goes back to the table that was picked before Custom. Before, it stayed on `ColorTable::Custom`. The 4-Up panes that
   differ from the current settings are requested with that table too.
+- `HostedSaveForWeb`: the `colorTable` field refuses a table that is not in the list given with `color_tables`. A batch
+  of fields that names Custom ends on Custom, also when it sets a count or a format.
 - `craft_png::read_8bit` and `read_8bit_rgba` give the metadata of a file a quarter of the memory that the picture leaves
   of `ReadLimits::max_decoder_bytes`, because the decoder can hold four copies of it. A file with large metadata can need
   a higher limit than before.

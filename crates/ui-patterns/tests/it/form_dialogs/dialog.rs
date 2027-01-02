@@ -3623,6 +3623,7 @@ fn a_refused_save_as_new_keeps_the_applied_preset_current() {
     for (presets, expected) in [
         ([("Renamed", 6.8), ("Second", 7.2)].as_slice(), "Renamed"),
         ([("First", 6.8), ("Other", 7.2)].as_slice(), "First"),
+        ([("First", 6.8), ("Mine", 7.2)].as_slice(), "First"),
         ([("First", 6.8), ("Second", 7.2), ("Third", 40.0)].as_slice(), "First"),
     ] {
         set(presets);

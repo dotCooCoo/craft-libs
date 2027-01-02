@@ -325,7 +325,9 @@ impl OptimizeRows {
     /// The host's answer: found options replace the settings and the rows close; a refusal keeps them open with its
     /// reason. The matte of found options is settled for the host's `foreground` and `background`, so the result line
     /// compares what the settings hold. The preview colour stays the current one: it is how the panes look, not what
-    /// the search found, and the user may have picked another while the host searched.
+    /// the search found, and the user may have picked another while the host searched. Options found with a Custom table
+    /// that `options` have left since take the table of `options`, and no result line shows, since the size was measured
+    /// with the other table.
     fn answered(
         &mut self,
         answer: &Result<OptimizeAnswer, Label>,
@@ -337,11 +339,17 @@ impl OptimizeRows {
             Ok(found) => {
                 self.close();
                 let mut found = found.clone();
+                let mut left_custom = false;
                 if let Some(taken) = &mut found.options {
                     taken.settle_matte(foreground, background);
+                    left_custom = taken.color_table == ColorTable::Custom && options.color_table != ColorTable::Custom;
+                    if left_custom {
+                        taken.color_table = options.color_table;
+                        taken.auto_colors = options.auto_colors && taken.colors == options.colors;
+                    }
                     *options = SaveForWebOptions { preview_color: options.preview_color, ..taken.clone() };
                 }
-                self.answer = Some(found);
+                self.answer = (!left_custom).then_some(found);
             }
             Err(reason) => self.refused = Some(reason.clone()),
         }
@@ -560,14 +568,16 @@ impl Live {
         if let Some(editing) = self.editing.as_mut() {
             editing.superseded |= moved;
         }
-        self.editing_sees(options);
+        self.sees(options);
         if moved {
             self.optimize.forget_palette_answer();
         }
     }
 
-    /// Records the settings as they are now for a colour request that is out; see [`Editing::sees`].
-    fn editing_sees(&mut self, options: &SaveForWebOptions) {
+    /// Records the settings as they are now: their table as the generated one ([`GeneratedTable::sees`]), and for a
+    /// colour request that is out ([`Editing::sees`]).
+    fn sees(&mut self, options: &SaveForWebOptions) {
+        self.generated.sees(options);
         if let Some(editing) = self.editing.as_mut() {
             editing.sees(options);
         }
@@ -691,7 +701,6 @@ impl Live {
         color_tables: &[ColorTable],
         edits: impl Fn(&ColorTableEvent) -> bool,
     ) -> bool {
-        self.generated.sees(options);
         let preset = |event: &ColorTableEvent| matches!(event.edit, ColorTableEdit::Preset(_));
         // A Restore drops the edits filed before it, those of the Custom table too: only an edit or a preset's table
         // filed after it is there to show as Custom.
@@ -701,6 +710,10 @@ impl Live {
             self.generated.restore(before, options, color_tables);
         } else if by_hand.customized {
             options.color_table = ColorTable::Custom;
+        }
+        if by_hand.edited && !by_hand.customized {
+            // The list has no Custom entry, so the settings keep the table's name while its colours change.
+            return self.optimize.answer.take().is_some();
         }
         let replaced = restored_at.is_some() || by_hand.edited || table.iter().any(preset);
         replaced && self.optimize.forget_palette_answer()
@@ -1137,7 +1150,6 @@ impl<'a> SaveForWebDialog<'a> {
                 }
             }
             live.generated = generated.or(live.generated);
-            live.generated.sees(options);
             let before = (options.clone(), live.link.pixels(), live.view, live.frame);
             let bound_changed = live.preview_options.as_ref().is_some_and(|requested| requested != options);
             // A measuring run reads the view but never writes it, as `FormDialog` does for its own bind.
@@ -1197,8 +1209,9 @@ impl<'a> SaveForWebDialog<'a> {
 
             live.optimize.hosted(optimize_answer.as_ref(), optimize_start, optimize_forget, options, foreground, background);
             if optimize_answer.is_some() {
-                // The settings the answer brings count for a colour request that is out, whatever the rows pick after.
-                live.editing_sees(options);
+                // The settings the answer brings count for a colour request that is out, and its table for a later
+                // Restore, whatever the rows pick after.
+                live.sees(options);
             }
             let palette = palette_of(&pictures, live.selected);
             live.apply(&inputs, palette, options, &mut asked);
@@ -1262,7 +1275,7 @@ impl<'a> SaveForWebDialog<'a> {
                     if selected != *options {
                         *options = selected;
                         adopted_variant = true;
-                        live.editing_sees(options);
+                        live.sees(options);
                     }
                 }
                 Stack::new().sizing(settings_sizing).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
@@ -1306,7 +1319,7 @@ impl<'a> SaveForWebDialog<'a> {
             // edits of this pass and after the answers'.
             let picked = options.reduction();
             // A table picked in this pass supersedes a colour request that is out, as one picked between passes does.
-            live.editing_sees(options);
+            live.sees(options);
             let picked_in_pass = reduction_drops_edits(before.0.reduction(), picked);
             // Choosing another encode or changing the reduction drops the host's edits of the generated table; a switch
             // to the Custom table, which is those edits, keeps them.

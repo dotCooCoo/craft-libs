@@ -53,7 +53,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -1201,21 +1201,23 @@ struct AskedSave {
 
 impl AskedSave {
     /// The new preset in `presets`: the one under the name asked for, when its saved values are the held ones at the
-    /// decimals of the rows of `params`. Else the only one under another new name that has exactly the held values and is
-    /// no rename, which is a preset with the values of one that is gone from the catalog.
+    /// decimals of the rows of `params`, and it is no rename or has exactly the held values. Else the only one under
+    /// another new name that has exactly the held values and is no rename. A rename is a preset with the values of one
+    /// that is gone from the catalog.
     fn stored_in<'p>(&self, params: &[Param], presets: &'p [(String, DialogFields)]) -> Option<&'p (String, DialogFields)> {
-        let listed = |catalog: &[(String, DialogFields)], name: &str| catalog.iter().any(|(held, _)| held == name);
+        let listed: HashSet<&str> = presets.iter().map(|(name, _)| name.as_str()).collect();
+        let listed_before: HashSet<&str> = self.before.iter().map(|(name, _)| name.as_str()).collect();
+        let gone: Vec<&DialogFields> = self.before.iter().filter(|(name, _)| !listed.contains(name.as_str())).map(|(_, values)| values).collect();
         let made_of_held = |saved: &DialogFields| {
             saved
                 .iter()
                 .all(|(key, value)| self.held.get(key).is_some_and(|held| stored_value(params, key, held).same_as(&stored_value(params, key, value))))
         };
-        let renamed = |saved: &DialogFields| self.before.iter().any(|(name, values)| values == saved && !listed(presets, name));
-        // The values first: few presets have them, and each name is looked up in the whole catalog.
-        let new = |(name, saved): &(String, DialogFields)| made_of_held(saved) && !listed(&self.before, name);
-        let asked_for = presets.iter().find(|preset| preset.0 == self.name && new(preset));
+        let renamed = |saved: &DialogFields| gone.contains(&saved);
+        let exact = |saved: &DialogFields| holds_every(&self.held, saved.iter().map(|(key, value)| (key, value.clone())));
+        let new = |(name, saved): &(String, DialogFields)| !listed_before.contains(name.as_str()) && made_of_held(saved);
+        let asked_for = presets.iter().find(|preset| preset.0 == self.name && new(preset) && (exact(&preset.1) || !renamed(&preset.1)));
         asked_for.or_else(|| {
-            let exact = |saved: &DialogFields| holds_every(&self.held, saved.iter().map(|(key, value)| (key, value.clone())));
             let mut matches = presets.iter().filter(|preset| new(preset) && exact(&preset.1) && !renamed(&preset.1));
             let candidate = matches.next()?;
             matches.next().is_none().then_some(candidate)

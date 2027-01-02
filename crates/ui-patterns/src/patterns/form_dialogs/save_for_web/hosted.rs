@@ -790,16 +790,16 @@ impl StackDialog for HostedSaveForWeb {
                 Ok(())
             }
             "colorTable" => {
-                let table = parsed(field, &value)?;
+                let table: ColorTable = parsed(field, &value)?;
+                // A table the host does not list is not one its list can show or its encoder was offered.
+                if !self.color_tables.contains(&table) {
+                    return Err(rejected());
+                }
                 self.options.pick_color_table(table);
                 self.restore_if_reduced(before, false);
                 Ok(())
             }
             _ => {
-                // A table the host does not list is not one its list can show or its encoder was offered.
-                if field == "colorTable" && !self.color_tables.contains(&parsed::<ColorTable>(field, &value)?) {
-                    return Err(rejected());
-                }
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
                 self.restore_if_reduced(before, false);
@@ -823,6 +823,9 @@ impl StackDialog for HostedSaveForWeb {
     /// A batch that sets both `matte` and `matteKind` applies the entry after the colour, whatever their order, and is
     /// refused when the batch's colour would be lost: the entry stands for another colour, or a preset the batch
     /// applies after the colour holds another one.
+    ///
+    /// A batch without a `preset` applies a `colorTable` of Custom last, whatever its place, since a count or a format
+    /// set after it would put the generated table back.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
         let options = self.options.clone();
         let path = self.path.clone();
@@ -832,6 +835,9 @@ impl StackDialog for HostedSaveForWeb {
         let mut ordered: Vec<&(String, Value)> = fields.iter().collect();
         if fields.iter().any(|(field, _)| field == "matte") {
             ordered.sort_by_key(|(field, _)| field == "matteKind");
+        }
+        if !fields.iter().any(|(field, _)| field == "preset") {
+            ordered.sort_by_key(|(field, value)| field == "colorTable" && value.as_str() == Some("custom"));
         }
         let mut colour = None;
         for (field, value) in ordered {

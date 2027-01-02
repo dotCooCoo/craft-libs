@@ -575,6 +575,84 @@ fn the_table_to_go_back_to_follows_the_fields_automation_sets() {
     assert_eq!(table(&host), SaveForWebOptions::default().color_table);
 }
 
+/// A batch that names Custom ends on Custom, wherever a count stands in it, and a table that is not listed is refused.
+#[trial]
+fn a_batch_that_names_custom_ends_on_custom() {
+    let (table, count) = (("colorTable".to_owned(), "custom".into()), ("colors".to_owned(), 16.into()));
+    for batch in [[table.clone(), count.clone()], [count, table]] {
+        let mut options = gif();
+        options.color_table = ColorTable::Adaptive;
+        let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options);
+        let (host, mut fixture) = open(web.color_tables(vec![ColorTable::Adaptive, ColorTable::Custom]));
+        with_web(&host, |web| web.set_json_fields(fixture.ctx(), &batch)).expect("listed values");
+        fixture.idle(4);
+        let after = with_web(&host, |web| web.current().clone());
+        assert_eq!((after.color_table, after.colors), (ColorTable::Custom, 16), "{batch:?}");
+        assert!(with_web(&host, |web| web.set_json_field(fixture.ctx(), "colorTable", "grayscale".into())).is_err(), "not listed");
+        assert_eq!(with_web(&host, |web| web.current().color_table), ColorTable::Custom);
+    }
+}
+
+/// An Optimize answer that was found with the Custom table brings its count but not that table once the settings have
+/// left it, and no size is claimed for the table that is current then.
+#[trial]
+fn an_answer_found_with_a_dropped_custom_table_keeps_the_current_table() {
+    let (host, mut fixture) = open_edited(ColorTable::Adaptive, Vec::new());
+    let mut found = with_web(&host, |web| web.current().clone());
+    found.colors = 32;
+    with_web(&host, |web| web.set_json_field(fixture.ctx(), "colors", 16.into())).expect("a count");
+    // The answer comes before the dialog is drawn again.
+    with_web(&host, |web| web.answer_optimize(Ok(OptimizeAnswer::new(Some(found), 1000, 1000, true))));
+    fixture.idle(4);
+    let after = with_web(&host, |web| web.current().clone());
+    assert_eq!((after.color_table, after.colors), (ColorTable::Adaptive, 32));
+    assert!(!fixture.texts().iter().any(|run| run.text.starts_with("Optimized to")), "no size is claimed for another table");
+}
+
+/// In a list without Custom an edit by hand changes the colours under the same table name, so the size that an Optimize
+/// answer measured before it goes.
+#[trial]
+fn an_edit_in_a_list_without_custom_ends_the_optimize_result() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif()).optimize();
+    let (host, mut fixture) = open(web.color_tables(vec![ColorTable::Perceptual, ColorTable::Selective, ColorTable::Adaptive]));
+    show_palette(&host, &mut fixture);
+    let found = with_web(&host, |web| web.current().clone());
+    with_web(&host, |web| web.answer_optimize(Ok(OptimizeAnswer::new(Some(found.clone()), 1000, 1000, true))));
+    with_web(&host, |web| web.set_json_field(fixture.ctx(), "colorSelection", serde_json::json!(["#ff0000"]))).expect("a selection");
+    fixture.idle(4);
+    let result_shows = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text.starts_with("Optimized to"));
+    assert!(result_shows(&fixture), "the measured palette is still current");
+    let delete = fixture.by_label("Delete Color").expect("the Delete button");
+    fixture.click(&delete).idle(4);
+    assert_eq!(table_events(&host), [ColorTableEdit::Delete]);
+    assert_eq!(with_web(&host, |web| web.current().clone()), found, "the settings stay the same");
+    assert!(!result_shows(&fixture), "the size was measured before the edit");
+}
+
+/// The table an Optimize answer brings is the one to go back to, also when the list picks Custom in the pass that takes
+/// the answer.
+#[trial]
+fn the_table_to_go_back_to_is_the_answers_when_custom_is_picked_in_the_same_pass() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif()).color_tables(REFERENCE_LIST.to_vec()));
+    let mut found = with_web(&host, |web| web.current().clone());
+    assert_ne!(found.color_table, ColorTable::Adaptive);
+    found.color_table = ColorTable::Adaptive;
+    let custom = REFERENCE_LIST.iter().position(|table| *table == ColorTable::Custom).expect("Custom is listed");
+    let entry = open_list(&mut fixture)[custom].center();
+    let button = |pressed| egui::Event::PointerButton { pos: entry, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    fixture.frame(vec![egui::Event::PointerMoved(entry)]);
+    fixture.frame(vec![button(true)]);
+    let _ = table_events(&host);
+    // The answer waits for the next pass, which is the one the list's pick lands in.
+    with_web(&host, |web| web.answer_optimize(Ok(OptimizeAnswer::new(Some(found), 1000, 1000, true))));
+    fixture.frame(vec![button(false)]);
+    fixture.idle(4);
+    assert_eq!(with_web(&host, |web| web.current().color_table), ColorTable::Custom, "the list picks Custom over the answer's table");
+    assert!(table_events(&host).is_empty(), "a pass that ended on the answer's table would have filed a Restore");
+    with_web(&host, |web| web.set_json_field(fixture.ctx(), "colors", 16.into())).expect("a count");
+    assert_eq!(with_web(&host, |web| web.current().color_table), ColorTable::Adaptive);
+}
+
 /// Unshift All Colors on a table the host reports no web-shifted colour of changes no colour, so the list keeps its
 /// table; with a shifted colour in the table, or a host that does not report the state, it is a hand edit. The host
 /// gets the event each time. Guards against an edit that changes nothing making the table Custom.

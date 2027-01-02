@@ -1599,11 +1599,15 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let list_size =
         ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, expanded.as_slice()));
     let kept_line = cx.style.kept_line;
-    // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
+    // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead, and so does a
+    // typed character that the search ignores.
     let mut stamp = DefaultHasher::new();
+    // A style search also splits the query at its spaces, before it is folded.
+    let searched_words: Vec<String> = query.split_whitespace().map(|word| folder.key(word)).filter(|word| !word.is_empty()).collect();
+    let searched_text = (folder.key(query.trim()), searched_words);
     let narrowed_by =
         (narrowing.class, narrowing.favorites, narrowing.variable, &narrowing.similar, narrowing.script, narrowing.indic_preset, &narrowing.sets);
-    (&query, style_search, narrowed_by, &narrowing.properties, on_white, chips).hash(&mut stamp);
+    (searched_text, style_search, narrowed_by, &narrowing.properties, on_white, chips).hash(&mut stamp);
     let stamp = stamp.finish();
     let mut search_lead = SearchLead::of(cx.memory::<Typing>(), stamp);
     // A lead whose family the rows no longer show draws no banner; the preview ends below.

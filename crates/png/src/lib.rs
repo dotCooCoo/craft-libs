@@ -147,7 +147,8 @@ pub struct ReadLimits {
     pub max_height: u32,
     /// Maximum combined memory, in bytes, allowed for the decoded frame buffer, PNG unfiltering
     /// workspace, one row of output, and underlying decoder metadata allocations. Metadata may use a
-    /// quarter of what the others leave, since the decoder can hold four copies of its size.
+    /// quarter of what the others leave, since the decoder can hold four copies of its size. The 8 KiB that the
+    /// decoder adds to the unfiltering workspace of a small picture are not counted.
     pub max_decoder_bytes: usize,
 }
 
