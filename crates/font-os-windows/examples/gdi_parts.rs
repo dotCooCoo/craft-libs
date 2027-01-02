@@ -17,16 +17,19 @@ mod parts {
 
     use windows::Win32::Foundation::LPARAM;
     use windows::Win32::Graphics::DirectWrite::{
-        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_PROPERTY_ID_FULL_NAME, DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, DWriteCreateFactory, IDWriteFactory3,
-        IDWriteFontFile, IDWriteFontSet, IDWriteGdiInterop, IDWriteGdiInterop1, IDWriteLocalFontFileLoader,
+        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_PROPERTY_ID_FULL_NAME, DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, DWriteCreateFactory,
+        IDWriteFactory3, IDWriteFontFile, IDWriteFontSet, IDWriteGdiInterop, IDWriteGdiInterop1, IDWriteLocalFontFileLoader,
     };
     use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateFontIndirectW, DEFAULT_CHARSET, DeleteObject, ENUMLOGFONTEXW, EnumFontFamiliesExW, GetFontData, GetTextMetricsW, HDC,
-        HGDIOBJ, LOGFONTA, LOGFONTW, RASTER_FONTTYPE, SelectObject, TEXTMETRICW,
+        CreateCompatibleDC, CreateFontIndirectW, DEFAULT_CHARSET, DeleteObject, ENUMLOGFONTEXW, EnumFontFamiliesExW, GetFontData, GetTextMetricsW,
+        HDC, HGDIOBJ, LOGFONTA, LOGFONTW, RASTER_FONTTYPE, SelectObject, TEXTMETRICW,
     };
     use windows::core::{BOOL, Interface};
 
-    const MODES: [&str; 12] = ["none", "font", "metrics", "head", "face", "files", "set", "names", "logfont", "canonical", "metadata", "folder"];
+    const MODES: [&str; 6] = ["none", "all", "grouped", "files", "set", "logfont"];
+
+    /// A font as GDI lists it: its full name, and its metrics without the character set.
+    type Looks = ([u16; 64], [i64; 18]);
 
     pub fn main() {
         if let Some(mode) = std::env::args().nth(1) {
@@ -113,20 +116,49 @@ mod parts {
         let mut families = BTreeSet::new();
         list(dc, [0; 32], add_family, &mut families);
         lap(format!("families ({})", families.len()));
-        let mut faces: Vec<(LOGFONTW, [u16; 64])> = Vec::new();
+        let mut faces: Vec<(LOGFONTW, Looks)> = Vec::new();
         for family in &families {
             list(dc, *family, add_face, &mut faces);
         }
         let listed = faces.len();
-        let key = |f: &(LOGFONTW, [u16; 64])| (f.0.lfFaceName, f.0.lfWeight, f.0.lfItalic, f.0.lfCharSet.0);
+        lap(format!("faces ({listed} listed)"));
+        let key = |f: &(LOGFONTW, Looks)| (f.0.lfFaceName, f.0.lfWeight, f.0.lfItalic, f.0.lfCharSet.0);
+        let one_look = |a: &(LOGFONTW, Looks), b: &(LOGFONTW, Looks)| key(a).0 == key(b).0 && key(a).1 == key(b).1 && key(a).2 == key(b).2;
         faces.sort_by_key(key);
-        faces.dedup_by_key(|f| key(f));
-        let one_script: BTreeSet<_> = faces.iter().map(|f| (f.0.lfFaceName, f.0.lfWeight, f.0.lfItalic)).collect();
-        let full: BTreeSet<_> = faces.iter().map(|f| f.1).collect();
-        lap(format!("faces ({listed} listed, {} keys, {} without the script, {} full names)", faces.len(), one_script.len(), full.len()));
-        let faces: Vec<LOGFONTW> = faces.into_iter().map(|f| f.0).collect();
+        let chunks: Vec<&[(LOGFONTW, Looks)]> = faces.chunk_by(one_look).collect();
+        let several: Vec<String> = chunks
+            .iter()
+            .filter(|c| c.iter().any(|f| f.1 != c[0].1))
+            .map(|c| format!("{} {} {}", String::from_utf16_lossy(&c[0].0.lfFaceName).trim_end_matches('\0'), c[0].0.lfWeight, c[0].0.lfItalic))
+            .collect();
+        let mut asked: Vec<LOGFONTW> = Vec::new();
+        for chunk in &chunks {
+            if chunk.iter().all(|f| f.1 == chunk[0].1) {
+                asked.push(chunk[0].0);
+            } else {
+                let mut all: Vec<LOGFONTW> = chunk.iter().map(|f| f.0).collect();
+                all.dedup_by_key(|f| f.lfCharSet.0);
+                asked.extend(all);
+            }
+        }
+        lap(format!("group them ({} names with weight and style, {} to ask for, several looks: {several:?})", chunks.len(), asked.len()));
+        let mut faces: Vec<LOGFONTW> = faces.iter().map(|f| f.0).collect();
+        faces.dedup_by_key(|f| (f.lfFaceName, f.lfWeight, f.lfItalic, f.lfCharSet.0));
         match mode {
             "none" => {}
+            "all" | "grouped" => {
+                let ask = if mode == "all" { &faces } else { &asked };
+                let mut found = BTreeSet::new();
+                for f in ask {
+                    with_font(dc, f, || {
+                        drop(head(dc));
+                        found.extend(face_file(&interop, dc));
+                    });
+                }
+                lap(format!("first look, {} asked for ({} files)", ask.len(), found.len()));
+                ask.iter().for_each(|f| with_font(dc, f, || drop(head(dc))));
+                lap("next look".into());
+            }
             "font" => {
                 faces.iter().for_each(|f| with_font(dc, f, || ()));
                 lap("make and select".into());
@@ -197,7 +229,9 @@ mod parts {
                 let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
                 for f in faces {
                     // SAFETY: the call reads a LOGFONTW, whatever the metadata of the crate says.
-                    let n = unsafe { interop.GetMatchingFontsByLOGFONT(std::ptr::from_ref(f).cast::<LOGFONTA>(), &set).map_or(u32::MAX, |s| s.GetFontCount()) };
+                    let n = unsafe {
+                        interop.GetMatchingFontsByLOGFONT(std::ptr::from_ref(f).cast::<LOGFONTA>(), &set).map_or(u32::MAX, |s| s.GetFontCount())
+                    };
                     *counts.entry(n).or_default() += 1;
                 }
                 lap(format!("matches by LOGFONT {counts:?}"));
@@ -220,11 +254,36 @@ mod parts {
         1
     }
 
-    unsafe extern "system" fn add_face(font: *const LOGFONTW, _: *const TEXTMETRICW, kind: u32, out: LPARAM) -> i32 {
-        // SAFETY: GDI passes an ENUMLOGFONTEXW, whose first member is the LOGFONTW, and `out` is the list that `list` was given.
-        let (font, out) = unsafe { (&*font.cast::<ENUMLOGFONTEXW>(), &mut *(out.0 as *mut Vec<(LOGFONTW, [u16; 64])>)) };
+    unsafe extern "system" fn add_face(font: *const LOGFONTW, metrics: *const TEXTMETRICW, kind: u32, out: LPARAM) -> i32 {
+        // SAFETY: GDI passes an ENUMLOGFONTEXW, whose first member is the LOGFONTW, and metrics that start as a TEXTMETRICW
+        // does, and `out` is the list that `list` was given.
+        let (font, m, out) = unsafe { (&*font.cast::<ENUMLOGFONTEXW>(), &*metrics, &mut *(out.0 as *mut Vec<(LOGFONTW, Looks)>)) };
         if kind & RASTER_FONTTYPE == 0 {
-            out.push((font.elfLogFont, font.elfFullName));
+            // What follows the end of the name is not set.
+            let mut name = font.elfFullName;
+            let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            name[end..].fill(0);
+            let looks = [
+                i64::from(m.tmHeight),
+                i64::from(m.tmAscent),
+                i64::from(m.tmDescent),
+                i64::from(m.tmInternalLeading),
+                i64::from(m.tmExternalLeading),
+                i64::from(m.tmAveCharWidth),
+                i64::from(m.tmMaxCharWidth),
+                i64::from(m.tmWeight),
+                i64::from(m.tmOverhang),
+                i64::from(m.tmDigitizedAspectX),
+                i64::from(m.tmDigitizedAspectY),
+                i64::from(m.tmFirstChar),
+                i64::from(m.tmLastChar),
+                i64::from(m.tmDefaultChar),
+                i64::from(m.tmBreakChar),
+                i64::from(m.tmItalic),
+                i64::from(m.tmPitchAndFamily.0),
+                i64::from(kind),
+            ];
+            out.push((font.elfLogFont, (name, looks)));
         }
         1
     }
