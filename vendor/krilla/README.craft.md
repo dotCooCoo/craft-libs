@@ -37,8 +37,12 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/28-png-palette-length.patch` | PNG palettes that end inside a color | `graphics/image.rs` |
 | `patches/29-separation-images.patch` | Images in the tints of one spot color | `graphics/image.rs` |
 | `patches/30-replacement-text.patch` | One replacement text for glyphs drawn in several calls | `content.rs`, `error.rs`, `graphics/optional_content.rs`, `surface.rs`, `text/group.rs` |
+<<<<<<< HEAD
 | `patches/32-instance-names.patch` | Variable fonts named and described as their instance | `text/{cid,font,type3}.rs` |
 | `patches/33-harfrust.patch` | `draw_text` shapes with harfrust | `Cargo.toml`, `text/shape.rs` |
+=======
+| `patches/31-alpha-smoothing.patch` | Smoothing of an image and of its alpha channel | `configure/validate.rs`, `graphics/image.rs` |
+>>>>>>> refs/check/cl-main
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -662,6 +666,7 @@ Tests: `crates/pdf/tests/unicode_writing.rs` (`a_cluster_drawn_in_turned_parts_h
 
 Dropping the patch: remove it once Krilla can write one replacement text around several draws.
 
+<<<<<<< HEAD
 ## 32: names of variable font instances
 
 Upstream names every instance of a variable font with name ID 6, the PostScript name of the default
@@ -712,3 +717,20 @@ rustybuzz does not find the mirror image of the second sign of 21 pairs, such as
 Test: `right_to_left_text_shows_both_signs_of_a_pair_mirrored` in `crates/pdf/tests/font_tables.rs`.
 
 Dropping the patch: remove it once Krilla shapes with harfrust.
+=======
+## 31: smoothing of an image and of its alpha channel
+
+Krilla has one `interpolate` setting for an image, and writes it as `/Interpolate` on the image and
+on its soft mask. It also takes two images made from the same file for one image when their settings
+differ, so the second one gets the settings of the first.
+
+- `CustomImage::interpolate_alpha` (default `None`) sets `/Interpolate` of the soft mask. `None`
+  uses the setting of the image.
+- A soft mask that asks for smoothing is a `ValidationError::ImageInterpolation`, as an image is.
+- PNG, JPEG, GIF and WebP images of the same data are written once for each color profile and
+  `interpolate` setting, and the images of `Image::from_rgba8` once for each size.
+
+Tests: `crates/pdf/tests/image_smoothing.rs`.
+
+Dropping the patch: remove it once Krilla has a setting for the soft mask and tells such images apart.
+>>>>>>> refs/check/cl-main
