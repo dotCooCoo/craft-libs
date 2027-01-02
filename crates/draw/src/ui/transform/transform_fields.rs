@@ -432,7 +432,8 @@ impl Base {
     ///
     /// Rounding keeps every corner close. A coordinate that the value left as it was has been stored before, so rounding
     /// changes it only to make it a whole number. The reference point can follow the corners as they round, but when all of
-    /// them move with it by the same amount and do not all become whole numbers, the app moved the box.
+    /// them move with it by the same amount and do not all land on a step of the app, the app moved the box. Such a step is a
+    /// whole unit or a fraction of one, and at least twice as long as the move.
     fn is_rounded(&self, stored: &OpenRow) -> bool {
         let points = |row: &OpenRow| {
             let [a, b, c, d] = row.held.quad;
@@ -446,12 +447,15 @@ impl Base {
         axes.into_iter().all(|along| {
             let (began, sent, stored) = (began.map(along), sent.map(along), stored.map(along));
             let whole = |at: f64| same_value(at, at.round());
-            let made_whole = |at: usize| whole(stored[at]) && !whole(sent[at]);
+            // Whether rounding to a step of which `steps` make a unit gives the coordinate.
+            let on_step = |at: usize, steps: f64| whole(stored[at] * steps) && !whole(sent[at] * steps);
             // The app changed a coordinate that the value left as it was.
             let changed = |at: usize| same_value(began[at], sent[at]) && !same_value(sent[at], stored[at]);
             let by = stored[4] - sent[4];
-            let moved = changed(4) && (0..4).all(|at| same_value(sent[at] + by, stored[at])) && !(0..4).all(made_whole);
-            !moved && (0..4).all(|at| !changed(at) || made_whole(at))
+            let mut steps = (1..=MOST_STEPS).map(f64::from).take_while(|steps| *steps <= 1.0 || steps * by.abs() <= 0.5 + SAME_VALUE);
+            let moved =
+                changed(4) && (0..4).all(|at| same_value(sent[at] + by, stored[at])) && !steps.any(|steps| (0..4).all(|at| on_step(at, steps)));
+            !moved && (0..4).all(|at| !changed(at) || on_step(at, 1.0))
         })
     }
 }
@@ -1473,6 +1477,9 @@ fn same_value(a: f64, b: f64) -> bool {
 
 /// How far an app that stores whole document units can put a corner from where a field left it.
 const ROUNDED_CORNER: f64 = 1.0;
+
+/// The most steps of a document unit that an app is taken to round to.
+const MOST_STEPS: u32 = 100;
 
 /// The point that lies in the box `to` where `point` lies in the box `from`. `None` for a box without an area.
 fn carried_point(point: Point, from: [Point; 4], to: [Point; 4]) -> Option<Point> {

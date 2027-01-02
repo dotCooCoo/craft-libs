@@ -1151,17 +1151,20 @@ fn a_change_of_the_app_in_the_pass_of_a_typed_number_stays() {
     }
 }
 
-/// An app that stores whole units changes the values it is given. Escape still gives the box from before the edit back, with
-/// the side that followed through the link: also when the app takes the reference point from the rounded corners, and when
-/// it rounds only what an edit gives it, a box between whole units included.
+/// An app that stores whole or half units changes the values it is given. Escape still gives the box from before the edit
+/// back, with the side that followed through the link: also when the app takes the reference point from the rounded corners,
+/// and when it rounds only what an edit gives it, a box between whole units included.
 #[trial]
 fn escape_gives_the_box_back_to_an_app_that_rounds_it() {
     let whole = BoxState::from_rect(START);
     let between = whole.moved(Vec2::new(0.0, 0.3));
-    // Half of a quarter of the height is 12.5, so both ends of that side round the same way.
-    for (label, text, start, centered, edits_only) in
-        [("Width", "33.3", whole, false, false), ("Width", "25", whole, true, false), ("X position", "5", between, true, true)]
-    {
+    // Half of the height is then 12.5 or 12.25, so both ends of that side round the same way to whole or to half units.
+    for (label, text, steps, start, centered, edits_only) in [
+        ("Width", "33.3", 1.0, whole, false, false),
+        ("Width", "25", 1.0, whole, true, false),
+        ("Width", "24.5", 2.0, whole, true, false),
+        ("X position", "5", 1.0, between, true, true),
+    ] {
         let first = TransformRow::new(start, 0.0);
         let row = Rc::new(RefCell::new(first));
         let shown = Rc::clone(&row);
@@ -1170,7 +1173,7 @@ fn escape_gives_the_box_back_to_an_app_that_rounds_it() {
             let row = &mut *shown.borrow_mut();
             let out = TransformFields::new("Transform", Bind::bound(&mut *row), START, Bind::bound(&mut linked)).show(ui);
             if !edits_only || out.events.iter().any(|event| matches!(event, EditEvent::Update { .. })) {
-                let quad = row.state.quad.map(Point::round);
+                let quad = row.state.quad.map(|at| Point::new((at.x * steps).round() / steps, (at.y * steps).round() / steps));
                 let pivot = if centered { quad[0].midpoint(quad[2]) } else { row.state.pivot };
                 *row = TransformRow::new(BoxState::new(quad, pivot), row.skew_v);
             }
