@@ -38,6 +38,8 @@ const MAX_STORE_MANIFEST: u64 = 16 << 20;
 /// The most font files a change check compares one by one ([`Catalog::installed_fonts_changed`]). Files in the app's
 /// folders and the font store come first.
 const MAX_STAMPED_FILES: usize = 8192;
+/// The bytes of recent files after which a change check leaves the other ones to the next check.
+const MAX_COMPARED: u64 = 256 << 20;
 
 /// The bytes of the file at `path`, at most `max`: the size was checked before, but a file can
 /// grow between that check and the read, so the read itself stops one byte past the limit. A path that names something
@@ -1576,23 +1578,35 @@ impl Catalog {
     ///
     /// A file system keeps times in steps, so a second change soon after the first can leave the time as it was. Of a
     /// folder or file that had changed less than three seconds before the scan, it therefore also compares the names in
-    /// the folder or the bytes of the file, until a call more than three seconds after the scan finds them the same.
+    /// the folder or the bytes of the file, until a call more than three seconds after the scan finds them the same. One
+    /// call starts on no further file after it has read 256 MiB of them; the next call goes on.
     ///
     /// It doesn't ask the font service, so it doesn't see a font that a font manager turns on or off without installing
     /// it: [`Catalog::font_services_changed`] does.
     pub fn installed_fonts_changed(&self) -> bool {
+        self.installed_fonts_changed_within(MAX_COMPARED)
+    }
+
+    /// [`Catalog::installed_fonts_changed`], which starts on no further recent file after it has read `most` bytes.
+    pub(crate) fn installed_fonts_changed_within(&self, most: u64) -> bool {
         let Some(_work) = self.begin_work().filter(|_| self.is_ready()) else { return false };
         let mut stamp = lock(&self.stamp);
         let Stamp { app_dirs, dirs, files, registered, .. } = &mut *stamp;
         let go_on = || !self.is_stopped();
         let registered_others =
             || self.read_config().registry && self.env.os == Os::Windows && *registered != crate::registry::registered_font_files();
+        let mut left = most;
+        let mut has_room = |file: &StampedFile| {
+            let before = left;
+            left = left.saturating_sub(file.stamp.len.min(MAX_CONTENTS));
+            before > 0
+        };
         // The recent files are read last, as that costs most.
         let changed = *app_dirs != self.read_config().app_dirs
             || recent::have_changed(dirs, &go_on)
             || files.iter().take_while(|_| go_on()).any(StampedFile::has_other_stamp)
             || go_on() && registered_others()
-            || files.iter_mut().take_while(|_| go_on()).any(StampedFile::has_other_bytes);
+            || files.iter_mut().filter(|file| file.recent.is_some()).take_while(|file| go_on() && has_room(file)).any(StampedFile::has_other_bytes);
         changed && go_on()
     }
 

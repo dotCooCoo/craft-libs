@@ -48,14 +48,15 @@ impl Recent {
 
     /// Whether a folder or file whose time is still the noted one holds something else, by what `read` gives now. Once
     /// the clock has moved on by more than a step, every later change shows in the time: `recent` is then emptied, and
-    /// nothing is read any more. That counts from when it was noted, so a time in the future ends it too.
+    /// nothing is read any more. That counts from when it was noted, so a time in the future ends it too. What couldn't
+    /// be read then or now is compared again each time: it can have changed meanwhile.
     pub(crate) fn changed(recent: &mut Option<Self>, read: impl FnOnce() -> Option<u64>) -> bool {
         let Some(seen) = *recent else { return false };
         let now = saved::now();
         if read() != seen.holds {
             return true;
         }
-        if saved::is_settled(seen.noted, now) {
+        if seen.holds.is_some() && saved::is_settled(seen.noted, now) {
             *recent = None;
         }
         false
@@ -148,13 +149,16 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// The digest of the names in `dir`, in any order; `None` when it can't be listed, holds more than [`MAX_NAMES`], or
-/// `go_on` says to stop.
+/// The digest of the names in `dir`, in any order; `None` when it can't be listed or `go_on` says to stop. All folders
+/// with more names than [`MAX_NAMES`] have the same.
 fn names(dir: &Path, go_on: &dyn Fn() -> bool) -> Option<u64> {
     let mut names = Vec::new();
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        if names.len() == MAX_NAMES || !go_on() {
+        if !go_on() {
             return None;
+        }
+        if names.len() == MAX_NAMES {
+            return Some(saved::DIGEST_START);
         }
         names.push(entry.file_name());
     }

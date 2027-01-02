@@ -83,6 +83,12 @@ fn what_a_folder_or_file_holds_is_read_only_while_its_time_can_hide_a_change() {
         };
         assert!(!Recent::changed(&mut recent, read));
         assert_eq!((reads.get(), recent.is_none()), (0, true), "later changes show in the time");
+
+        let mut unreadable = noted(time, -HOUR, None);
+        assert!(!Recent::changed(&mut unreadable, || None));
+        saved::AHEAD.set(2 * HOUR);
+        assert!(!Recent::changed(&mut unreadable, || None));
+        assert!(Recent::changed(&mut unreadable, || Some(1)), "it can have changed before it could be read");
     }
 }
 
@@ -250,6 +256,32 @@ fn a_file_that_cannot_be_read_for_a_moment_is_still_compared_with_its_last_bytes
         assert_eq!((never.others, never.known.map(|known| known.holds)), (None, Some(None)));
         assert_eq!(with(never.known, ahead, Some(1)).others, Some(1));
     }
+}
+
+/// Many fonts can be installed just before a scan.
+#[test]
+fn a_check_reads_only_so_much_and_later_checks_go_on_from_there() {
+    stop_clock();
+    let root = temp("recent-many");
+    let _remove = RemoveOnDrop(root.clone());
+    let files = ["A.ttf", "B.ttf", "C.ttf"].map(|name| root.join("usr/share/fonts").join(name));
+    for file in &files {
+        write(file, font(&spec("Many", "Regular", 400)));
+    }
+    let cat = plain(&root);
+    cat.rescan();
+    let read_by = |check: &dyn Fn() -> bool| {
+        COMPARED.set(0);
+        (check(), COMPARED.get())
+    };
+    assert_eq!(read_by(&|| cat.installed_fonts_changed()), (false, 3));
+    assert_eq!(read_by(&|| cat.installed_fonts_changed_within(1)), (false, 1), "at least one file");
+
+    saved::AHEAD.set(HOUR);
+    for _ in &files {
+        assert_eq!(read_by(&|| cat.installed_fonts_changed_within(1)), (false, 1));
+    }
+    assert_eq!(read_by(&|| cat.installed_fonts_changed_within(1)), (false, 0), "each was compared once more");
 }
 
 /// On a network drive whose clock is ahead every scan finds the folder and the file recent.
