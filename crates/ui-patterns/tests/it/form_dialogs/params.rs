@@ -2074,6 +2074,7 @@ fn a_canceled_edit_of_a_mixed_row_leaves_it_mixed() {
         for (ending, events) in &endings {
             fixture.click(&field).settle();
             fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+            assert_eq!(fixture.tree().value_of(field.node), Some("7"), "{kind}, {ending}: the field shows the typing");
             assert!(is_mixed(), "{kind}, {ending}: the typed number waits");
             fixture.frame(events.clone()).settle();
             assert!(is_mixed(), "{kind}, {ending}: the row is still mixed");
