@@ -7,7 +7,9 @@
 //! function is meant to pass over gets an arm of its own, or a marker above the wildcard arm gives the reason.
 //!
 //! The enum is one that the file defines or imports by name. A variant holds it when a field names it directly, as in
-//! `Box<Self>` or `Vec<Row>`. A field whose type is a struct that holds the enum is not followed. Neither are two functions
+//! `Box<Self>` or `Vec<Row>`. The item and the iterator of a list, as in `<Vec<Row> as IntoIterator>::Item`, count too. Any
+//! other associated type, such as `<Row as Trait>::Value`, does not show what it is, and the field does not count.
+//! A field whose type is a struct that holds the enum is not followed. Neither are two functions
 //! that call each other, a variant that is imported without its enum, and a `match` inside a macro. An enum's name is
 //! looked up in the module around the function and in the modules around that one. Where none of them has it, it is the one
 //! enum of that name in the file, and a name that several enums of the file have is not known. A path such as
@@ -36,7 +38,7 @@ use crate::test_lint::{bound_names, evaluated_macro_args, type_path};
 use crate::time_bounds::{impl_item_attrs, item_attrs, trait_item_attrs};
 
 use super::Cx;
-use super::bindings::{Scopes, Source, matched, visit_evaluated, visit_match, visit_scopes};
+use super::bindings::{Scopes, Source, is_std_macro, matched, visit_evaluated, visit_match, visit_scopes};
 use super::double_press::bare;
 use super::types::{Definition, Held, Holding, Home, Imports, definition, imported, items_of, segments, through_imports};
 
@@ -519,9 +521,7 @@ impl<'ast> Visit<'ast> for Named<'_, '_> {
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        if mac.path.is_ident("matches")
-            && let Ok((_, pat, _)) = mac.parse_body_with(matched)
-        {
+        if let Some((_, pat, _)) = matched(mac) {
             Named::visit_pat(self, &pat);
         }
     }
@@ -659,13 +659,7 @@ impl Calls<'_, '_> {
                     at_fields(&variant.elems, *len).for_each(|(at, part)| self.note_field(part, &at.to_string(), fields));
                 }
                 None => {
-                    let inner = if variant.path.is_ident("Some") || variant.path.is_ident("Ok") {
-                        held.item()
-                    } else if variant.path.is_ident("Err") {
-                        held.error()
-                    } else {
-                        None
-                    };
+                    let inner = self.payload(&variant.path, held);
                     variant.elems.iter().for_each(|part| self.note_some(part, inner.as_ref()));
                 }
             },
@@ -682,6 +676,21 @@ impl Calls<'_, '_> {
             }
             _ => {}
         }
+    }
+
+    /// What the pattern `Some(_)`, `Ok(_)` or `Err(_)` with this path takes out of `held`. The path can name the `Option` or the
+    /// `Result` too, as in `Option::Some` or `std::result::Result::Ok`, unless that leads to another type that is known.
+    fn payload(&self, path: &syn::Path, held: &Held) -> Option<Held> {
+        let names = segments(path);
+        let (variant, of) = names.split_last()?;
+        let (standard, inner) = match variant.as_str() {
+            "Some" => ("Option", held.item()),
+            "Ok" => ("Result", held.item()),
+            "Err" => ("Result", held.error()),
+            _ => return None,
+        };
+        let is_standard = of.last().is_none_or(|name| name == standard && self.place.type_at(of).is_none());
+        if is_standard { inner } else { None }
     }
 
     fn note_field(&mut self, pat: &Pat, name: &str, fields: &[(String, Held)]) {
@@ -764,7 +773,7 @@ impl<'a> Calls<'a, '_> {
             Expr::Array(list) => list.elems.iter().all(|item| self.is_new(item)),
             Expr::Repeat(list) => self.is_new(&list.expr),
             Expr::Unary(inner) => self.is_new(&inner.expr),
-            Expr::Macro(mac) => mac.mac.path.is_ident("vec") && evaluated_macro_args(&mac.mac).iter().all(|arg| self.is_new(arg)),
+            Expr::Macro(mac) => is_std_macro(&mac.mac.path, "vec") && evaluated_macro_args(&mac.mac).iter().all(|arg| self.is_new(arg)),
             _ => false,
         }
     }

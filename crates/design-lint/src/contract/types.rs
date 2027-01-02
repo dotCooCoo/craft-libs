@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use syn::visit::{self, Visit};
 use syn::{Attribute, Item, ItemImpl, ItemMod, Visibility};
 
-use crate::rules::{flatten_use, is_test_attr};
+use crate::rules::{flatten_use, is_test_attr, last_two};
 
 /// Facts about one type name.
 #[derive(Clone, Debug, Default)]
@@ -326,7 +326,8 @@ fn shape(ty: &syn::Type, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
             let parts: Vec<_> = tuple.elems.iter().map(|part| shape(part, is_item)).collect();
             parts.iter().any(Option::is_some).then_some(Held::Tuple(parts))
         }
-        syn::Type::Path(ty) if ty.qself.is_none() => {
+        syn::Type::Path(ty) if ty.qself.is_some() => projected(ty, is_item),
+        syn::Type::Path(ty) => {
             let last = ty.path.segments.last()?;
             let syn::PathArguments::AngleBracketed(arguments) = &last.arguments else {
                 return leads_to(&ty.path, is_item).then_some(Held::One);
@@ -350,7 +351,20 @@ fn shape(ty: &syn::Type, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
     }
 }
 
-/// Looks for a type that `is_item` knows. The parameters and the result of a function type are no values that it holds.
+/// The [`shape`] of an associated type such as `<Vec<Row> as IntoIterator>::Item`. Only those of the iterator traits tell what
+/// they are; the type that another trait gives is not known.
+fn projected(ty: &syn::TypePath, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
+    let (of_trait, name) = last_two(&ty.path)?;
+    let item = || shape(&ty.qself.as_ref()?.ty, is_item)?.item();
+    match (of_trait.as_str(), name.as_str()) {
+        ("IntoIterator" | "Iterator", "Item") => item(),
+        ("IntoIterator", "IntoIter") => item().map(Held::each),
+        _ => None,
+    }
+}
+
+/// Looks for a type that `is_item` knows. The parameters and the result of a function type are no values that it holds, and an
+/// associated type holds what [`projected`] tells.
 struct Names<'a> {
     is_item: &'a dyn Fn(&[String]) -> bool,
     found: bool,
@@ -358,8 +372,12 @@ struct Names<'a> {
 
 impl<'ast> Visit<'ast> for Names<'_> {
     fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
-        self.found |= ty.qself.is_none() && leads_to(&ty.path, self.is_item);
-        visit::visit_type_path(self, ty);
+        if ty.qself.is_some() {
+            self.found |= projected(ty, self.is_item).is_some();
+        } else {
+            self.found |= leads_to(&ty.path, self.is_item);
+            visit::visit_type_path(self, ty);
+        }
     }
 
     fn visit_type_bare_fn(&mut self, _: &'ast syn::TypeBareFn) {}
