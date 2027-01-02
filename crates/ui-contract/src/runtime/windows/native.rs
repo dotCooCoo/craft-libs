@@ -1,7 +1,7 @@
 //! The OS window of a viewport: finding it, sending it window commands, routing its hit test and the OS move hand-off.
 
 use super::hit::{HitSink, ResizeEdge, hit_sink_installed};
-use super::host::scale_of;
+use super::host::{desktop_per_point, scale_of};
 #[cfg(doc)]
 use super::logic;
 use super::shell::{base_shell, maximized_now, os_of, window_info};
@@ -99,6 +99,13 @@ fn places_window(action: &WindowAction) -> bool {
     )
 }
 
+/// The factor that takes the points of a command to `viewport`'s window to the shared desktop space: at the window's
+/// last known scale and the current interface zoom.
+fn commanded_per_point(ctx: &Context, viewport: ViewportId) -> Option<f32> {
+    let facts = PerViewport::<Record>::with(ctx, viewport, |record| record.facts).unwrap_or_default();
+    desktop_per_point(ctx, viewport, &facts, ctx.zoom_factor())
+}
+
 /// Sends `action` to `viewport`. It is the only sender of window commands: it checks the capabilities and the
 /// window's state; a root `Close` reaches the app's close decision and the platform quit in [`logic`]. Returns
 /// whether a command went out.
@@ -186,27 +193,46 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
         }
         WindowAction::SetOuterPosition(pos) => {
             viewports::command(ctx, viewport, egui::ViewportCommand::OuterPosition(pos));
+            let per_point = commanded_per_point(ctx, viewport);
             PerViewport::<Record>::with(ctx, viewport, |record| {
                 record.known = record.known.map(|known| Rect::from_min_size(pos, known.size()));
                 record.queued_place.0 = Some(pos);
                 record.commanded_outer = Some(pos);
+                record.commanded_per_point = per_point;
+                record.corner_settled = false;
             });
         }
         WindowAction::SetInnerSize(size) => {
             viewports::command(ctx, viewport, egui::ViewportCommand::InnerSize(size));
-            let pos = PerViewport::<Record>::with(ctx, viewport, |record| {
+            let (commanded, known, from) = PerViewport::<Record>::with(ctx, viewport, |record| {
                 record.known = record.known.map(|known| Rect::from_min_size(known.min, size));
                 record.queued_place.1 = Some(size);
-                record.queued_place.0.or(record.commanded_outer).or_else(|| record.known.filter(|_| record.seen_outer).map(|known| known.min))
+                (
+                    record.queued_place.0.or(record.commanded_outer),
+                    record.known.filter(|_| record.seen_outer).map(|known| known.min),
+                    record.commanded_per_point,
+                )
             });
             // AppKit keeps a window's bottom-left corner when its size changes (`setContentSize`), so a new height
             // moves its top edge: the window goes back to the top-left corner its caller knows it at, which a position
             // sent before the size has already set. An inner rect alone cannot tell where to put the outer corner.
             if base.os == Os::Mac
-                && let Some(pos) = pos
+                && let Some(pos) = commanded.or(known)
             {
+                let per_point = commanded_per_point(ctx, viewport);
+                // The corner may have been measured before the interface zoom changed.
+                let ratio = from.zip(per_point).map_or(1.0, |(from, to)| from / to);
+                let pos = pos * ratio;
                 viewports::command(ctx, viewport, egui::ViewportCommand::OuterPosition(pos));
-                PerViewport::<Record>::with(ctx, viewport, |record| record.queued_place.0 = Some(pos));
+                PerViewport::<Record>::with(ctx, viewport, |record| {
+                    record.known = record.known.map(|known| Rect::from_min_size(known.min * ratio, size));
+                    record.queued_place.0 = Some(pos);
+                    // A later report with only an inner rect does not replace the corner.
+                    record.commanded_outer = Some(pos);
+                    record.commanded_per_point = per_point;
+                    // A move that no outer report has confirmed is still to come when a resize sends its corner again.
+                    record.corner_settled |= commanded.is_none();
+                });
             }
         }
         WindowAction::Restore => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(false)),

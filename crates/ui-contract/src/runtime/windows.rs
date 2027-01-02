@@ -994,16 +994,23 @@ pub(crate) struct Record {
     /// The window's normal inner size and corner, from reports and geometry commands. Without an outer rect,
     /// the report's inner origin is a fallback for geometry tracking.
     known: Option<Rect>,
-    /// Whether the window's own pass last saw it minimized, maximized or full screen. Its own pass reads the window
-    /// before the root's listing may reflect that state.
-    known_held: bool,
+    /// Whether the window's own pass last saw it minimized, maximized and full screen, in this order. Its own pass
+    /// reads the window before the root's listing may reflect that state.
+    known_held: [bool; 3],
     /// The latest position and size commands in this root frame. Child reports do not erase them.
     queued_place: (Option<Pos2>, Option<Vec2>),
-    /// An explicit outer corner, retained until a later outer report moves it.
+    /// The outer corner the window was last sent to, retained until a later outer report moves it.
     commanded_outer: Option<Pos2>,
-    /// The last normal place the window's own pass reported. On Wayland its corner is the origin and its size
-    /// comes from the pass's content rect.
-    seen: Option<Rect>,
+    /// The factor that takes the last commanded or reported corner to the shared desktop space (`desktop_per_point`).
+    commanded_per_point: Option<f32>,
+    /// The last known scale of the shared desktop space per point at zoom 1. A report without a scale keeps it.
+    desktop_scale: Option<f32>,
+    /// No move to `commanded_outer` is still to come: an outer report confirmed it, or a resize sent the known corner
+    /// again. The first outer rect after reports without one then replaces it.
+    corner_settled: bool,
+    /// The last normal place the window's own pass reported, with the factor that takes its corner to the shared
+    /// desktop space. On Wayland its corner is the origin and its size comes from the pass's content rect.
+    seen: Option<(Rect, Option<f32>)>,
     /// The scale of the window as its own pass last saw it.
     seen_scale: Option<f32>,
     /// The interface zoom the window's reports were last measured at. A change of it moves the window's size in points
@@ -1125,13 +1132,14 @@ enum Replaced {
 /// The window facts a placement keeps.
 #[derive(Clone, Copy, PartialEq)]
 struct Geometry {
-    inner: Rect,
+    inner: Option<Rect>,
     outer: Option<Rect>,
     scale: Option<f32>,
     /// The interface zoom the rects are recorded at.
     zoom: f32,
-    maximized: bool,
-    fullscreen: bool,
+    /// The window states, each where the window reported it.
+    maximized: Option<bool>,
+    fullscreen: Option<bool>,
 }
 
 impl Record {

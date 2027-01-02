@@ -169,6 +169,7 @@ fn settled_zoom(ctx: &Context) -> Option<f32> {
 /// minimized window keeps the last placement it was shown at: Windows reports it as 0 × 0 far off screen, which would
 /// reopen at egui's size floor. Where the platform tells no window position (Wayland), egui reports no window rect:
 /// the size is then the pass's content rect, and the size and state are recorded while the position stays as it was.
+/// With no size or no scale to record, only the state of a saved placement changes.
 pub(super) fn record_placement(ctx: &Context, viewport: ViewportId, key: &str, facts: &viewports::Facts) {
     if facts.minimized {
         return;
@@ -179,17 +180,27 @@ pub(super) fn record_placement(ctx: &Context, viewport: ViewportId, key: &str, f
         facts.inner = content_room(ctx);
         facts.outer = None;
     }
-    let Some(inner) = facts.inner else { return };
-    let geometry = Geometry { inner, outer: facts.outer, scale: facts.native_scale, zoom, maximized: facts.maximized, fullscreen: facts.fullscreen };
+    let geometry = Geometry {
+        inner: facts.inner,
+        outer: facts.outer,
+        scale: facts.native_scale,
+        zoom,
+        maximized: facts.maximized_reported.then_some(facts.maximized),
+        fullscreen: facts.fullscreen_reported.then_some(facts.fullscreen),
+    };
     let unchanged = PerViewport::<Record>::with(ctx, viewport, |record| record.placed.replace(geometry) == Some(geometry));
     if unchanged {
         return;
     }
     // `zoom` tells `scale_of` the rects are at zoom 1 already, so a window with no scale of its own finds its monitor
     // from them as they are.
-    let at_zoom_1 = viewports::Facts { inner: Some(inner * zoom), outer: facts.outer.map(|outer| outer * zoom), zoom: Some(1.0), ..facts };
+    let at_zoom_1 =
+        viewports::Facts { inner: facts.inner.map(|inner| inner * zoom), outer: facts.outer.map(|outer| outer * zoom), zoom: Some(1.0), ..facts };
     if let Some(mut next) = placement_of(ctx, &at_zoom_1, saved_placement(ctx, key)) {
-        next.zoom = zoom;
+        // A report that changes only the state leaves the saved size, and so the zoom it was saved at.
+        if at_zoom_1.inner.is_some() && scale_of(ctx, &at_zoom_1).is_some() {
+            next.zoom = zoom;
+        }
         save_placement(ctx, key, &next);
     }
 }
@@ -204,10 +215,22 @@ pub(super) fn content_room(ctx: &Context) -> Option<Rect> {
 /// outer position unless it is maximized or full screen (which keep the last normal ones), and the monitor showing
 /// most of it at the zoom of `facts`. The size and the position are in the points of `facts`. App windows record their placement with this at zoom 1
 /// ([`record_placement`]); the dock model keeps its native windows' placements in egui points
-/// (`WindowHost::placement`). `None` before the window has an inner rect and a scale.
+/// (`WindowHost::placement`). A report without an inner rect or a scale changes only the state of `previous`: whether
+/// it is maximized and whether it is full screen, each where the report tells it. `None` for such a report that tells
+/// neither, comes from a minimized window or has no `previous`.
 pub(super) fn placement_of(ctx: &Context, facts: &viewports::Facts, previous: Option<Placement>) -> Option<Placement> {
-    let inner = facts.inner?;
-    let scale = scale_of(ctx, facts)?;
+    let (Some(inner), Some(scale)) = (facts.inner, scale_of(ctx, facts)) else {
+        let told = !facts.minimized && (facts.maximized_reported || facts.fullscreen_reported);
+        return previous.filter(|_| told).map(|mut next| {
+            if facts.maximized_reported {
+                next.maximized = facts.maximized;
+            }
+            if facts.fullscreen_reported {
+                next.fullscreen = facts.fullscreen;
+            }
+            next
+        });
+    };
     let mut next = previous.unwrap_or_else(|| Placement::new(inner.size().into(), scale));
     next.scale = scale;
     next.maximized = facts.maximized;

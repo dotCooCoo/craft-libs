@@ -36,7 +36,7 @@ use craft_ui_test_kit::windows::{AppKitWindow, FilesOver, Out, Windows};
 use egui::{
     Event, HoveredFile, Key, Modifiers, Pos2, Rect, Shape, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportEvent, ViewportId, ViewportInfo,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -101,6 +101,45 @@ impl DockPanels<u32> for MoveProbe {
     fn body(&mut self, _: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
         let ctx = ui.ctx();
         self.0.push(craft_ui::testing::windows::moved_by_app(ctx, ctx.viewport_id()));
+    }
+}
+
+/// Palette panels whose body reads the place of `window`, the float it shows in, in the first pass of its window. It
+/// then gives the window each of the places that `edits` makes of the one it read, and reads each back.
+struct PlaceReader {
+    window: Floating<u32>,
+    edits: fn(Rect) -> [Rect; 3],
+    read: Option<Rect>,
+    /// Each place the body gave the window, and the place it read back.
+    edited: Vec<(Rect, Rect)>,
+}
+
+impl PlaceReader {
+    fn new(window: Floating<u32>, edits: fn(Rect) -> [Rect; 3]) -> Self {
+        Self { window, edits, read: None, edited: Vec::new() }
+    }
+}
+
+impl DockPanels<u32> for PlaceReader {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if self.read.is_some() || !self.window.panels().any(|shown| shown == panel) {
+            return;
+        }
+        let ctx = ui.ctx();
+        let place = |window: &Floating<u32>| native::native_place(ctx, window, ctx.viewport_id()).expect("the palette is known");
+        let rect = |place: &Placement| Rect::from_min_size(place.position().expect("the corner is known").into(), place.normal.size.into());
+        let read = place(&self.window);
+        let at = rect(&read);
+        self.read = Some(at);
+        for asked in (self.edits)(at) {
+            let mut next = read.clone();
+            next.normal.pos = asked.min.into();
+            next.position_px = Some([asked.min.x.round() as i32, asked.min.y.round() as i32]);
+            next.normal.size = asked.size().into();
+            let mut window = self.window.clone();
+            window.native = Some(next);
+            self.edited.push((asked, rect(&place(&window))));
+        }
     }
 }
 
@@ -1789,6 +1828,106 @@ fn a_native_palette_keeps_an_app_width_edited_during_a_title_row_move() {
     assert_eq!((place.position(), place.normal.size), (Some(expected.min.into()), expected.size().into()));
 }
 
+/// Drags a native palette on Linux by its title row in steps, running `during` before the third. The window follows
+/// its commands. Returns where it ends and where the pointer let it go.
+fn drag_palette_by_its_row(dock: &mut NativeDock, system: &FakeSystem, window: Rect, mut during: impl FnMut(&mut NativeDock)) -> (Rect, Pos2) {
+    let (mut window, mut desktop) = (window, window.min + ROW_AT.to_vec2());
+    system.set_pointer(Some([desktop.x, desktop.y]));
+    for events in [vec![moved(ROW_AT)], vec![press(ROW_AT)]] {
+        dock.frame(events);
+    }
+    for step in 0..5 {
+        if step == 2 {
+            during(dock);
+        }
+        desktop += Vec2::new(40.0, 25.0);
+        system.set_pointer(Some([desktop.x, desktop.y]));
+        let at = desktop - window.min.to_vec2();
+        let commands = dock.frame(vec![if step == 4 { release(at) } else { moved(at) }]).1;
+        window = placed_by(&commands, window);
+        dock.windows.child_info(info(true, window));
+    }
+    for _ in 0..2 {
+        window = placed_by(&dock.frame(vec![]).1, window);
+        dock.windows.child_info(info(true, window));
+    }
+    (window, desktop - ROW_AT.to_vec2())
+}
+
+/// The model restores the groups of a minimized native palette while its title row moves it. The window takes its
+/// expanded height once the move ends, where the pointer let it go, and the model keeps that height.
+#[trial]
+fn a_strip_expanded_during_a_title_row_move_takes_its_height_at_the_release() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Linux, Arc::clone(&system));
+    let minimize = |dock: &mut NativeDock, on: bool| {
+        Arc::make_mut(&mut dock.workspace).apply(Action::set_minimized(1, on), false, |_| Permissions::ALL).expect("the group changes");
+    };
+    minimize(&mut dock, true);
+    let mut strip = FLOAT_AT;
+    for _ in 0..3 {
+        placed_frame(&mut dock, vec![], &mut strip);
+    }
+    assert!(strip.height() < FLOAT_AT.height(), "the window shows its strips: {strip:?}");
+    let (window, dropped) = drag_palette_by_its_row(&mut dock, &system, strip, |dock| minimize(dock, false));
+    assert_ne!(dropped, strip.min, "the title row moved the window");
+    assert_eq!(window, Rect::from_min_size(dropped, FLOAT_AT.size()), "the window expands where it was let go");
+    let place = dock.workspace.layout().floating[0].native.as_ref().expect("the palette has a placement");
+    assert_eq!((place.position(), place.normal.size), (Some(dropped.into()), FLOAT_AT.size().into()), "and so does the model");
+}
+
+/// The host applies the dock's report of an OS move late, while a title row moves the palette on. That report is the
+/// dock's own and no edit of the app, so the palette stays where the pointer lets it go.
+#[trial]
+fn a_report_applied_during_a_later_move_does_not_take_the_palette_back() {
+    let system = Arc::new(FakeSystem::new());
+    let dock = NativeDock::on(Os::Linux, Arc::clone(&system));
+    let viewport = dock.palette.expect("the palette opened");
+    let mut window = FLOAT_AT.translate(Vec2::new(150.0, 110.0));
+    let moved_by_os = window;
+    dock.windows.child_info(info(true, window));
+    let workspace = RefCell::new(Arc::clone(&dock.workspace));
+    let frame = |events: Vec<Event>, window: &mut Rect| {
+        let mut reports = Vec::new();
+        let out = dock.windows.frame(vec![], events, |ui| {
+            let given = Bind::given(Arc::clone(&workspace.borrow()));
+            let shown = DockArea::new("Native dock", given, &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+            reports = shown.actions.into_iter().filter(|action| matches!(action, Action::SetNative { .. })).collect();
+        });
+        let commands: Vec<_> = out.commands.into_iter().filter_map(|(id, command)| (id == viewport).then_some(command)).collect();
+        *window = placed_by(&commands, *window);
+        dock.windows.child_info(info(true, *window));
+        reports
+    };
+    let apply = |reports: Vec<Action<u32>>| {
+        Arc::make_mut(&mut workspace.borrow_mut()).apply_all(reports, false, |_| Permissions::ALL).expect("the host applies the report");
+    };
+    let position = || workspace.borrow().layout().floating[0].native.as_ref().and_then(Placement::position);
+
+    let mut desktop = window.min + ROW_AT.to_vec2();
+    system.set_pointer(Some([desktop.x, desktop.y]));
+    frame(vec![moved(ROW_AT)], &mut window);
+    let late = frame(vec![press(ROW_AT)], &mut window);
+    assert!(!late.is_empty(), "the dock reports the move of the OS");
+    for step in 0..5 {
+        if step == 2 {
+            assert_eq!(position(), Some(FLOAT_AT.min.into()), "the host has not applied the report yet");
+            apply(late.clone());
+            assert_eq!(position(), Some(moved_by_os.min.into()), "the host applies it during the move");
+        }
+        desktop += Vec2::new(40.0, 25.0);
+        system.set_pointer(Some([desktop.x, desktop.y]));
+        let at = desktop - window.min.to_vec2();
+        apply(frame(vec![if step == 4 { release(at) } else { moved(at) }], &mut window));
+    }
+    for _ in 0..2 {
+        apply(frame(vec![], &mut window));
+    }
+    let dropped = Rect::from_min_size(desktop - ROW_AT.to_vec2(), FLOAT_AT.size());
+    assert_eq!(window, dropped, "the palette stays where the pointer let it go");
+    assert_eq!(position(), Some(dropped.min.into()), "and the model records that place");
+}
+
 /// A minimized column still takes an app width after a title-row move, even before the host applies the dock's report.
 #[trial]
 fn a_minimized_native_palette_keeps_its_deferred_size_before_the_host_applies_the_report() {
@@ -3010,6 +3149,308 @@ fn an_app_width_above_a_native_palettes_limit_is_clamped_in_the_model() {
     assert_eq!(placed_by(&commands, resized).size(), expected, "the window gets the clamped width and the OS height");
     let recorded = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
     assert_eq!(recorded.normal.size, [expected.x, expected.y], "the model records the clamped width and the OS height");
+}
+
+/// An app that widens a native palette past its limit reads the place the next draw gives it, before that draw: at the
+/// maximum width. While the OS holds the window, neither the read nor the draw applies the limit.
+#[trial]
+fn an_app_width_above_a_native_palettes_limit_reads_as_the_next_draw_applies_it() {
+    for (held, asked, expected) in [
+        (false, PALETTE_MOST.x - 1.0, PALETTE_MOST.x - 1.0),
+        (false, PALETTE_MOST.x + 100.0, PALETTE_MOST.x),
+        (true, PALETTE_MOST.x + 100.0, PALETTE_MOST.x + 100.0),
+    ] {
+        let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+        dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: true, stepped: false, sized: false, fits: false });
+        dock.windows.child_info(ViewportInfo { maximized: Some(held), ..info(true, FLOAT_AT) });
+        dock.frame(vec![]);
+        let viewport = dock.palette.expect("the palette opened");
+        let mut place = dock.workspace.layout().floating[0].native.clone().expect("the model records the window");
+        place.normal.size[0] = asked;
+        Arc::make_mut(&mut dock.workspace).apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL).expect("the model takes the width");
+        let read = |dock: &NativeDock| {
+            native::native_place(&dock.windows.ctx, &dock.workspace.layout().floating[0], viewport).expect("the palette is known").normal.size
+        };
+        let before = read(&dock);
+        assert_eq!(before, [expected, FLOAT_AT.height()], "held {held}, asked {asked}: before the draw");
+        dock.frame(vec![]);
+        let recorded = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window").normal.size;
+        assert_eq!((recorded, read(&dock)), (before, before), "held {held}, asked {asked}: the draw gives what the read told");
+    }
+}
+
+/// A maximized or full screen report of a native palette without a rect records the window state and keeps the last
+/// normal geometry, also where the host has not applied the dock's report of it. A report that tells that the window
+/// is neither, still without a rect, ends the state.
+#[trial]
+fn a_held_report_without_a_rect_keeps_the_last_normal_geometry() {
+    for (os, fullscreen) in [Os::Mac, Os::Windows, Os::Linux].into_iter().flat_map(|os| [(os, false), (os, true)]) {
+        let dock = NativeDock::on(os, Arc::new(FakeSystem::new()));
+        let viewport = dock.palette.expect("the palette opened");
+        let normal = Rect::from_min_size(FLOAT_AT.min + Vec2::new(60.0, 30.0), FLOAT_AT.size() + Vec2::new(50.0, 20.0));
+        let state = |held: bool| ViewportInfo {
+            maximized: Some(held && !fullscreen),
+            fullscreen: Some(held && fullscreen),
+            native_pixels_per_point: Some(1.0),
+            ..ViewportInfo::default()
+        };
+        // Each report, and whether the window is held after it. The host applies none of the dock's actions.
+        let placed = ViewportInfo { inner_rect: Some(normal), outer_rect: Some(normal), ..state(false) };
+        for (report, held) in [(placed, false), (state(true), true), (state(true), true), (state(false), false)] {
+            dock.windows.child_info(report);
+            dock.windows.frame(vec![], vec![], |ui| {
+                let out = DockArea::new("Native dock", Bind::given(Arc::clone(&dock.workspace)), &dock.specs, &mut Palettes, DockConfig::default())
+                    .show(ui);
+                let read = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport).expect("the palette is known");
+                let told = out.actions.iter().find_map(|action| match action {
+                    Action::SetNative { placement, .. } => placement.as_ref(),
+                    _ => None,
+                });
+                for place in [told.expect("the dock reports the placement"), &read] {
+                    assert_eq!((place.maximized, place.fullscreen), (held && !fullscreen, held && fullscreen), "{os:?}: the state");
+                    assert_eq!(place.position(), Some(normal.min.into()), "{os:?}, held {held}: the last normal corner");
+                    assert_eq!(Vec2::from(place.normal.size), normal.size(), "{os:?}, held {held}: the last normal size");
+                }
+            });
+        }
+    }
+}
+
+/// A native palette that opens as a strip and reports only its inner rect, as before the OS tells its corner, records
+/// its expanded size, not the strip's.
+#[trial]
+fn a_strip_with_no_reported_corner_records_its_expanded_size() {
+    for shrink in [Action::set_iconic(1, true), Action::set_minimized(1, true)] {
+        let mut dock = NativeDock::unopened(Os::Windows, Arc::new(FakeSystem::new()), float(), false, 0);
+        let expanded = dock.workspace.layout().floating[0].rect.size();
+        Arc::make_mut(&mut dock.workspace).apply(shrink.clone(), false, |_| Permissions::ALL).expect("the palette shrinks");
+        dock.frame(vec![]);
+        let strip = dock.builder.as_ref().and_then(|builder| builder.inner_size).expect("the palette opens at a size");
+        assert!(strip.y < expanded.y, "{shrink:?}: the window opens as a strip: {strip:?}");
+        dock.windows.child_info(ViewportInfo { outer_rect: None, ..info(true, Rect::from_min_size(FLOAT_AT.min, strip)) });
+        dock.frame(vec![]);
+        let place = dock.workspace.layout().floating[0].native.clone().expect("the model records the window");
+        assert_eq!(place.position(), None, "{shrink:?}: the corner is unknown");
+        assert_eq!(Vec2::from(place.normal.size), expanded, "{shrink:?}: the model holds the expanded size");
+    }
+}
+
+/// The OS restores a native palette in the pass in which the model expands its strip. The window takes the expanded
+/// rect, and the model keeps it.
+#[trial]
+fn a_strip_expanded_in_the_pass_of_an_os_restore_takes_its_expanded_rect() {
+    let states = [(true, false, false), (false, true, false), (false, false, true)];
+    for ((minimized, maximized, fullscreen), collapsed) in states.into_iter().flat_map(|state| [(state, false), (state, true)]) {
+        let case = format!("minimized {minimized}, maximized {maximized}, full screen {fullscreen}, collapsed {collapsed}");
+        let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+        let set = |dock: &mut NativeDock, strip: bool| {
+            let action = if collapsed { Action::set_iconic(1, strip) } else { Action::set_minimized(1, strip) };
+            Arc::make_mut(&mut dock.workspace).apply(action, false, |_| Permissions::ALL).expect("the palette changes");
+        };
+        set(&mut dock, true);
+        let mut at = FLOAT_AT;
+        for _ in 0..3 {
+            placed_frame(&mut dock, vec![], &mut at);
+        }
+        let strip = at;
+        assert!(strip.height() < FLOAT_AT.height(), "{case}: the window shows a strip: {strip:?}");
+        let held = ViewportInfo { minimized: Some(minimized), maximized: Some(maximized), fullscreen: Some(fullscreen), ..info(false, MAIN_AT) };
+        dock.windows.child_info(held.clone());
+        dock.frame(vec![]);
+
+        set(&mut dock, false);
+        dock.windows.child_info(info(true, strip));
+        // The main window's listing lags the palette's own report.
+        dock.windows.child_listed(Some(held));
+        placed_frame(&mut dock, vec![], &mut at);
+        dock.windows.child_listed(None);
+        for _ in 0..2 {
+            placed_frame(&mut dock, vec![], &mut at);
+        }
+        assert_eq!(at, FLOAT_AT, "{case}: the window takes the expanded rect");
+        let place = dock.workspace.layout().floating[0].native.clone().expect("the model records the window");
+        assert_eq!((place.position(), Vec2::from(place.normal.size)), (Some(FLOAT_AT.min.into()), FLOAT_AT.size()), "{case}: the model");
+    }
+}
+
+/// The OS restores a collapsed native palette at another place in the pass in which the model expands it. A strip at the
+/// right of its rect keeps its right edge where the OS put it.
+#[trial]
+fn a_strip_at_the_right_that_expands_in_the_pass_of_an_os_restore_keeps_its_new_right_edge() {
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    let set = |dock: &mut NativeDock, actions: Vec<Action<u32>>| {
+        Arc::make_mut(&mut dock.workspace).apply_all(actions, false, |_| Permissions::ALL).expect("the palette changes");
+    };
+    let rect = dock.workspace.layout().floating[0].rect;
+    set(&mut dock, vec![Action::move_floating_with_edge(1, rect, Some(DockEdge::End)), Action::set_iconic(1, true)]);
+    let mut at = FLOAT_AT;
+    for _ in 0..3 {
+        placed_frame(&mut dock, vec![], &mut at);
+    }
+    assert!(at.left() > FLOAT_AT.left() && at.right() == FLOAT_AT.right(), "the strip shows at the right: {at:?}");
+    let held = ViewportInfo { maximized: Some(true), ..info(false, MAIN_AT) };
+    dock.windows.child_info(held.clone());
+    dock.frame(vec![]);
+
+    let by = Vec2::new(-80.0, 40.0);
+    at = at.translate(by);
+    set(&mut dock, vec![Action::set_iconic(1, false)]);
+    dock.windows.child_info(info(true, at));
+    // The main window's listing lags the palette's own report.
+    dock.windows.child_listed(Some(held));
+    placed_frame(&mut dock, vec![], &mut at);
+    dock.windows.child_listed(None);
+    for _ in 0..2 {
+        placed_frame(&mut dock, vec![], &mut at);
+    }
+    let expected = FLOAT_AT.translate(by);
+    assert_eq!(at, expected, "the window expands from the strip's new place");
+    let place = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
+    assert_eq!((place.position(), Vec2::from(place.normal.size)), (Some(expected.min.into()), expected.size()), "and so does the model");
+}
+
+/// A collapsed native palette at the right of its rect expands to a width above its maximum, in the pass of an OS restore
+/// or while the OS still holds it. The window takes the maximum width at the right edge of its strip. A width the app
+/// gives it after it expanded keeps the left edge instead. Where the strip expanded before the restore, the panel's body
+/// reads that place in the pass of the restore, before the dock sends it. A move or a width that the app then gives the
+/// window reads back as given, also a move to the left edge that the window would have without a maximum width.
+#[trial]
+fn a_strip_at_the_right_that_expands_past_the_maximum_width_keeps_its_right_edge() {
+    let wide = Rect::from_min_size(FLOAT_AT.min, Vec2::new(PALETTE_MOST.x + 100.0, FLOAT_AT.height()));
+    // Whether the strip expands while the OS holds the window, the width the app gives it then, how far the OS moves the
+    // window as it restores it, and the left edge the window ends at.
+    let cases = [
+        (false, None, Vec2::new(-80.0, 40.0), wide.right() - 80.0 - PALETTE_MOST.x),
+        (true, None, Vec2::ZERO, wide.right() - PALETTE_MOST.x),
+        (true, Some(PALETTE_MOST.x + 50.0), Vec2::ZERO, wide.left()),
+    ];
+    for (held_expands, asked, by, left) in cases {
+        let case = format!("expands while held: {held_expands}, app width {asked:?}");
+        let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+        let set = |dock: &mut NativeDock, actions: Vec<Action<u32>>| {
+            Arc::make_mut(&mut dock.workspace).apply_all(actions, false, |_| Permissions::ALL).expect("the palette changes");
+        };
+        let mut at = wide;
+        dock.windows.child_info(info(true, at));
+        placed_frame(&mut dock, vec![], &mut at);
+        let rect = dock.workspace.layout().floating[0].rect;
+        set(&mut dock, vec![Action::move_floating_with_edge(1, rect, Some(DockEdge::End)), Action::set_iconic(1, true)]);
+        for _ in 0..3 {
+            placed_frame(&mut dock, vec![], &mut at);
+        }
+        assert!(at.left() > wide.left() && at.right() == wide.right(), "{case}: the strip shows at the right: {at:?}");
+        dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: true, stepped: false, sized: false, fits: false });
+        let held = ViewportInfo { maximized: Some(true), ..info(false, MAIN_AT) };
+        dock.windows.child_info(held.clone());
+        dock.frame(vec![]);
+        if held_expands {
+            set(&mut dock, vec![Action::set_iconic(1, false)]);
+            dock.frame(vec![]);
+            dock.widen = asked;
+            dock.frame(vec![]);
+        } else {
+            set(&mut dock, vec![Action::set_iconic(1, false)]);
+        }
+
+        at = at.translate(by);
+        dock.windows.child_info(info(true, at));
+        // The main window's listing lags the palette's own report.
+        dock.windows.child_listed(Some(held));
+        let expected = Rect::from_min_size(Pos2::new(left, wide.top() + by.y), Vec2::new(PALETTE_MOST.x, wide.height()));
+        let viewport = dock.palette.expect("the palette opened");
+        // The left edge at the unlimited width, a smaller width, and a move down.
+        let edits: fn(Rect) -> [Rect; 3] = |read| {
+            let narrower = Vec2::new(read.width() - 50.0, read.height());
+            [
+                Rect::from_min_size(Pos2::new(FLOAT_AT.left(), read.top()), read.size()),
+                Rect::from_min_size(read.min, narrower),
+                read.translate(Vec2::new(0.0, 30.0)),
+            ]
+        };
+        let mut reader = PlaceReader::new(dock.workspace.layout().floating[0].clone(), edits);
+        let out = dock.windows.frame(vec![], vec![], |ui| {
+            DockArea::new("Native dock", Bind::bound(&mut dock.workspace), &dock.specs, &mut reader, DockConfig::default()).show(ui);
+        });
+        if held_expands {
+            assert_eq!(reader.read, Some(expected), "{case}: the body's read");
+            let asked = edits(expected).map(|asked| (asked, asked));
+            assert_eq!(reader.edited, asked, "{case}: each place the body gave, and the one it read back");
+        }
+        let commands: Vec<_> = out.commands.into_iter().filter(|(id, _)| *id == viewport).map(|(_, command)| command).collect();
+        at = placed_by(&commands, at);
+        dock.windows.child_info(info(true, at));
+        dock.windows.child_listed(None);
+        for _ in 0..2 {
+            placed_frame(&mut dock, vec![], &mut at);
+        }
+        assert_eq!(at, expected, "{case}: the window");
+        let place = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
+        assert_eq!((place.position(), Vec2::from(place.normal.size)), (Some(expected.min.into()), expected.size()), "{case}: the model");
+    }
+}
+
+/// A native palette whose groups are minimized expands from icons to its tab strips in the pass of an OS restore. It
+/// takes its expanded width then, and its height once its groups are restored.
+#[trial]
+fn icons_that_expand_to_minimized_groups_in_the_pass_of_an_os_restore_take_their_width() {
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    let set = |dock: &mut NativeDock, actions: Vec<Action<u32>>| {
+        Arc::make_mut(&mut dock.workspace).apply_all(actions, false, |_| Permissions::ALL).expect("the palette changes");
+    };
+    set(&mut dock, vec![Action::set_minimized(1, true), Action::set_iconic(1, true)]);
+    let mut at = FLOAT_AT;
+    for _ in 0..3 {
+        placed_frame(&mut dock, vec![], &mut at);
+    }
+    assert!(at.width() < FLOAT_AT.width(), "the window shows icons: {at:?}");
+    let held = ViewportInfo { maximized: Some(true), ..info(false, MAIN_AT) };
+    dock.windows.child_info(held.clone());
+    dock.frame(vec![]);
+
+    set(&mut dock, vec![Action::set_iconic(1, false)]);
+    dock.windows.child_info(info(true, at));
+    // The main window's listing lags the palette's own report.
+    dock.windows.child_listed(Some(held));
+    placed_frame(&mut dock, vec![], &mut at);
+    dock.windows.child_listed(None);
+    for _ in 0..2 {
+        placed_frame(&mut dock, vec![], &mut at);
+    }
+    assert_eq!((at.min, at.width()), (FLOAT_AT.min, FLOAT_AT.width()), "the strips take the expanded width");
+    assert!(at.height() < FLOAT_AT.height(), "the groups are still minimized: {at:?}");
+    let place = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
+    assert_eq!(Vec2::from(place.normal.size), FLOAT_AT.size(), "the model keeps the expanded size");
+
+    set(&mut dock, vec![Action::set_minimized(1, false)]);
+    for _ in 0..3 {
+        placed_frame(&mut dock, vec![], &mut at);
+    }
+    assert_eq!(at, FLOAT_AT, "the restored groups take the expanded height");
+}
+
+/// A maximized native palette sends a report that tells neither its rect nor its state. A width the app gives it then
+/// waits until the OS reports that the window is no longer maximized, also with no word on full screen.
+#[trial]
+fn an_app_width_waits_while_a_held_palettes_report_leaves_out_its_state() {
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    dock.windows.child_info(ViewportInfo { maximized: Some(true), ..info(true, MAIN_AT) });
+    dock.frame(vec![]);
+    let asked = Vec2::new(FLOAT_AT.width() + 60.0, FLOAT_AT.height());
+    dock.widen = Some(asked.x);
+    dock.windows.child_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    let geometry = |commands: Vec<ViewportCommand>| {
+        commands
+            .into_iter()
+            .filter(|command| matches!(command, ViewportCommand::InnerSize(_) | ViewportCommand::OuterPosition(_)))
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..2 {
+        assert_eq!(geometry(dock.frame(vec![]).1), [], "the maximized window gets no geometry");
+        let place = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
+        assert_eq!((place.maximized, Vec2::from(place.normal.size)), (true, asked), "the model keeps the state and the width");
+    }
+    dock.windows.child_info(ViewportInfo { maximized: Some(false), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    assert_eq!(geometry(dock.frame(vec![]).1), [ViewportCommand::InnerSize(asked)], "the restored window takes the width");
 }
 
 /// The OS moves a native palette and resizes it to the width the app gives it in the same frame, at a new height.
@@ -6554,7 +6995,9 @@ fn a_float_going_native_ends_its_keyboard_gesture_before_another_float_resizes()
     }
 }
 
-/// A resize whose commit the permissions refuse ends as a refused cancel at the rect the resize began with.
+/// A resize whose commit the permissions refuse ends as a refused cancel at the rect the resize began with. A host
+/// that replays the actions gets that rect too when it applies them with every permission, as `DockAreaOutput::actions`
+/// says: the permissions that refused the commit refuse the action as well.
 #[trial]
 fn a_refused_resize_commit_restores_the_starting_rect() {
     let windows = Windows::new();
@@ -6584,12 +7027,21 @@ fn a_refused_resize_commit_restores_the_starting_rect() {
         .rect
         .center();
     let end = grip + Vec2::new(48.0, 0.0);
+    let mut copy = Workspace::clone(&workspace);
     for events in [vec![moved(grip)], vec![press(grip)], vec![moved(grip.lerp(end, 0.5))], vec![moved(end)]] {
-        run(&mut workspace, events);
+        let output = run(&mut workspace, events);
+        copy.apply_all(output.actions, false, |_| Permissions::ALL).expect("the copy takes the actions");
     }
     assert!(workspace.layout().floating[0].rect.width() > palette.rect.width(), "the resize lands before release");
+    assert_eq!(copy.layout().floating[0].rect, workspace.layout().floating[0].rect, "a copy that replays the actions follows the resize");
     refuse.set(true);
     let released = run(&mut workspace, vec![release(end)]);
+    let replay = |permissions: Permissions| {
+        let mut copy = copy.clone();
+        copy.apply_all(released.actions.clone(), false, |_| permissions).map(|_| copy.layout().floating[0].rect)
+    };
+    assert_eq!(replay(Permissions::ALL).ok(), Some(palette.rect), "the copy returns to the starting rect");
+    assert!(replay(fixed).is_err(), "the permissions that refused the commit refuse its rollback");
     assert_eq!(released.edit.cancel_reason(), Some(craft_behavior::value::CancelReason::Refused));
     assert!(!released.edit.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the refused resize does not commit");
     assert_eq!(workspace.layout().floating[0].rect, palette.rect, "the refused resize returns to its starting rect");
