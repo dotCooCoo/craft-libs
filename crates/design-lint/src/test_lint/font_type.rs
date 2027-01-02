@@ -5,8 +5,8 @@ use std::path::Path;
 
 use syn::visit::{self, Visit};
 use syn::{
-    Block, Fields, GenericParam, Generics, ImplItemFn, Item, ItemImpl, ItemMod, ItemStruct, ItemTrait, ItemUse, Signature, Stmt, TraitItemFn, Type,
-    Visibility,
+    Block, Fields, GenericParam, Generics, ImplItemFn, Item, ItemImpl, ItemMod, ItemStruct, ItemTrait, ItemType, ItemUse, Signature, Stmt,
+    TraitItemFn, Type, Visibility,
 };
 
 use super::{FONT_TYPE, finding, for_tests};
@@ -142,8 +142,10 @@ struct Module<'a> {
     brought: Vec<(Reach, usize)>,
     /// The modules in this one by name. A module in another file has no place.
     children: HashMap<String, Vec<(Reach, Option<usize>)>>,
-    /// The functions, constants, constructors, types and traits.
+    /// The functions, constants, constructors, types, type aliases and traits.
     defined: HashMap<Name, Vec<Reach>>,
+    /// The paths of the types that the type aliases stand for: more than one for a name when each is for another system.
+    aliases: HashMap<String, Vec<Vec<String>>>,
 }
 
 /// A function and a type or a module can have one name.
@@ -163,10 +165,7 @@ type Name = (Space, String);
 
 impl Module<'_> {
     fn import(&mut self, import: &ItemUse, reach: Reach) {
-        let mut names = Vec::new();
-        let mut start: Vec<String> = import.leading_colon.iter().map(|_| ABSOLUTE.to_owned()).collect();
-        flatten_use(&mut start, &import.tree, &mut names);
-        for (name, path) in names {
+        for (name, path) in imported(import) {
             match name {
                 Some(name) => self.imports.entry(name).or_default().push(Import { reach, path, spaces: Vec::new() }),
                 None => self.globs.push((reach, path)),
@@ -186,6 +185,13 @@ impl Module<'_> {
     /// Whether the module itself has `name`, which then wins over the one of a glob.
     fn binds(&self, name: &Name) -> bool {
         self.reaches(name).next().is_some()
+    }
+
+    /// Whether the module defines `name` as something else than an alias in [`Self::aliases`].
+    fn has_own(&self, name: &Name) -> bool {
+        let (space, text) = name;
+        let aliases = self.aliases.get(text).filter(|_| *space == Space::Type).map_or(0, Vec::len);
+        self.defined.get(name).map_or(0, Vec::len) > aliases
     }
 
     /// Whether the module itself has `name` and it is `pub`.
@@ -234,6 +240,7 @@ impl<'a> Tree<'a> {
         tree.add(items, Module::default());
         tree.follow_imports();
         tree.open_modules();
+        tree.open_aliases();
         tree
     }
 
@@ -308,6 +315,13 @@ impl<'a> Tree<'a> {
                 Item::Enum(item) => (&item.vis, (Space::Type, item.ident.to_string())),
                 Item::Union(item) => (&item.vis, (Space::Type, item.ident.to_string())),
                 Item::Trait(item) => (&item.vis, (Space::Type, item.ident.to_string())),
+                Item::Type(item) => {
+                    let name = item.ident.to_string();
+                    if let Some(path) = alias_path(item) {
+                        self.modules[at].aliases.entry(name.clone()).or_default().push(path);
+                    }
+                    (&item.vis, (Space::Type, name))
+                }
                 _ => continue,
             };
             let reach = self.reach(at, vis);
@@ -409,6 +423,41 @@ impl<'a> Tree<'a> {
         (self.open, self.passed, self.named) = (open, passed, named);
     }
 
+    /// Adds the types behind the public type aliases to [`Self::named`], and to [`Self::passed`] those of other files.
+    fn open_aliases(&mut self) {
+        let aliases = self.named.iter().filter(|(at, (space, name))| *space == Space::Type && self.modules[*at].aliases.contains_key(name));
+        let found: Vec<_> = aliases.map(|(at, (_, name))| self.types(*at, std::slice::from_ref(name))).collect();
+        for (types, left) in found {
+            self.named.extend(types.into_iter().map(|(home, name)| (home, (Space::Type, name))));
+            self.passed.extend(left.into_iter().filter_map(|(home, mut path)| Some((home, path.pop()?))));
+        }
+    }
+
+    /// The types and traits that `path` leads to from the module at `at`, each with its module, and the paths that leave the
+    /// file, each with the module it starts from. A type alias of the file stands for its type.
+    fn types(&self, at: usize, path: &[String]) -> (Vec<(usize, String)>, Vec<(usize, Vec<String>)>) {
+        let (mut types, mut left, mut done, mut next) = (Vec::new(), Vec::new(), HashSet::new(), vec![(at, path.to_vec())]);
+        while let Some((at, path)) = next.pop() {
+            if !done.insert((at, path.clone())) {
+                continue;
+            }
+            let ends = self.ends(at, &path);
+            if ends.is_empty() || ends.iter().any(|end| !matches!(end, End::Item(..))) {
+                left.push((at, path));
+            }
+            for end in ends {
+                let End::Item(home, name) = end else { continue };
+                let module = &self.modules[home];
+                let aliased = module.aliases.get(&name);
+                next.extend(aliased.into_iter().flatten().map(|path| (home, path.clone())));
+                if aliased.is_none() || module.has_own(&(Space::Type, name.clone())) {
+                    types.push((home, name));
+                }
+            }
+        }
+        (types, left)
+    }
+
     /// The module at `at` and those that its public globs lead to, and the public names of all of them.
     fn exports(&self, at: usize) -> (HashSet<usize>, HashSet<Name>) {
         let (mut modules, mut names, mut next) = (HashSet::new(), HashSet::new(), vec![at]);
@@ -501,21 +550,25 @@ impl<'a> Tree<'a> {
     /// define itself, such as a type of another file, is as public as the module.
     fn shows(&self, at: usize, space: Space, name: &str) -> bool {
         let name = (space, name.to_owned());
-        let elsewhere = !self.modules[at].defined.contains_key(&name) && (self.open.contains(&at) || self.passed.contains(&(at, name.1.clone())));
+        let elsewhere = !self.modules[at].has_own(&name) && (self.open.contains(&at) || self.passed.contains(&(at, name.1.clone())));
         elsewhere || self.named.contains(&(at, name))
     }
 
     /// The modules and the name of the type or trait that `path` names in the module at `at`, or `None` when code outside the
-    /// file can not name it. Where the path leaves the file, the last name of `path` decides.
+    /// file can not name it. Where the path or the one of a type alias leaves the file, its last name decides.
     fn shown_type(&self, at: usize, path: &[String]) -> Option<Vec<String>> {
-        let ends = self.ends(at, path);
-        let of_file = ends.iter().find_map(|end| match end {
-            End::Item(home, name) if self.shows(*home, Space::Type, name) => Some((*home, std::slice::from_ref(name))),
-            _ => None,
-        });
-        let leaves = ends.is_empty() || ends.iter().any(|end| !matches!(end, End::Item(..)));
-        let (home, name) = of_file.or_else(|| (leaves && self.shows(at, Space::Type, path.last()?)).then_some((at, path)))?;
+        let (types, left) = self.types(at, path);
+        let of_file = types.iter().find(|(home, name)| self.shows(*home, Space::Type, name));
+        let of_file = of_file.map(|(home, name)| (*home, std::slice::from_ref(name)));
+        let leaves = || left.iter().find(|(_, path)| path.last().is_some_and(|name| self.shows(at, Space::Type, name)));
+        let (home, name) = of_file.or_else(|| leaves().map(|(_, path)| (at, path.as_slice())))?;
         Some([self.modules[home].path.as_slice(), name].concat())
+    }
+
+    /// Whether a glob import of `path` in the module at `at` brings in the type, the trait or the module `name`.
+    fn brings_type(&self, at: usize, path: &[String], name: &str) -> bool {
+        let name = (Space::Type, name.to_owned());
+        self.ends(at, path).iter().any(|end| matches!(end, End::Module(from) if self.brings(*from, at, &name, &mut HashSet::new())))
     }
 
     /// The font crate that `path` leads to from the module at `at`.
@@ -545,19 +598,86 @@ fn is_public(vis: &Visibility) -> bool {
     matches!(vis, Visibility::Public(_))
 }
 
-/// The name of the type, the trait or the module that `statement` declares.
-fn declared_type(statement: &Stmt) -> Option<String> {
-    let Stmt::Item(item) = statement else { return None };
-    let name = match item {
-        Item::Struct(item) => &item.ident,
-        Item::Enum(item) => &item.ident,
-        Item::Union(item) => &item.ident,
-        Item::Trait(item) => &item.ident,
-        Item::Type(item) => &item.ident,
-        Item::Mod(item) => &item.ident,
-        _ => return None,
-    };
-    (!for_tests(item_attrs(item))).then(|| name.to_string())
+/// The names of `path`, with [`ABSOLUTE`] first when it starts with `::`.
+fn path_names(path: &syn::Path) -> Vec<String> {
+    let start = path.leading_colon.iter().map(|_| ABSOLUTE.to_owned());
+    start.chain(path.segments.iter().map(|segment| segment.ident.to_string())).collect()
+}
+
+/// The names that `import` brings in with their paths; `None` is a glob import of the path.
+fn imported(import: &ItemUse) -> Vec<(Option<String>, Vec<String>)> {
+    let mut names = Vec::new();
+    let mut start: Vec<String> = import.leading_colon.iter().map(|_| ABSOLUTE.to_owned()).collect();
+    flatten_use(&mut start, &import.tree, &mut names);
+    names
+}
+
+/// The path of the type that `alias` stands for. `None` when that is a type without a path, an associated type or a generic
+/// parameter of the alias.
+fn alias_path(alias: &ItemType) -> Option<Vec<String>> {
+    let Type::Path(ty) = &*alias.ty else { return None };
+    let names = path_names(&ty.path);
+    let of_alias = ty.qself.is_some() || generic_names(&alias.generics).any(|name| name == names[0]);
+    (!of_alias).then_some(names)
+}
+
+/// What a block declares and brings in outside test code. Code outside the block can not name it.
+#[derive(Default)]
+struct Scope {
+    /// The types, type aliases, traits and modules.
+    declared: HashSet<String>,
+    links: Vec<Link>,
+}
+
+/// A `use` item or a type alias of a block.
+struct Link {
+    /// `None` for a glob import.
+    name: Option<String>,
+    path: Vec<String>,
+    /// Whether it is a type alias.
+    alias: bool,
+}
+
+impl Scope {
+    fn of(block: &Block) -> Self {
+        let mut scope = Self::default();
+        let items = block.stmts.iter().filter_map(|statement| if let Stmt::Item(item) = statement { Some(item) } else { None });
+        for item in items.filter(|item| !for_tests(item_attrs(item))) {
+            let name = match item {
+                Item::Use(import) => {
+                    scope.links.extend(imported(import).into_iter().map(|(name, path)| Link { name, path, alias: false }));
+                    continue;
+                }
+                Item::Type(item) => {
+                    scope.links.extend(alias_path(item).map(|path| Link { name: Some(item.ident.to_string()), path, alias: true }));
+                    &item.ident
+                }
+                Item::Struct(item) => &item.ident,
+                Item::Enum(item) => &item.ident,
+                Item::Union(item) => &item.ident,
+                Item::Trait(item) => &item.ident,
+                Item::Mod(item) => &item.ident,
+                _ => continue,
+            };
+            scope.declared.insert(name.to_string());
+        }
+        scope
+    }
+}
+
+/// The state while a path is followed through the blocks around the code.
+struct Way {
+    /// Whether a type alias of a block stands for its type.
+    aliases: bool,
+    /// Whether the glob imports of the blocks count. They do not for the path of a glob import itself.
+    globs: bool,
+    /// The links that lead to the current path, by block and place. Each is followed once on the way, so links that lead to
+    /// each other end.
+    active: Vec<(usize, usize)>,
+    /// The links that were followed, each with the names behind it.
+    done: HashSet<(usize, usize, Vec<String>)>,
+    /// The paths that start in the module.
+    found: Vec<Vec<String>>,
 }
 
 /// Looks for the public functions of a module.
@@ -565,9 +685,9 @@ struct Functions<'a> {
     tree: &'a Tree<'a>,
     /// The place of the module in [`Tree::modules`].
     at: usize,
-    /// The types, traits and modules that each block around the code declares. Each hides one of its name in the module, and
-    /// code outside the block can not name it.
-    blocks: Vec<Vec<String>>,
+    /// The blocks around the code, the outermost first. A name of a block hides the same name of the blocks around it and of
+    /// the module.
+    blocks: Vec<Scope>,
     owner: Owner,
     found: Vec<Found>,
 }
@@ -585,9 +705,8 @@ struct Owner {
 impl Functions<'_> {
     /// Reads the functions of the type or the trait at `path`. An `impl` in one of them has an owner of its own.
     fn in_type(&mut self, path: Option<&[String]>, hidden: bool, generics: &Generics, walk: impl FnOnce(&mut Self)) {
-        let in_block = path.and_then(<[String]>::first).is_some_and(|first| self.blocks.iter().flatten().any(|name| name == first));
-        let shown = path.map(|path| self.tree.shown_type(self.at, path));
-        let hidden = hidden || in_block || matches!(shown, Some(None));
+        let shown = path.map(|path| self.paths(path, true).iter().find_map(|path| self.tree.shown_type(self.at, path)));
+        let hidden = hidden || matches!(shown, Some(None));
         let owner = Owner { path: shown.flatten(), hidden, generics: generic_names(generics).collect() };
         let around = std::mem::replace(&mut self.owner, owner);
         walk(self);
@@ -595,14 +714,62 @@ impl Functions<'_> {
     }
 
     fn signature(&mut self, sig: &Signature) {
-        let hiding = self.blocks.iter().flatten().chain(&self.owner.generics).cloned().chain(generic_names(&sig.generics)).collect();
-        let mut types = Types { tree: self.tree, at: self.at, hiding, font: None };
+        let generics = self.owner.generics.iter().cloned().chain(generic_names(&sig.generics)).collect();
+        let mut types = Types { code: &*self, generics, font: None };
         types.visit_signature(sig);
         if let Some(font) = types.font {
             let around = self.owner.path.as_ref().unwrap_or(&self.tree.modules[self.at].path);
             let name = [around.as_slice(), &[sig.ident.to_string()]].concat().join("::");
             self.found.push(Found { name, span: sig.ident.span(), font });
         }
+    }
+
+    /// The paths that `path` stands for in the module, and none when it names what a block declares. There is more than one when
+    /// a name has an import for each system. With `aliases`, a type alias of a block stands for its type.
+    fn paths(&self, path: &[String], aliases: bool) -> Vec<Vec<String>> {
+        self.paths_within(self.blocks.len(), path, aliases, true)
+    }
+
+    /// [`Self::paths`] for code in the first `depth` blocks, with the glob imports of the blocks or without them.
+    fn paths_within(&self, depth: usize, path: &[String], aliases: bool, globs: bool) -> Vec<Vec<String>> {
+        let mut way = Way { aliases, globs, active: Vec::new(), done: HashSet::new(), found: Vec::new() };
+        self.follow(depth, path, &mut way);
+        way.found
+    }
+
+    /// Adds the [`Self::paths`] of `path` to `way`, for code in the first `depth` blocks.
+    fn follow(&self, depth: usize, path: &[String], way: &mut Way) {
+        let Some((first, rest)) = path.split_first() else { return };
+        let of_module = [ABSOLUTE, "self", "super", "crate"].contains(&first.as_str());
+        for (at, block) in self.blocks[..depth].iter().enumerate().rev().filter(|_| !of_module) {
+            let named = block.links.iter().enumerate().filter(|(_, link)| link.name.as_ref() == Some(first) && (way.aliases || !link.alias));
+            let named = named.filter(|(place, _)| !way.active.contains(&(at, *place)));
+            // An imported function hides no type of its name.
+            let named: Vec<_> = named.filter(|(_, link)| self.tree.spaces(self.at, &link.path).contains(&Space::Type)).collect();
+            for (place, link) in &named {
+                if way.done.insert((at, *place, rest.to_vec())) {
+                    way.active.push((at, *place));
+                    self.follow(at + 1, &[link.path.as_slice(), rest].concat(), way);
+                    way.active.pop();
+                }
+            }
+            if !named.is_empty() || block.declared.contains(first) {
+                return;
+            }
+            let globs = block.links.iter().filter(|link| way.globs && link.name.is_none());
+            let modules = globs.flat_map(|glob| self.paths_within(at + 1, &glob.path, false, false));
+            let brought: Vec<_> = modules.filter(|module| self.tree.brings_type(self.at, module, first)).collect();
+            if !brought.is_empty() {
+                way.found.extend(brought.iter().map(|module| [module.as_slice(), path].concat()));
+                return;
+            }
+        }
+        way.found.push(path.to_vec());
+    }
+
+    /// The font crate that `path` leads to from the code.
+    fn font_crate(&self, path: &[String]) -> Option<&'static str> {
+        self.paths(path, false).iter().find_map(|path| self.tree.font_crate(self.at, path))
     }
 }
 
@@ -617,7 +784,7 @@ impl<'ast> Visit<'ast> for Functions<'_> {
     fn visit_item_mod(&mut self, _: &'ast ItemMod) {}
 
     fn visit_block(&mut self, block: &'ast Block) {
-        self.blocks.push(block.stmts.iter().filter_map(declared_type).collect());
+        self.blocks.push(Scope::of(block));
         visit::visit_block(self, block);
         self.blocks.pop();
     }
@@ -663,20 +830,18 @@ impl<'ast> Visit<'ast> for Functions<'_> {
 
 /// Looks for a type or a trait of a font crate in a signature.
 struct Types<'a> {
-    tree: &'a Tree<'a>,
-    /// The place of the module around the signature in [`Tree::modules`].
-    at: usize,
-    /// The generic parameters that the signature sees and the types of the blocks around it. Each hides an import of its name.
-    hiding: Vec<String>,
+    /// The code around the signature.
+    code: &'a Functions<'a>,
+    /// The generic parameters that the signature sees. Each hides an import of its name.
+    generics: Vec<String>,
     font: Option<&'static str>,
 }
 
 impl<'ast> Visit<'ast> for Types<'_> {
     fn visit_path(&mut self, path: &'ast syn::Path) {
-        let start = path.leading_colon.iter().map(|_| ABSOLUTE.to_owned());
-        let names: Vec<String> = start.chain(path.segments.iter().map(|segment| segment.ident.to_string())).collect();
-        if !self.hiding.contains(&names[0]) {
-            self.font = self.font.or_else(|| self.tree.font_crate(self.at, &names));
+        let names = path_names(path);
+        if !self.generics.contains(&names[0]) {
+            self.font = self.font.or_else(|| self.code.font_crate(&names));
         }
         visit::visit_path(self, path);
     }

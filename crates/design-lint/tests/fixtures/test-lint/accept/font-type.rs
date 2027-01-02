@@ -230,6 +230,98 @@ pub trait Wraps<GlyphId> {
     fn wrap(glyph: GlyphId) -> Self;
 }
 
+// A type alias of a private type is as private as the type, also through another alias.
+struct Kept;
+type KeptAlias = Kept;
+type KeptAgain = self::KeptAlias;
+
+impl KeptAlias {
+    pub fn by_alias(font: &skrifa::FontRef) {}
+}
+
+impl KeptAgain {
+    pub fn by_two_aliases(font: &skrifa::FontRef) {}
+}
+
+// Two aliases that lead to each other.
+type Here = There;
+type There = Here;
+
+impl Here {
+    pub fn nowhere(font: &skrifa::FontRef) {}
+}
+
+// An import of a block covers the one of the module, by name, through another import of the block and by a glob.
+pub struct Local;
+
+pub mod shapes {
+    pub struct GlyphId;
+}
+
+const _: () = {
+    use crate::Local as GlyphId;
+
+    impl Face {
+        pub fn of_an_import(glyph: GlyphId) {}
+    }
+};
+
+const _: () = {
+    use crate::shapes as skrifa;
+    use skrifa::GlyphId as Mark;
+
+    impl Face {
+        pub fn of_two_imports(mark: Mark, glyph: skrifa::GlyphId) {}
+    }
+};
+
+const _: () = {
+    use crate::shapes::*;
+
+    impl Face {
+        pub fn of_a_glob(glyph: GlyphId) {}
+    }
+};
+
+const _: () = {
+    use skrifa::Tag as Mark;
+
+    const _: () = {
+        use crate::Local as Mark;
+
+        impl Face {
+            pub fn of_the_inner_block(mark: Mark) {}
+        }
+    };
+};
+
+// In these blocks the name of the public type leads to a private one.
+const _: () = {
+    use crate::Kept as Face;
+
+    impl Face {
+        pub fn of_an_imported_type(font: &skrifa::FontRef) {}
+    }
+};
+
+const _: () = {
+    type Face = crate::Kept;
+
+    impl Face {
+        pub fn of_an_alias(font: &skrifa::FontRef) {}
+    }
+};
+
+// Two imports of a block that lead to each other.
+const _: () = {
+    use near::far;
+    use far::near;
+
+    impl Face {
+        pub fn of_a_circle(side: near::Side) {}
+    }
+};
+
 #[cfg(test)]
 mod tests {
     pub fn font() -> skrifa::FontRef<'static> {

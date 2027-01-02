@@ -297,12 +297,13 @@
 //! In code that ships and in the copies of `vendor`, seven more:
 //!
 //! - `api/font-type`: a public function whose signature names a type or a trait of a font crate (`skrifa`, its copy
-//!   `craft_skrifa`, `harfrust`, `read_fonts`, `write_fonts`, `font_types`, `fontique`), by its path or by a name that the
-//!   module or one around it in the file imports. Its callers need the same version of that crate. The functions that do so
-//!   on purpose are a list in `font_type.rs`, and a listed function that no longer does is reported too. Functions of a
-//!   private type and of an `impl` of a trait pass, and so do those of a private module in the same file, unless a `pub use`
-//!   of the file names them or their type. A file that a private `mod` declares is read all the same. Fields, type aliases, glob
-//!   imports, names that one inline module takes from another beside it, and functions that a macro makes are not read;
+//!   `craft_skrifa`, `harfrust`, `read_fonts`, `write_fonts`, `font_types`, `fontique`), by its path or by a name that a
+//!   block around it, the module or one around that in the file imports. Its callers need the same version of that crate. The
+//!   functions that do so on purpose are a list in `font_type.rs`, and a listed function that no longer does is reported too.
+//!   Functions of a private type and of an `impl` of a trait pass, and so do those of a private module in the same file, unless
+//!   a `pub use` of the file names them or their type, or a `pub type` their type. An `impl` of a type alias counts as one of
+//!   the type behind it. A file that a private `mod` declares is read all the same. Fields, type aliases in a signature, names
+//!   that a glob import takes from another file, and functions that a macro makes are not read;
 //! - `socket/unbounded-connect`: `connect` or `connect_addr` of `std::os::unix::net::UnixStream`, called or passed on, and
 //!   `connect_sync` on options with no `wait_mode`, or with `ConnectWaitMode::Unbounded`. On Linux they wait with no
 //!   limit while the server's queue is full;

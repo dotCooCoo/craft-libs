@@ -1576,6 +1576,21 @@ fn a_font_type_is_found_behind_many_levels_of_globs() {
     assert_eq!(hits_at("crates/x/src/lib.rs", &src.replace("pub use a0", "use a0")), []);
 }
 
+/// Each name of the block has two imports that lead to the next one, so the number of ways to the last name doubles with each.
+#[test]
+fn a_font_type_is_found_behind_many_imports_of_a_block() {
+    let level = |at: usize| format!("    #[cfg(unix)] use l{next} as l{at}; #[cfg(windows)] use l{next} as l{at};\n", next = at + 1);
+    let levels: String = (0..40).map(level).collect();
+    let found = |last: &str| {
+        let src = format!(
+            "pub struct Face;\nconst _: () = {{\n{levels}    use {last} as l40;\n    impl Face {{ pub fn read(font: &l0::FontRef) {{}} }}\n}};\n"
+        );
+        hits_at("crates/x/src/lib.rs", &src)
+    };
+    assert_eq!(found("skrifa"), [(FONT_TYPE, 44)]);
+    assert_eq!(found("craft_ui::skrifa"), []);
+}
+
 /// A listed function passes in its own file alone, and one that is gone has to leave the list.
 #[test]
 fn the_list_of_functions_with_a_font_type_matches_the_code() {

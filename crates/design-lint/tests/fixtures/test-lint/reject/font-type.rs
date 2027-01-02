@@ -276,3 +276,105 @@ impl<Glyph> Holder<Glyph> {
 }
 
 pub fn after(glyph: Glyph) {} // reported
+
+// A private alias names a public type.
+type FaceAlias<'a> = Face<'a>;
+
+impl FaceAlias<'_> {
+    pub fn by_alias(font: &FontRef) {} // reported
+}
+
+// A public alias shows the type of a private module, and a private type.
+mod covered {
+    pub struct Deep;
+
+    impl Deep {
+        pub fn read(font: &skrifa::FontRef) {} // reported
+    }
+}
+pub type Shallow = covered::Deep;
+
+struct Quiet;
+pub type Loud = Quiet;
+
+impl Quiet {
+    pub fn read(font: &FontRef) {} // reported
+}
+
+// A type of another file is as public as the module of the `impl`, or as the alias.
+mod elsewhere;
+type Distant = elsewhere::Distant;
+
+impl Distant {
+    pub fn read(font: &FontRef) {} // reported
+}
+
+mod far {
+    pub type Remote = super::elsewhere::Station;
+
+    impl Remote {
+        pub fn read(font: &skrifa::FontRef) {} // reported
+    }
+}
+pub use far::Remote;
+
+// The name is an alias of a private type on one system alone.
+#[cfg(windows)]
+pub struct Pane;
+#[cfg(not(windows))]
+type Pane = Inner;
+
+impl Pane {
+    pub fn read(font: &FontRef) {} // reported
+}
+
+// A block imports a type of a font crate by name, through another import and by a glob.
+mod kinds {
+    pub use skrifa::Tag as Kind;
+
+    pub struct Tag;
+}
+
+const _: () = {
+    use skrifa as fonts;
+    use fonts::Tag as Mark;
+
+    type Alias<'a> = Face<'a>;
+
+    impl Alias<'_> {
+        pub fn marked(mark: Mark) {} // reported
+    }
+
+    const _: () = {
+        // The import of the block around this one keeps its meaning.
+        use crate::kinds as fonts;
+
+        impl Face<'_> {
+            pub fn marked_inside(mark: Mark) {} // reported
+
+            pub fn of_a_kind(tag: fonts::Tag) {}
+        }
+    };
+};
+
+const _: () = {
+    use crate::kinds as sorts;
+    use sorts::*;
+
+    impl Face<'_> {
+        pub fn sorted(kind: Kind) {} // reported
+    }
+};
+
+// A function that a block imports hides no type of its name.
+mod functions {
+    pub fn FontRef() {}
+}
+
+const _: () = {
+    use crate::functions::FontRef;
+
+    impl Face<'_> {
+        pub fn beside_a_function(font: &FontRef) {} // reported
+    }
+};
