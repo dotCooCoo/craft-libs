@@ -472,7 +472,6 @@ impl<'a> WarpGrid<'a> {
                     Target::Split => {
                         if let Some(at) = mesh.split_at(self.preset, self.bounds, self.split, held.quick, view.to_doc(pos)) {
                             let edit = at.edit();
-                            cx.memory::<Slot>().selected_anchors.clear();
                             cx.set(self.apply(mesh, &edit));
                             self.report.note(edit);
                         }
@@ -547,37 +546,30 @@ impl<'a> WarpGrid<'a> {
     }
 
     /// The keys of the picked point: the arrows move it, Enter splits its patch under a split tool. With no split tool,
-    /// Enter toggles an anchor reached by keyboard; one picked by the pointer leaves it to the canvas's tool. `cut` is what a
-    /// split of this pass made of `mesh`: the keys act on it, where the picked point has another number.
-    fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh, cut: Option<&WarpMesh>) {
+    /// Enter toggles an anchor reached by keyboard; one picked by the pointer leaves it to the canvas's tool.
+    fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh) {
         let focused = cx.active_part().filter(|part| part.key == POINT).and_then(|part| part.index).map(|index| index as usize);
         let Some(index) = focused else { return };
         let slot = cx.memory::<Slot>();
+        slot.picked = Some(index);
         let by_pointer = slot.pressed.is_some_and(|(pressed, _)| pressed == index);
         slot.pressed = match slot.pressed {
             Some((pressed, _)) if pressed == index => Some((pressed, true)),
             Some((_, true)) => None,
             other => other,
         };
-        let (mesh, index) = match cut {
-            Some(cut) => {
-                let Some(index) = cut.index_from(mesh, index) else { return };
-                (cut, index)
-            }
-            None => (mesh, index),
-        };
-        slot.picked = Some(index);
-        // A running drag keeps the Enter and the arrows pressed during it, and does nothing with them.
+        // A running drag keeps the Enter and the arrows pressed during it, and does nothing with them. The pass of a split
+        // by the pointer does the same: `mesh` and `index` are the ones from before the split, which renumbers the points.
         let dragging = cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began);
-        if self.split.is_none() && mesh.anchor_of(index) == Some(index) && (dragging || !by_pointer) && cx.intents().take(Intent::Submit) && !dragging
-        {
+        let busy = dragging || self.report.edits.iter().any(|edit| matches!(edit, WarpEdit::Split { .. }));
+        if self.split.is_none() && mesh.anchor_of(index) == Some(index) && (dragging || !by_pointer) && cx.intents().take(Intent::Submit) && !busy {
             cx.memory::<Slot>().toggle_anchor(index);
         }
         // The rule takes the arrows one after the other. `edits` names each one that changed the mesh, and `edit` their sum.
         let (mut moved, mut total, mut steps) = (None, craft_behavior::kurbo::Vec2::ZERO, Vec::new());
         while let Some((direction, mods)) = cx.intents().take_nudge() {
             let by = space.view.unmap_vec(direction) * if mods.shift { NUDGE_FAR } else { NUDGE };
-            if dragging || by == craft_behavior::kurbo::Vec2::ZERO {
+            if busy || by == craft_behavior::kurbo::Vec2::ZERO {
                 continue;
             }
             let group = &cx.memory::<Slot>().selected_anchors;
@@ -595,15 +587,18 @@ impl<'a> WarpGrid<'a> {
             let mut points = moved.points.iter().zip(&mesh.points);
             moved.us != mesh.us || moved.vs != mesh.vs || points.any(|(after, before)| after.distance(*before) > 1e-9)
         };
-        if let Some(moved) = moved.filter(shifted) {
-            cx.set(moved);
+        let moved = moved.filter(shifted);
+        if let Some(moved) = &moved {
+            cx.set(moved.clone());
             self.report.edits.append(&mut steps);
             self.report.edit = Some(WarpEdit::Point { index, by: total });
         }
+        // Enter splits the mesh that the arrows of the pass left.
+        let mesh = moved.as_ref().unwrap_or(mesh);
         if let Some(tool) = self.split
             && let Some(anchor) = mesh.anchor_of(index)
             && cx.intents().take(Intent::Submit)
-            && !dragging
+            && !busy
         {
             // The anchor's corner of the mesh the cut is made on: a one-patch mesh's thirds put it at the
             // same corner of the 3 x 3.
@@ -630,7 +625,8 @@ pub struct WarpGridOutput {
     /// Every edit the mesh received this pass, in order. Each arrow press that changed the mesh is a [`WarpEdit::Point`] of
     /// its own, so the [`rule`](WarpGrid::rule) applied to them one after the other gives the mesh in `mesh`, also when it
     /// limits a single press. A drag is one edit of the mesh at its press. A `Point` on a selected anchor moves the whole
-    /// selection, as [`WarpRule::new`] describes. Empty when `edit` is `None`.
+    /// selection, as [`WarpRule::new`] describes. A split by the pointer is the only edit of its pass: the arrows and Enter
+    /// do nothing in it. Enter with a split tool comes after the arrows of its pass. Empty when `edit` is `None`.
     pub edits: Vec<WarpEdit>,
     /// The control point the keys act on, picked by the pointer or the Page keys.
     pub picked: Option<usize>,
@@ -724,10 +720,7 @@ impl Component for WarpGrid<'_> {
             slot.knots = (mesh.us.clone(), mesh.vs.clone());
         }
         self.run_pointer(cx, &space, &mesh);
-        let split = self.report.edits.iter().any(|edit| matches!(edit, WarpEdit::Split { .. }));
-        let cut = if split { cx.value().filter(|mesh| mesh.is_valid()).cloned() } else { None };
-        self.run_keys(cx, &space, &mesh, cut.as_ref());
-        let mesh = cut.unwrap_or(mesh);
+        self.run_keys(cx, &space, &mesh);
         let picked = cx.memory::<Slot>().picked.filter(|&index| index < mesh.points.len() && mesh.anchor_of(index).is_some());
         cx.memory::<Slot>().picked = picked;
         self.report.picked = picked;

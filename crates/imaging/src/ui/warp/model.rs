@@ -166,20 +166,6 @@ impl WarpMesh {
         out
     }
 
-    /// The number that the point `index` of `before` has in this mesh, which a split made of `before`: the anchor at the same
-    /// knots, or the handle on the same side of it. `None` for a point inside a patch, and where this mesh has no such point.
-    pub(crate) fn index_from(&self, before: &WarpMesh, index: usize) -> Option<usize> {
-        let (w, anchor) = (before.width(), before.anchor_of(index)?);
-        let moved = |at: usize, anchor: usize, old: &[f64], new: &[f64]| {
-            let knot = old.get(anchor / 3)?;
-            let patch = new.iter().position(|other| other == knot)?;
-            (3 * patch + at).checked_sub(anchor)
-        };
-        let i = moved(index % w, anchor % w, &before.us, &self.us).filter(|&i| i < self.width())?;
-        let j = moved(index / w, anchor / w, &before.vs, &self.vs).filter(|&j| j < self.height())?;
-        Some(j * self.width() + i)
-    }
-
     /// The anchors row by row.
     pub(crate) fn anchors(&self) -> impl Iterator<Item = usize> + '_ {
         let w = self.width();

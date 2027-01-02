@@ -3,7 +3,7 @@
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, Cursor, CursorIcon, EditEvent};
 use craft_imaging::ui::warp::pin::{Pin, PinEdit, PinMeshView, PinSolver, PinWarp, PinWarpOptions, PinWarpSession, PinWarpSettings};
-use craft_ui::canvas::Canvas;
+use craft_ui::canvas::{Canvas, NUDGE};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Modifiers, Pos2};
@@ -280,6 +280,45 @@ fn arrows_that_cancel_out_in_one_frame_move_no_pin() {
     assert!(h.seen().is_empty(), "{:?}", h.seen());
     h.fixture.frame(tap(egui::Key::ArrowRight).to_vec()).settle();
     assert_eq!(h.seen(), [Seen::Set]);
+}
+
+/// An Alt press that removes a pin removes that one alone, also with an arrow or Delete in its frame. An arrow in the frame
+/// of a release moves the pin on from where the drag put it.
+#[trial]
+fn keys_in_the_frame_of_a_pin_press_or_release_keep_what_the_pointer_did() {
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let pins = vec![pin(100.0, 100.0), pin(200.0, 100.0), pin(300.0, 100.0)];
+    for (key, mods, selected) in [
+        (egui::Key::ArrowRight, Modifiers::NONE, vec![0]),
+        (egui::Key::Delete, Modifiers::NONE, vec![0]),
+        (egui::Key::A, Modifiers::COMMAND, vec![0, 1]),
+    ] {
+        let mut h = harness(pins.clone(), Vec::new());
+        let (first, second) = (h.at(100.0, 100.0), h.at(200.0, 100.0));
+        h.fixture.click_at(second).settle();
+        assert!(h.fixture.focused_stop().is_some_and(|(_, part)| part.is_some()), "{key:?}: a pin has the keys");
+        h.state.borrow_mut().seen.clear();
+        h.fixture.hold(Modifiers::ALT);
+        h.fixture.frame(vec![pointer::moved(first)]);
+        h.fixture.frame(vec![pointer::press(first), press(key, mods), release(key, mods)]);
+        h.fixture.hold(Modifiers::NONE);
+        h.fixture.frame(vec![pointer::release(first)]).settle();
+        assert_eq!(h.seen(), [Seen::Set], "{key:?}");
+        assert_eq!(h.state.borrow().session.pins(), &pins[1..], "{key:?}");
+        assert_eq!(h.state.borrow().session.selected(), selected, "{key:?}");
+    }
+
+    let mut h = harness(pins, Vec::new());
+    let from = h.at(100.0, 100.0);
+    h.fixture.frame(vec![pointer::moved(from)]);
+    h.fixture.frame(vec![pointer::press(from)]);
+    h.fixture.frame(vec![pointer::moved(h.at(100.0, 130.0))]);
+    let arrow = [press(egui::Key::ArrowRight, Modifiers::NONE), release(egui::Key::ArrowRight, Modifiers::NONE)];
+    let to = h.at(100.0, 150.0);
+    h.fixture.frame([pointer::moved(to), pointer::release(to)].into_iter().chain(arrow).collect()).settle();
+    assert_eq!(h.seen(), [Seen::Begin, Seen::Commit, Seen::Set]);
+    let at = h.state.borrow().session.pins()[0].at;
+    assert!(at.distance(Point::new(100.0 + NUDGE, 150.0)) < 1e-6, "{at:?}");
 }
 
 #[trial]

@@ -48,6 +48,8 @@ struct Harness {
     edits: Rc<RefCell<Vec<WarpEdit>>>,
     picked: Rc<Cell<Option<usize>>>,
     by_keyboard: Rc<Cell<bool>>,
+    /// The split tool that is armed.
+    split: Rc<Cell<Option<WarpSplit>>>,
 }
 
 fn harness(mesh: WarpMesh) -> Harness {
@@ -74,10 +76,11 @@ fn harness_with_rule(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<W
     let edits = Rc::new(RefCell::new(Vec::new()));
     let picked = Rc::new(Cell::new(None));
     let by_keyboard = Rc::new(Cell::new(by_keyboard));
+    let split = Rc::new(Cell::new(None));
     let reported = (Rc::clone(&edit), Rc::clone(&edits), Rc::clone(&picked));
-    let shown = (Rc::clone(&id), Rc::clone(&mesh), Rc::clone(&view), Rc::clone(&seen), Rc::clone(&by_keyboard));
+    let shown = (Rc::clone(&id), Rc::clone(&mesh), Rc::clone(&view), Rc::clone(&seen), Rc::clone(&by_keyboard), Rc::clone(&split));
     let mut fixture = Fixture::new(move |ui| {
-        let (id, mesh, view, seen, by_keyboard) = &shown;
+        let (id, mesh, view, seen, by_keyboard, split) = &shown;
         let (edit, edits, picked) = &reported;
         let room = ui.available_rect_before_wrap();
         let centre = Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0);
@@ -88,6 +91,9 @@ fn harness_with_rule(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<W
             let mut grid = WarpGrid::new("Warp", Bind::bound(&mut *held), RECT);
             if by_keyboard.get() {
                 grid = grid.points_by_keyboard();
+            }
+            if let Some(tool) = split.get() {
+                grid = grid.split(tool);
             }
             if let Some(guides) = guides {
                 grid = grid.guides(guides);
@@ -115,7 +121,7 @@ fn harness_with_rule(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<W
         }
     });
     fixture.settle();
-    Harness { fixture, mesh, view, seen, edit, edits, picked, by_keyboard }
+    Harness { fixture, mesh, view, seen, edit, edits, picked, by_keyboard, split }
 }
 
 /// Presses at `from`, moves to `to` in four steps and releases.
@@ -284,28 +290,58 @@ fn an_arrow_during_a_drag_of_a_warp_point_changes_nothing() {
     assert_eq!(h.mesh(), before);
 }
 
-/// An arrow that arrives with the release that splits the mesh moves the picked point of the split mesh, where it has another
-/// number. The point is the handle right of the bottom left corner: the split through it adds a column of patches.
+/// A key in the frame of a release that splits the mesh changes nothing: the mesh is the split one, which the reported
+/// edits give.
 #[trial]
-fn an_arrow_in_the_frame_of_a_split_moves_the_picked_point_of_the_split_mesh() {
-    let before = WarpMesh::identity(RECT, 2, 2);
-    let mut h = harness(before.clone());
-    let at = h.screen(before.points[6 * 7 + 1]);
-    h.fixture.hold(Modifiers::ALT);
-    h.fixture.frame(vec![pointer::moved(at)]);
-    h.fixture.frame(vec![pointer::press(at)]);
-    h.fixture.hold(Modifiers::NONE);
+fn a_key_in_the_frame_of_a_pointer_split_keeps_the_split() {
     let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
-    let arrow = [press(Key::ArrowRight, Modifiers::NONE), release(Key::ArrowRight, Modifiers::NONE)];
-    h.fixture.frame(std::iter::once(pointer::release(at)).chain(arrow).collect()).settle();
+    for (tool, held, key) in [
+        (None, Modifiers::ALT, Key::ArrowRight),
+        (Some(WarpSplit::Cross), Modifiers::NONE, Key::ArrowRight),
+        (Some(WarpSplit::Cross), Modifiers::NONE, Key::Enter),
+    ] {
+        let before = WarpMesh::identity(RECT, 2, 2);
+        let mut h = harness(before.clone());
+        h.split.set(tool);
+        h.fixture.settle();
+        // A handle on the top edge: the split there adds a column.
+        let at = h.screen(before.points[1]);
+        h.fixture.hold(held);
+        h.fixture.frame(vec![pointer::moved(at)]);
+        h.fixture.frame(vec![pointer::press(at)]);
+        h.fixture.hold(Modifiers::NONE);
+        h.fixture.frame(Vec::new());
+        assert_eq!((h.picked.get(), h.size()), (Some(1), (2, 2)), "{tool:?} {key:?}: the keys act on the pressed point");
+        h.fixture.frame(vec![pointer::release(at), press(key, Modifiers::NONE), release(key, Modifiers::NONE)]).settle();
 
-    assert_eq!(h.size(), (3, 2));
-    let edits = h.edits.borrow();
-    let [split @ WarpEdit::Split { .. }, arrow @ WarpEdit::Point { index, by, .. }] = edits.as_slice() else {
-        panic!("a split and a move, not {edits:?}")
-    };
-    assert_eq!((*index, *by), (6 * 10 + 1, doc_shift(NUDGE, 0.0)));
-    assert_eq!(before.edited(split).edited(arrow), h.mesh());
+        assert_eq!(h.size(), (3, 2), "{tool:?} {key:?}");
+        assert_eq!(h.count(Seen::Set), 1, "{tool:?} {key:?}");
+        let edits = h.edits.borrow().clone();
+        assert!(matches!(edits[..], [WarpEdit::Split { split: WarpSplit::Vertical, .. }]), "{tool:?} {key:?}: {edits:?}");
+        assert_eq!(before.edited(&edits[0]), h.mesh(), "{tool:?} {key:?}");
+        h.fixture.key(Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(h.count(Seen::Set), 2, "{tool:?} {key:?}: an arrow in a later frame moves a point");
+    }
+}
+
+/// An arrow and Enter in one frame move the picked point and then split the moved mesh.
+#[trial]
+fn enter_in_the_frame_of_an_arrow_splits_the_moved_mesh() {
+    let before = WarpMesh::identity(RECT, 1, 1);
+    let mut h = harness(before.clone());
+    h.click(h.screen(before.points[0]), Modifiers::NONE);
+    assert_eq!(h.picked.get(), Some(0));
+    h.split.set(Some(WarpSplit::Cross));
+    h.fixture.settle();
+    let sets = h.count(Seen::Set);
+    h.fixture.frame(there_and_back(Key::ArrowRight, Key::Enter)).settle();
+
+    assert_eq!(h.count(Seen::Set), sets + 2);
+    assert_eq!(h.mesh().points[0], before.points[0] + doc_shift(NUDGE, 0.0));
+    assert_eq!(h.size(), (4, 4), "the thirds and the two new lines");
+    let edits = h.edits.borrow().clone();
+    assert!(matches!(edits[..], [WarpEdit::Point { index: 0, .. }, WarpEdit::Split { .. }]), "{edits:?}");
+    assert_eq!(edits.iter().fold(before, |mesh, edit| mesh.edited(edit)), h.mesh());
 }
 
 #[trial]
