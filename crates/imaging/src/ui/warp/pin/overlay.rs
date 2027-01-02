@@ -399,6 +399,10 @@ impl PinWarp<'_> {
             for forward in [true, false] {
                 let _ = cx.intents().take_exact(&Intent::delete(forward, Granularity::Unit));
             }
+            // The app applies the selection before the removal, so it counts the removed pin too.
+            if cx.intents().take_edit() == Some(EditCommand::SelectAll) {
+                self.report.select = Some((0..=pins.len()).collect());
+            }
             return;
         }
         // Focus arriving on a pin by a key or a request selects it. A press selects by its own rule (a Shift-click
