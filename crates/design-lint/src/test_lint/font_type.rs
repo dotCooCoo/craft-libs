@@ -756,10 +756,13 @@ impl Functions<'_> {
         let globs = std::mem::take(&mut scope.globs);
         self.blocks.push(scope);
         let globs: Vec<_> = globs.iter().flat_map(|path| self.paths(path, false)).collect();
+        // The path of another import of the block can start with a name that a glob brings in.
+        if let Some(scope) = self.blocks.last_mut() {
+            scope.globs = globs;
+        }
         let links = self.blocks.last().into_iter().flat_map(|scope| &scope.links);
         let values: Vec<bool> = links.map(|link| self.is_value(&link.path)).collect();
         if let Some(scope) = self.blocks.last_mut() {
-            scope.globs = globs;
             scope.links.iter_mut().zip(values).for_each(|(link, value)| link.value = value);
         }
     }

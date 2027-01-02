@@ -406,3 +406,18 @@ const _: () = {
         pub fn beside_a_renamed_function(font: &skrifa::FontRef) {} // reported
     }
 };
+
+mod toolbox {
+    pub mod tools {
+        pub fn marker() {}
+    }
+}
+
+const _: () = {
+    use crate::toolbox::*;
+    use tools::marker as FontRef;
+
+    impl Face<'_> {
+        pub fn beside_a_function_of_a_glob(font: &FontRef) {} // reported
+    }
+};
