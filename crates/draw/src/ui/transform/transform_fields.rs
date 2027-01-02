@@ -393,9 +393,8 @@ impl Base {
     /// and the value of the linked side that followed it. A value that the app itself changed stays.
     fn restored(&self, conversion: &Conversion, field: TransformField, now: &OpenRow) -> OpenRow {
         let sent = self.sent.0;
-        // The app's first row after a value can also have a change of its own. One that only rounds keeps every corner close.
-        let corners = |row: &OpenRow| row.held.quad.into_iter().chain([row.held.pivot]);
-        let rounded = self.stored.filter(|stored| corners(stored).zip(corners(&sent)).all(|(a, b)| a.distance(b) <= ROUNDED_CORNER));
+        // The app's first row after a value can also have a change of its own.
+        let rounded = self.stored.filter(|stored| self.is_rounded(stored));
         let ours = [Some(sent), rounded];
         if ours.iter().flatten().any(|row| now.is(&row.row())) {
             return self.began;
@@ -412,7 +411,6 @@ impl Base {
         // Each side goes back to its own value.
         let apart = Conversion { linked: false, ..conversion.clone() };
         let shown = |row: &OpenRow, field| conversion.shown_open(row, field);
-        let near = |a: f64, b: f64| (a - b).abs() <= SAME_VALUE * a.abs().max(b.abs()).max(1.0);
         let follower = match field {
             TransformField::W => Some(TransformField::H),
             TransformField::H => Some(TransformField::W),
@@ -421,13 +419,48 @@ impl Base {
         let mut row = *now;
         for field in [Some(field), follower].into_iter().flatten() {
             let (start, held) = (shown(&self.began, field), shown(now, field));
-            let is_left = left.iter().flatten().any(|row| near(shown(row, field), held));
-            if is_left && !near(shown(&row, field), start) {
+            let is_left = left.iter().flatten().any(|row| same_value(shown(row, field), held));
+            if is_left && !same_value(shown(&row, field), start) {
                 row = apart.edit_open(&row, field, start);
             }
         }
         row.open.typed = newer_or_start(&self.began.open.typed, &sent.open.typed, &now.open.typed);
         row
+    }
+
+    /// Whether `stored`, the app's row after the gesture's latest value, differs from that value by rounding alone.
+    ///
+    /// Rounding keeps every corner close. A coordinate that the value left as it was has been stored before, so rounding
+    /// changes it only to bring it to a step of the app, which is a whole unit or a fraction of one and at least twice as
+    /// long as the change. The reference point can follow the corners as they round, but when all of them move with it by the
+    /// same amount and do not all land on such a step, the app moved the box.
+    fn is_rounded(&self, stored: &OpenRow) -> bool {
+        let points = |row: &OpenRow| {
+            let [a, b, c, d] = row.held.quad;
+            [a, b, c, d, row.held.pivot]
+        };
+        let (began, sent, stored) = (points(&self.began), points(&self.sent.0), points(stored));
+        if !sent.iter().zip(&stored).all(|(a, b)| a.distance(*b) <= ROUNDED_CORNER) {
+            return false;
+        }
+        let axes: [fn(Point) -> f64; 2] = [|at| at.x, |at| at.y];
+        axes.into_iter().all(|along| {
+            let (began, sent, stored) = (began.map(along), sent.map(along), stored.map(along));
+            let whole = |at: f64| same_value(at, at.round());
+            // Whether rounding to a step of which `steps` make a unit gives the coordinate.
+            let on_step = |at: usize, steps: f64| whole(stored[at] * steps) && !whole(sent[at] * steps);
+            // The app changed a coordinate that the value left as it was.
+            let changed = |at: usize| same_value(began[at], sent[at]) && !same_value(sent[at], stored[at]);
+            // Whether rounding to one step gives each corner that `counts`.
+            let rounds = |counts: &dyn Fn(usize) -> bool| {
+                let most = (0..4).filter(|at| counts(*at)).map(|at| (stored[at] - sent[at]).abs()).fold(0.0, f64::max);
+                let mut steps = (1..=MOST_STEPS).map(f64::from).take_while(|steps| *steps <= 1.0 || steps * most <= 0.5 + SAME_VALUE);
+                steps.any(|steps| (0..4).all(|at| !counts(at) || on_step(at, steps)))
+            };
+            let by = stored[4] - sent[4];
+            let together = changed(4) && (0..4).all(|at| same_value(sent[at] + by, stored[at]));
+            rounds(&changed) && (!together || rounds(&|_| true))
+        })
     }
 }
 
@@ -1441,8 +1474,16 @@ const STEP_NOISE: f64 = 1e-6;
 /// How far two readings of one value can differ by rounding, as a share of the value and at least of 1.
 const SAME_VALUE: f64 = 1e-9;
 
+/// Whether `a` and `b` are one value, apart from rounding.
+fn same_value(a: f64, b: f64) -> bool {
+    (a - b).abs() <= SAME_VALUE * a.abs().max(b.abs()).max(1.0)
+}
+
 /// How far an app that stores whole document units can put a corner from where a field left it.
 const ROUNDED_CORNER: f64 = 1.0;
+
+/// The most steps of a document unit that an app is taken to round to.
+const MOST_STEPS: u32 = 100;
 
 /// The point that lies in the box `to` where `point` lies in the box `from`. `None` for a box without an area.
 fn carried_point(point: Point, from: [Point; 4], to: [Point; 4]) -> Option<Point> {

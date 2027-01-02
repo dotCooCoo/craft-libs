@@ -1671,15 +1671,7 @@ impl Pass<'_> {
             let mut part = (options.format.clone(), options.quality, options.lossless);
             let edited = &mut edits.format;
             edited.take_in(&part, |start, left, now| {
-                let format = newer_or_start(&start.0, &left.0, &now.0);
-                let mut quality = newer_or_start(&start.1, &left.1, &now.1);
-                // A quality that the app set for the other format is held to the steps of the format from before.
-                if quality != start.1
-                    && let Some(format) = self.formats.iter().find(|known| known.id == format)
-                {
-                    quality = held_quality(format, quality);
-                }
-                (format, quality, newer_or_start(&start.2, &left.2, &now.2))
+                (newer_or_start(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1), newer_or_start(&start.2, &left.2, &now.2))
             });
             let base = options.clone();
             let wrote = edited.land(&picked.events.clone().map(Some), false, &mut part, |part, at| {
@@ -1692,6 +1684,10 @@ impl Pass<'_> {
             });
             if wrote {
                 (options.format, options.quality, options.lossless) = part;
+                // The app can set the quality for the other format, and change the steps of this one, while the list is open.
+                if let Some(format) = self.formats.iter().find(|format| format.id == options.format) {
+                    options.quality = held_quality(format, options.quality);
+                }
             }
         });
         let now = self.formats.iter().position(|format| format.id == options.format).unwrap_or(chosen);

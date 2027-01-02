@@ -1107,54 +1107,86 @@ fn a_value_that_the_app_changes_during_a_field_edit_stays() {
     }
 }
 
-/// A turn that the app makes in the pass in which it takes a typed number stays after Escape.
+/// A turn or a small move that the app makes in the pass in which it takes a typed number stays after Escape and after the
+/// text is deleted.
 #[trial]
-fn a_turn_in_the_pass_of_a_typed_number_stays_after_escape() {
-    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
-    let row = Rc::new(RefCell::new(first));
-    let shown = Rc::clone(&row);
-    let mut linked = true;
-    let turned = Rc::new(RefCell::new(false));
-    let done = Rc::clone(&turned);
-    let mut fixture = Fixture::new(move |ui| {
-        let row = &mut *shown.borrow_mut();
-        let out = TransformFields::new("Transform", Bind::bound(&mut *row), START, Bind::bound(&mut linked)).show(ui);
-        let typed = out.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
-        if typed && !done.replace(true) {
-            row.state = row.state.turned_about_pivot(0.5);
+fn a_change_of_the_app_in_the_pass_of_a_typed_number_stays() {
+    type Change = fn(&BoxState) -> BoxState;
+    let turned: Change = |state| state.turned_about_pivot(0.5);
+    let nudged: Change = |state| state.moved(Vec2::new(0.0, 0.5));
+    let by_one: Change = |state| state.moved(Vec2::new(0.0, 1.0));
+    for (label, app) in [("X position", turned), ("X position", nudged), ("X position", by_one), ("Width", nudged), ("Angle", nudged)] {
+        for end in [Key::Escape, Key::Backspace] {
+            let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+            let row = Rc::new(RefCell::new(first));
+            let shown = Rc::clone(&row);
+            let mut linked = true;
+            let changed = Rc::new(RefCell::new(false));
+            let done = Rc::clone(&changed);
+            let mut fixture = Fixture::new(move |ui| {
+                let row = &mut *shown.borrow_mut();
+                let out = TransformFields::new("Transform", Bind::bound(&mut *row), START, Bind::bound(&mut linked)).show(ui);
+                let typed = out.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
+                if typed && !done.replace(true) {
+                    row.state = app(&row.state);
+                }
+            });
+            fixture.settle();
+            let field = fixture.by_label(label).expect("the fields show the field");
+            fixture.click(&field);
+            // No half of a side of 6 percent ends between two whole numbers, so the small move is no rounding to them.
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("6").settle();
+            let wanted = app(&first.state);
+            let off = || {
+                let left = row.borrow().state;
+                left.quad.iter().zip(&wanted.quad).map(|(a, b)| a.distance(*b)).fold(left.pivot.distance(wanted.pivot), f64::max)
+            };
+            assert!(*changed.borrow() && off() > 1.0, "{label}: the typed number applies and the app changes the box");
+            if end == Key::Backspace {
+                fixture.key(Key::A, Modifiers::COMMAND);
+            }
+            fixture.key(end, Modifiers::NONE).settle();
+            assert!(off() < 1e-6, "{label}, {end:?}: {:?} against {wanted:?}", row.borrow().state);
         }
-    });
-    fixture.settle();
-    let field = fixture.by_label("X position").expect("the fields show X");
-    fixture.click(&field);
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
-    assert!(*turned.borrow(), "the app turns the box");
-    fixture.key(Key::Escape, Modifiers::NONE).settle();
-    let (left, wanted) = (row.borrow().state, first.state.turned_about_pivot(0.5));
-    let off = left.quad.iter().zip(&wanted.quad).map(|(a, b)| a.distance(*b)).fold(left.pivot.distance(wanted.pivot), f64::max);
-    assert!(off < 1e-6, "{left:?} against {wanted:?}");
+    }
 }
 
-/// An app that stores whole units changes each value it is given. Escape still gives the box from before the edit back, with
-/// the side that followed through the link.
+/// An app that stores whole or half units changes the values it is given. Escape still gives the box from before the edit
+/// back, with the side that followed through the link: also when the app takes the reference point from the rounded corners,
+/// and when it rounds only what an edit gives it, a box between whole units included.
 #[trial]
 fn escape_gives_the_box_back_to_an_app_that_rounds_it() {
-    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
-    let row = Rc::new(RefCell::new(first));
-    let shown = Rc::clone(&row);
-    let mut linked = true;
-    let mut fixture = Fixture::new(move |ui| {
-        let row = &mut *shown.borrow_mut();
-        let _ = TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(&mut linked)).show(ui);
-        *row = TransformRow::new(BoxState::new(row.state.quad.map(Point::round), row.state.pivot), row.skew_v);
-    });
-    fixture.settle();
-    let field = fixture.by_label("Width").expect("the fields show Width");
-    fixture.click(&field);
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.3").settle();
-    assert_ne!(row.borrow().state, first.state, "the typed number applies");
-    fixture.key(Key::Escape, Modifiers::NONE).settle();
-    assert_eq!(row.borrow().state, first.state);
+    let whole = BoxState::from_rect(START);
+    let between = whole.moved(Vec2::new(0.0, 0.3));
+    // Half of the height is then 12.5 or 12.25, so both ends of that side round the same way to whole or to half units.
+    for (label, text, steps, start, centered, edits_only) in [
+        ("Width", "33.3", 1.0, whole, false, false),
+        ("Width", "25", 1.0, whole, true, false),
+        ("Width", "24.5", 2.0, whole, true, false),
+        ("X position", "5", 1.0, between, true, true),
+        ("X position", "5", 2.0, between, true, true),
+    ] {
+        let first = TransformRow::new(start, 0.0);
+        let row = Rc::new(RefCell::new(first));
+        let shown = Rc::clone(&row);
+        let mut linked = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let row = &mut *shown.borrow_mut();
+            let out = TransformFields::new("Transform", Bind::bound(&mut *row), START, Bind::bound(&mut linked)).show(ui);
+            if !edits_only || out.events.iter().any(|event| matches!(event, EditEvent::Update { .. })) {
+                let quad = row.state.quad.map(|at| Point::new((at.x * steps).round() / steps, (at.y * steps).round() / steps));
+                let pivot = if centered { quad[0].midpoint(quad[2]) } else { row.state.pivot };
+                *row = TransformRow::new(BoxState::new(quad, pivot), row.skew_v);
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_label(label).expect("the fields show the field");
+        fixture.click(&field);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text).settle();
+        assert_ne!(row.borrow().state, first.state, "{label}, {text}: the typed number applies");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(row.borrow().state, first.state, "{label}, {text}");
+    }
 }
 
 /// Four decimals for millimetres and one for everything else, as a host might ask.

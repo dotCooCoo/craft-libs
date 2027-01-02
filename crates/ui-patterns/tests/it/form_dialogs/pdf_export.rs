@@ -93,7 +93,8 @@ fn escape_in_a_list_of_the_pdf_dialog_keeps_what_the_app_set() {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let shown = Rc::clone(&host);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-        let id = host.borrow_mut().open(HostedPdfExport::new("VectorCraft", settings));
+        // Automation lists `tagged` only for an app that writes tags.
+        let id = host.borrow_mut().open(HostedPdfExport::new("VectorCraft", settings).tagging(true));
         fixture.room(Vec2::new(1400.0, 1000.0)).settle();
         let fields = ["standard", "compatibility", "tagged", "createLayers", "preserveEditing"];
         let held = || fields.map(|field| listed(&host.borrow(), id, field));
