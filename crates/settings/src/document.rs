@@ -357,9 +357,9 @@ fn fitting_list<T: Settings>(defaults: &DocumentMut, recovered: &DocumentMut, do
         place(candidate.as_table_mut(), path, item);
         toml_edit::de::from_document::<T>(candidate).is_ok()
     };
-    // A fixed-length list reads no run shorter than itself, so a run that does not fit is tried again with its entries
-    // repeated.
-    let filled = entries.len().min(LONGEST_ARRAY);
+    // A list of a fixed length reads neither an empty list nor a run shorter than itself, so a run that does not fit is
+    // tried again with its entries repeated.
+    let filled = if fits_item(list_item(item, Vec::new())) { 0 } else { entries.len().min(LONGEST_ARRAY) };
     let fits = |run: &[Value]| {
         fits_item(list_item(item, run.to_vec()))
             || (run.len() < filled && fits_item(list_item(item, run.iter().cycle().take(filled).cloned().collect())))

@@ -80,7 +80,7 @@ impl Notices {
             request_repaint_after(ctx, WAITING_CHECK_SECONDS);
         }
         for note in unshown.into_iter().take(room) {
-            self.posted.push((toast::post(ctx, &window, Toast::new(note.as_str())), note.clone()));
+            self.posted.push((toast::post(ctx, &window, Toast::new(note.clone())), note.clone()));
         }
     }
 
