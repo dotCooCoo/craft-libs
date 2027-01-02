@@ -1736,12 +1736,13 @@ impl FontsPanel {
             let family = self.index().and_then(|index| index.families().get(pending.family()).cloned());
             if let Some(family) = family {
                 let file = if let Pending::InstallFile(_, path) = &pending { Some(path.as_str()) } else { None };
+                let names = self.installs.new_names(&family, file, &self.installer.replaced_files(&family));
                 // An install that hasn't ended isn't in `installs` yet.
-                if let Some(other) = self.installing_same_name(&family, file) {
+                if let Some(other) = self.installing_same_name(&family, &names) {
                     self.same_name = Some((SameName::Busy(pending, other, Kind::Install), injected));
                     return;
                 }
-                if let Some(clash) = self.installs.clash(&family, file) {
+                if let Some(clash) = self.installs.clash(&family, &names) {
                     let question = match clash {
                         Clash::Outside => SameName::Outside(pending),
                         Clash::Store(others) => match self.jobs.installing_any(&others) {
@@ -1800,11 +1801,10 @@ impl FontsPanel {
         self.consent(host, Pending::Replace(Box::new(install), removals), injected || self.injected || automation_command);
     }
 
-    /// The family of another source whose install hasn't ended and that has the name of `family`, or adds a PostScript
-    /// name that `family`, or only its file at the index path `file`, adds too.
-    fn installing_same_name(&self, family: &Family, file: Option<&str>) -> Option<StoreKey> {
-        let names = self.installs.new_names(family, file);
-        let job = self.jobs.installing_elsewhere(&family.source, &family.family).or_else(|| self.jobs.installing_names(&family.source, &names))?;
+    /// The family of another source whose install hasn't ended and that has the name of `family` or adds one of the
+    /// PostScript names `names`.
+    fn installing_same_name(&self, family: &Family, names: &[&String]) -> Option<StoreKey> {
+        let job = self.jobs.installing_elsewhere(&family.source, &family.family).or_else(|| self.jobs.installing_names(&family.source, names))?;
         Some(StoreKey { source: job.source.clone(), family: job.family.clone() })
     }
 

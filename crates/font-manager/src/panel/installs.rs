@@ -179,30 +179,40 @@ impl Installs {
 
     /// The PostScript names that installing `family`, or only its file at the index path `file`, adds to the store: those
     /// of the files that its folder lacks, and of a file there when the index gives it none of the names of its installed
-    /// faces, as an update replaces that file.
-    pub(crate) fn new_names<'a>(&self, family: &'a Family, file: Option<&str>) -> Vec<&'a String> {
+    /// faces, as an update replaces that file. Of another file in `replaced` ([`Installer::replaced_files`]), those that
+    /// neither its installed version nor an installed face of the family has.
+    ///
+    /// [`Installer::replaced_files`]: crate::store::Installer::replaced_files
+    pub(crate) fn new_names<'a>(&self, family: &'a Family, file: Option<&str>, replaced: &[(String, Vec<String>)]) -> Vec<&'a String> {
         let own = self.own.get(&lower(&family.source, &family.family)).map(Vec::as_slice).unwrap_or_default();
         let here = |f: &FontFile| {
             let mut faces = own.iter().filter(|face| face.path.as_deref().and_then(Path::file_name).is_some_and(|name| name == f.file_name()));
             // The index can name instances that the catalog doesn't, so a face without a name leaves the file as it is.
             faces.any(|face| f.postscript.is_empty() || face.postscript_name.as_ref().is_none_or(|ps| f.postscript.contains(ps)))
         };
-        let to_install = family.files.iter().filter(|f| file.is_none_or(|path| f.path == path) && !here(f));
-        to_install.flat_map(|f| f.postscript.iter()).collect()
+        let mut names: Vec<&String> = Vec::new();
+        for f in family.files.iter().filter(|f| file.is_none_or(|path| f.path == path)) {
+            if !here(f) {
+                names.extend(&f.postscript);
+            } else if let Some((_, had)) = replaced.iter().find(|(path, _)| *path == f.path) {
+                let held = |ps: &String| had.contains(ps) || own.iter().any(|face| face.postscript_name.as_ref() == Some(ps));
+                names.extend(f.postscript.iter().filter(|ps| !held(ps)));
+            }
+        }
+        names
     }
 
-    /// What installing `family`, or only its file at the index path `file`, would put beside: fonts outside the store
-    /// first, as nothing can replace them, then other sources' store families with its name or one of its
-    /// [`Installs::new_names`]. A family with store faces of its own has its name already, so only those names count.
-    pub(crate) fn clash(&self, family: &Family, file: Option<&str>) -> Option<Clash> {
+    /// What installing `family` would put beside, when that adds the PostScript names `names` ([`Installs::new_names`]):
+    /// fonts outside the store first, as nothing can replace them, then other sources' store families with its name or
+    /// one of `names`. A family with store faces of its own has its name already, so only `names` count.
+    pub(crate) fn clash(&self, family: &Family, names: &[&String]) -> Option<Clash> {
         let has_own = self.own.contains_key(&lower(&family.source, &family.family));
-        let names = self.new_names(family, file);
         let name_outside = !has_own && self.outside.contains_key(&family.family.to_lowercase());
         if name_outside || names.iter().any(|ps| self.outside_postscript.contains(*ps)) {
             return Some(Clash::Outside);
         }
         let mut others = if has_own { Vec::new() } else { self.others(&family.source, &family.family) };
-        for key in names.into_iter().filter_map(|ps| self.postscript.get(ps)).flatten() {
+        for key in names.iter().filter_map(|ps| self.postscript.get(*ps)).flatten() {
             if key.source != family.source && !others.contains(key) {
                 others.push(key.clone());
             }
