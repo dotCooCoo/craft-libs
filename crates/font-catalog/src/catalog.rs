@@ -13,7 +13,7 @@ use crate::confined::{Confinement, FoundIn, is_refused, open_font};
 use crate::env::is_store_working_folder;
 use crate::recent::{self, Compared, FolderStamp, MAX_CONTENTS, Recent};
 use crate::saved::{self, SavedList};
-use crate::scan::{self, Face, FaceInfo, IndexedStamp, Rewritten, Source, norm, style_italic, style_weight, style_width};
+use crate::scan::{self, Face, FaceInfo, IndexedStamp, ReadFrom, Source, norm, style_italic, style_weight, style_width};
 use crate::watch::{self, Notice, Watch, WatchedFolders};
 use crate::work::{Work, Working};
 use crate::{FaceData, FontEnv, Os, font_dirs, font_store_dir};
@@ -341,7 +341,7 @@ impl Index {
             .iter()
             .map(|f| &f.info)
             .chain(self.versions.values().flatten())
-            .any(|info| info == face && info.indexed_stamp.for_fallback() == Some(expected) && info.rewritten.0 == face.rewritten.0)
+            .any(|info| info == face && info.indexed_stamp.for_fallback() == Some(expected) && info.read_from.contents == face.read_from.contents)
             .then_some(expected)
     }
 
@@ -1051,11 +1051,9 @@ fn refresh_added_files(added: &mut Added) -> bool {
             continue;
         }
         stamp.record_parse(path, &mut new);
-        if rewritten {
-            let contents = Rewritten(recent.map_or_else(contents, |recent| recent.holds));
-            for face in &mut new {
-                face.info.rewritten = contents;
-            }
+        let held = if rewritten { recent.map_or_else(contents, |recent| recent.holds) } else { recent.and_then(|recent| recent.holds) };
+        for face in &mut new {
+            face.info.read_from = ReadFrom { contents: held, rewritten };
         }
         // Each time the file was added keeps its own count; counts that don't add up to its faces are taken as one.
         let old = if file.copies.iter().sum::<usize>() == had { file.copies } else { vec![had] };
@@ -1931,7 +1929,7 @@ impl Catalog {
     /// [`Catalog::load_within`] of each of `faces`, in their order. The resource fork of a Mac suitcase font is opened and
     /// read once for all its faces in `faces`, where loading them one by one opens it and reads its list of fonts for
     /// each, and named instances of one of its fonts share their bytes. When that one read fails, each of those faces
-    /// gets its error.
+    /// gets its error. Any other file is looked at once for all its faces that one scan read.
     /// `max` is the limit for each file, not for all of them together.
     pub fn load_faces_within(&self, faces: &[FaceInfo], max: u64) -> Vec<Result<FontData, FontFileError>> {
         fn file_of(face: &FaceInfo) -> Option<(&Path, Option<&Confinement>)> {
@@ -1945,6 +1943,8 @@ impl Catalog {
         }
         // Each file's fonts when it is a suitcase, else `None`.
         let mut suitcases = HashMap::new();
+        // The bytes of each other file, by the version of it that the faces are of.
+        let mut loaded: HashMap<_, Arc<[u8]>> = HashMap::new();
         let read = |path: &Path, confinement: Option<&Confinement>, indexes: &HashSet<u32>| {
             if !crate::suitcase::check_suitcase(path)? {
                 return Ok(None);
@@ -1962,7 +1962,14 @@ impl Catalog {
                         let bytes = Arc::clone(fonts.get(&face.index).ok_or(FontFileError::NotAFont)?);
                         Ok(FontData { bytes, index: 0 })
                     }
-                    Ok(None) => self.load_from_file(file.0, face, max),
+                    Ok(None) => match loaded.entry((file, face.file_revision())) {
+                        Entry::Occupied(bytes) => Ok(FontData { bytes: Arc::clone(bytes.get()), index: face.index }),
+                        Entry::Vacant(place) => {
+                            let data = self.load_from_file(file.0, face, max)?;
+                            place.insert(Arc::clone(&data.bytes));
+                            Ok(data)
+                        }
+                    },
                     Err(error) => Err(error.again()),
                 }
             })
@@ -2011,8 +2018,9 @@ impl Catalog {
             let HeldBytes { bytes, stamp, .. } = held.as_ref()?;
             let bytes = bytes.upgrade()?;
             let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
-            // Of a file saved again with the same size and time, the face tells which bytes it was indexed from.
-            let indexed = |bytes: &Arc<[u8]>| face.rewritten.0.is_none_or(|contents| contents == recent::contents_of(bytes));
+            // Of a file that had just been saved, the face tells which bytes it was indexed from: others can have the same
+            // size and time.
+            let indexed = |bytes: &Arc<[u8]>| face.read_from.contents.is_none_or(|contents| contents == recent::contents_of(bytes));
             (index.file_stamp(face) == Some(stamp.hash()) && indexed(&bytes)).then_some(bytes)
         };
         let started = saved::now();
@@ -2194,6 +2202,9 @@ impl Catalog {
             return Err(FontFileError::NotAFont);
         }
         stamp.record_parse(path, &mut faces);
+        for face in &mut faces {
+            face.info.read_from = ReadFrom { contents: recent.and_then(|recent| recent.holds), rewritten: false };
+        }
         let mut added = lock(&self.added);
         if added.faces.len() - added.static_faces + faces.len() > limits.max_added_faces {
             return Err(FontFileError::TooManyFaces { max: limits.max_added_faces });
@@ -2901,9 +2912,14 @@ impl Walk {
                         Ok(scan::FileFaces { mut faces, opened, failed }) => {
                             stamp.record_parse(path, &mut faces);
                             // Also of faces read again for another reason, so that they stay the same version.
-                            let earlier = of_same_stamp.and_then(|c| c.faces.first()).and_then(|face| face.info.rewritten.0);
+                            let earlier = of_same_stamp.and_then(|c| c.faces.first()).map(|face| face.info.read_from);
+                            let held = ReadFrom { contents: recent.and_then(|recent| recent.holds), rewritten: false };
+                            let read_from = match others {
+                                Some(_) => ReadFrom { contents: others, rewritten: true },
+                                None => earlier.filter(|earlier| earlier.contents.is_some()).unwrap_or(held),
+                            };
                             for face in &mut faces {
-                                face.info.rewritten = Rewritten(others.or(earlier));
+                                face.info.read_from = read_from;
                             }
                             Faces::Read { faces, from: opened, whole: failed.is_none() }
                         }

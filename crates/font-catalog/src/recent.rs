@@ -67,7 +67,8 @@ pub(crate) struct Compared {
     pub(crate) recent: Option<Recent>,
     /// What the next scan compares the file with: the last bytes that could be read, as the faces are still theirs.
     pub(crate) known: Option<Recent>,
-    /// The digest of the file's bytes, when they are others than the last scan read.
+    /// The digest of the file's bytes, when they are others than the last scan read, or can be since that scan couldn't
+    /// read them all.
     pub(crate) others: Option<u64>,
 }
 
@@ -76,12 +77,10 @@ impl Compared {
     /// of [`Recent::of`].
     pub(crate) fn with(known: Option<Recent>, modified: Option<SystemTime>, start: i128, read: impl Fn() -> Option<u64>) -> Self {
         let recent = Recent::of(modified, start, &read);
-        let Some((last, held)) = known.and_then(|last| Some((last, last.holds?))) else {
-            return Self { recent, known: recent, others: None };
-        };
+        let Some(last) = known else { return Self { recent, known: recent, others: None } };
         let now = recent.unwrap_or_else(|| Recent::now(&read));
         match now.holds {
-            Some(digest) => Self { recent, known: recent, others: Some(digest).filter(|digest| *digest != held) },
+            Some(_) => Self { recent, known: recent, others: now.holds.filter(|_| now.holds != last.holds) },
             // It can't be read for the moment. The change checks notice when it can be.
             None => Self { recent: Some(now), known: Some(last), others: None },
         }
@@ -150,6 +149,8 @@ fn names(dir: &Path, go_on: &dyn Fn() -> bool) -> Option<u64> {
 /// outside `confinement`. It is read in parts, so a large file takes no more memory, and no further than `most` bytes or
 /// [`MAX_CONTENTS`].
 pub(crate) fn contents(path: &Path, confinement: Option<&Confinement>, most: u64) -> Option<u64> {
+    #[cfg(test)]
+    tests::COMPARED.set(tests::COMPARED.get() + 1);
     let suitcase = crate::suitcase::is_suitcase(path);
     let file = if suitcase { crate::suitcase::open_fork(path, confinement).ok()? } else { open_font(path, confinement).ok()? };
     let mut file = file.take(most.min(MAX_CONTENTS));

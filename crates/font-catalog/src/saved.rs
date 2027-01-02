@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use crate::confined::FoundIn;
-use crate::scan::{Face, FaceInfo, IndexedStamp, Keys, LocalizedName, Outlines, Rewritten, Source};
+use crate::scan::{Face, FaceInfo, IndexedStamp, Keys, LocalizedName, Outlines, ReadFrom, Source};
 
 /// The list's name in the folder the app gives.
 pub(crate) const LIST_FILE: &str = "craft-font-list.bin";
@@ -525,7 +525,7 @@ impl Writer {
             source: _,
             blob: _,
             indexed_stamp: _,
-            rewritten: _,
+            read_from: _,
             hidden: _,
             found_in: _,
         } = info;
@@ -687,7 +687,7 @@ impl<'a> Reader<'a> {
             source: Source::System,
             blob: None,
             indexed_stamp: IndexedStamp::default(),
-            rewritten: Rewritten::default(),
+            read_from: ReadFrom::default(),
             hidden: false,
             found_in: FoundIn::default(),
         };

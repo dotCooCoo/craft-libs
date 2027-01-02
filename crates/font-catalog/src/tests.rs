@@ -596,11 +596,14 @@ fn installed_and_removed_fonts_are_seen_without_a_restart() {
     let _watch = cat.watch(Duration::from_millis(20), move |c| {
         let _ = tx.send((c.family("New Face"), c.family("Later")));
     });
-    write(&root.join("usr/share/fonts/test/new/NewFace.otf"), font(&spec("New Face", "Regular", 400)));
+    // Each font is moved into place whole: the watch can report a folder before its font is written.
+    write(&root.join("made/new/NewFace.otf"), font(&spec("New Face", "Regular", 400)));
+    std::fs::rename(root.join("made/new"), root.join("usr/share/fonts/test/new")).unwrap();
     assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (Some("New Face".into()), None));
     assert!(cat.generation() > generation);
     // A font store install, then a removal.
-    write(&root.join("home/.local/share/craft-fonts/Later.ttf"), font(&spec("Later", "Regular", 400)));
+    write(&root.join("made/Later.ttf"), font(&spec("Later", "Regular", 400)));
+    std::fs::rename(root.join("made/Later.ttf"), root.join("home/.local/share/craft-fonts/Later.ttf")).unwrap();
     assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (Some("New Face".into()), Some("Later".into())));
     assert_eq!(cat.styles("Later")[0].source, Source::Store);
     std::fs::remove_file(root.join("usr/share/fonts/test/new/NewFace.otf")).unwrap();
@@ -1283,6 +1286,8 @@ fn added_font_files_read_again_share_the_added_face_limit() {
 fn a_file_read_again_for_room_that_keeps_its_faces_still_counts_them() {
     let root = temp("in-place-added-retry");
     let _remove = RemoveOnDrop(root.clone());
+    // An hour after the files were written, so that their sizes and times alone tell whether they changed.
+    crate::saved::AHEAD.set(3_600_000_000_000);
     let faces = |family, fs_type, instances: Vec<(&'static str, f64)>| font(&Spec { fs_type, instances, ..spec(family, "Regular", 400) });
     let (a, b, c) = (root.join("elsewhere/A.ttf"), root.join("elsewhere/B.ttf"), root.join("elsewhere/C.ttf"));
     write(&a, faces("Alpha Sans", 0, vec![("Bold", 700.0)]));

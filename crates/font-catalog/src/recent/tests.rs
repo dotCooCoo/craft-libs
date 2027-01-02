@@ -3,11 +3,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::tests::{RemoveOnDrop, font, linux_env, spec, temp, write};
+use crate::tests::{RemoveOnDrop, collection, font, linux_env, spec, temp, write};
 use crate::{Catalog, FontEnv, FontFileError, Limits, Source};
 
 /// Longer than any file system's step, in nanoseconds.
 const HOUR: i128 = 3_600_000_000_000;
+
+thread_local! {
+    /// How many times this thread has read a file to compare it.
+    pub(crate) static COMPARED: Cell<usize> = const { Cell::new(0) };
+}
 
 /// Opens the file or folder at `path` to set its times.
 fn open_for_times(path: &Path) -> std::fs::File {
@@ -168,12 +173,13 @@ fn bytes_held_from_before_a_save_do_not_stand_in_for_a_file_that_is_gone() {
     assert!(Arc::ptr_eq(&old.bytes, &cat.load_within(&old_face, max).unwrap().bytes));
     assert!(matches!(cat.load_within(&old_face, max - 1), Err(FontFileError::TooLarge { .. })), "the file is not read past the limit");
 
+    let gone = |face| matches!(cat.load(face), Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound);
     in_the_same_step(&file, || write(&file, font(&spec("Held", "Regular", 350))));
     cat.rescan();
     let face = cat.styles("Held")[0].clone();
     let (data, time) = (std::fs::read(&file).unwrap(), modified(&file).unwrap());
     std::fs::remove_file(&file).unwrap();
-    assert!(matches!(cat.load(&face), Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound));
+    assert!(gone(&face), "only the bytes from before the save are held");
 
     // Those read since do.
     write(&file, &data);
@@ -181,6 +187,34 @@ fn bytes_held_from_before_a_save_do_not_stand_in_for_a_file_that_is_gone() {
     let new = cat.load(&face).unwrap();
     std::fs::remove_file(&file).unwrap();
     assert!(Arc::ptr_eq(&new.bytes, &cat.load(&face).unwrap().bytes));
+
+    // Nor do bytes from after a save that no scan has seen.
+    write(&file, font(&spec("Held", "Regular", 300)));
+    set_time(&file, time);
+    let unseen = cat.load(&face).unwrap();
+    assert_ne!(unseen.bytes, new.bytes);
+    std::fs::remove_file(&file).unwrap();
+    assert!(gone(&face));
+}
+
+/// Loading a family asks for all its faces at once. The bytes are compared with the file only once then.
+#[test]
+fn the_faces_of_a_collection_saved_just_now_share_one_look_at_their_file() {
+    stop_clock();
+    let root = temp("recent-collection");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("usr/share/fonts/Both.ttc");
+    write(&file, collection(&[font(&spec("Both", "Regular", 400)), font(&spec("Both", "Bold", 700))]));
+    let cat = plain(&root);
+    cat.rescan();
+    let faces = cat.styles("Both");
+    let load = || cat.load_faces_within(&faces, u64::MAX).into_iter().map(Result::unwrap).collect::<Vec<_>>();
+    let held = load();
+    assert_eq!(held.iter().map(|data| data.index).collect::<Vec<_>>(), [0, 1]);
+    COMPARED.set(0);
+    let again = load();
+    assert_eq!(COMPARED.get(), 1);
+    assert!(again.iter().all(|data| Arc::ptr_eq(&data.bytes, &held[0].bytes)) && again.len() == 2);
 }
 
 /// Another program can keep a file from being read for a moment.
@@ -204,6 +238,11 @@ fn a_file_that_cannot_be_read_for_a_moment_is_still_compared_with_its_last_bytes
             assert_eq!(again.recent.and_then(|recent| recent.holds), noted, "nothing is noted once the time tells a change");
             assert_eq!(again.known.and_then(|known| known.holds), noted);
         }
+
+        // The faces of a file whose bytes could never all be read can be those of any bytes.
+        let never = with(with(None, 0, None).known, ahead, None);
+        assert_eq!((never.others, never.known.map(|known| known.holds)), (None, Some(None)));
+        assert_eq!(with(never.known, ahead, Some(1)).others, Some(1));
     }
 }
 
