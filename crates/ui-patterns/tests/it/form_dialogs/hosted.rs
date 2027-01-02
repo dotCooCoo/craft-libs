@@ -1263,6 +1263,8 @@ fn a_size_that_automation_sets_during_an_edit_of_the_resolution_keeps_its_length
         let number = |key: &str| open_fields(&host)[key].as_f64().unwrap_or(f64::NAN);
         assert!((number("width") - 1.0).abs() < 1e-9 && (number("resolution") - 100.0).abs() < 1e-9, "{case}: the start");
         type_over(&mut fixture, label, typed);
+        let shown = number(&label.to_lowercase());
+        assert!((shown - typed.parse::<f64>().expect("a number")).abs() < 1e-9, "{case}: the typed number applies: {shown}");
         set_open_field(&mut fixture, &host, field, json!(value));
         assert!((number(field) - value).abs() < 1e-9, "{case}: the number of automation applies");
         leave_empty(&mut fixture);
