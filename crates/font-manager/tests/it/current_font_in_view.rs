@@ -119,3 +119,19 @@ fn a_search_in_the_opened_list_shows_its_first_result() {
         }
     }
 }
+
+/// A text the search ignores as a whole, a combining accent or a zero-width space on its own, filters no rows: the list
+/// stays where it is, with the current font highlighted.
+#[trial]
+fn a_text_that_searches_for_nothing_leaves_the_list_on_the_current_font() {
+    let highlighted = |fx: &Fixture| fx.by_label("Plain 30").is_some_and(|row| fx.tree().selected_of(row.node).unwrap_or(false));
+    for typed in ["\u{301}", "\u{200B}"] {
+        let mut fx = opened("Plain 30", FontPreviewSize::None, Vec2::new(1440.0, 900.0), false);
+        let before = top_row(&mut fx);
+        assert_ne!(before.1, "Plain 02", "the list opens further down");
+        assert!(highlighted(&fx), "the list opens with the current font highlighted");
+        fx.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        assert_eq!(top_row(&mut fx), before, "{typed:?}: the list stays where it opened");
+        assert!(highlighted(&fx), "{typed:?}: the current font stays highlighted");
+    }
+}

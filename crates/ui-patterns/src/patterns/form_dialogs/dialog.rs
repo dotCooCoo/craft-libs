@@ -1177,15 +1177,50 @@ struct PresetMemory {
     applied: AppliedPreset,
 }
 
-/// The preset the user or automation applied last: its name and saved values. Several presets can round to the same
+/// The preset the user or automation applied last, or stored last with Save as New: its name and saved values. Several presets can round to the same
 /// values, so the values alone don't say which one Rename and Delete are for.
 #[derive(Clone, Default)]
 pub(crate) struct AppliedPreset {
     /// The name and saved values of the preset applied last.
     applied: Option<(String, DialogFields)>,
-    /// The names the catalog held when Save as New asked the host for a new preset. The applied preset stays current
-    /// until the catalog holds another name, since the host may refuse the save and leave the catalog as it was.
-    saving: Option<Vec<String>>,
+    /// The Save as New the host was asked for. The applied preset stays current until the catalog holds the new one,
+    /// since the host may refuse the save and leave the catalog as it was.
+    saving: Option<AskedSave>,
+}
+
+/// A Save as New that the host has not stored yet.
+#[derive(Clone)]
+struct AskedSave {
+    /// The name asked for. The host may store the preset under another one.
+    name: String,
+    /// The values the new preset is made of.
+    held: DialogFields,
+    /// The names and saved values of the catalog when the host was asked.
+    before: Vec<(String, DialogFields)>,
+}
+
+impl AskedSave {
+    /// The new preset in `presets`: the one under the name asked for, when its saved values are the held ones at the
+    /// decimals of the rows of `params`. Else the only one under another new name that has exactly the held values and is
+    /// no rename, which is a preset with the values of one that is gone from the catalog.
+    fn stored_in<'p>(&self, params: &[Param], presets: &'p [(String, DialogFields)]) -> Option<&'p (String, DialogFields)> {
+        let listed = |catalog: &[(String, DialogFields)], name: &str| catalog.iter().any(|(held, _)| held == name);
+        let made_of_held = |saved: &DialogFields| {
+            saved
+                .iter()
+                .all(|(key, value)| self.held.get(key).is_some_and(|held| stored_value(params, key, held).same_as(&stored_value(params, key, value))))
+        };
+        let renamed = |saved: &DialogFields| self.before.iter().any(|(name, values)| values == saved && !listed(presets, name));
+        // The values first: few presets have them, and each name is looked up in the whole catalog.
+        let new = |(name, saved): &(String, DialogFields)| made_of_held(saved) && !listed(&self.before, name);
+        let asked_for = presets.iter().find(|preset| preset.0 == self.name && new(preset));
+        asked_for.or_else(|| {
+            let exact = |saved: &DialogFields| holds_every(&self.held, saved.iter().map(|(key, value)| (key, value.clone())));
+            let mut matches = presets.iter().filter(|preset| new(preset) && exact(&preset.1) && !renamed(&preset.1));
+            let candidate = matches.next()?;
+            matches.next().is_none().then_some(candidate)
+        })
+    }
 }
 
 impl AppliedPreset {
@@ -1193,22 +1228,20 @@ impl AppliedPreset {
         Self { applied: Some((name.to_owned(), saved.clone())), saving: None }
     }
 
-    /// Notes that the host was asked to store a new preset made of the held values.
-    fn save_asked(&mut self, presets: &[(String, DialogFields)]) {
-        if self.applied.is_some() {
-            self.saving = Some(presets.iter().map(|(name, _)| name.clone()).collect());
-        }
+    /// Notes that the host was asked to store a new preset `name` made of the `held` values.
+    fn save_asked(&mut self, name: &str, held: &DialogFields, presets: &[(String, DialogFields)]) {
+        self.saving = Some(AskedSave { name: name.to_owned(), held: held.clone(), before: presets.to_vec() });
     }
 
-    /// Whether the catalog holds a preset the host stored since the save was asked, which is made of the held values.
-    fn superseded(&self, presets: &[(String, DialogFields)]) -> bool {
-        self.saving.as_ref().is_some_and(|before| presets.iter().any(|(name, _)| !before.contains(name)))
+    /// The new preset the host was asked for, once the catalog `presets` holds it.
+    fn stored<'p>(&self, params: &[Param], presets: &'p [(String, DialogFields)]) -> Option<&'p (String, DialogFields)> {
+        self.saving.as_ref().and_then(|asked| asked.stored_in(params, presets))
     }
 
-    /// Forgets the applied preset once the host has stored the new one.
-    fn settle(&mut self, presets: &[(String, DialogFields)]) {
-        if self.superseded(presets) {
-            *self = Self::default();
+    /// Puts the new preset in place of the applied one once the host has stored it.
+    fn settle(&mut self, params: &[Param], presets: &[(String, DialogFields)]) {
+        if let Some((name, saved)) = self.stored(params, presets) {
+            *self = Self::of(name, saved);
         }
     }
 }
@@ -1255,7 +1288,7 @@ fn show_presets(
     memory: &mut PresetMemory,
 ) {
     let PresetMemory { rename_clash, applied } = memory;
-    applied.settle(presets.values);
+    applied.settle(params, presets.values);
     let current = current_preset(params, presets.values, values, applied).cloned();
     #[derive(crate::contract::MemoProps)]
     struct Listed<'a> {
@@ -1291,11 +1324,11 @@ fn show_presets(
                     *applied = apply_preset(params, &name, preset, values);
                 }
             }
-            event @ NamedPresetEvent::Create { .. } => {
+            NamedPresetEvent::Create { name } => {
                 // The new preset is made of these values, so the one applied before stops being the current one once
                 // the host has stored it; a refused save leaves it current.
-                applied.save_asked(presets.values);
-                events.push(event);
+                applied.save_asked(&name, values, presets.values);
+                events.push(NamedPresetEvent::Create { name });
             }
             event @ (NamedPresetEvent::Rename { .. } | NamedPresetEvent::Delete(_)) => {
                 // A catalog change after this is the host's rename or delete, not a stored new preset.
@@ -1333,13 +1366,13 @@ fn show_presets(
 /// The current preset of `values`. While they hold the `applied` one as it applies, it is that one, under a new name
 /// too; once it is gone, only a preset whose saved values they hold. Else it is one whose saved values they hold, else
 /// the one they hold once its numbers are stored at their rows' decimals, as applying it stores them; none when presets
-/// with different saved values all do. A Save as New does not end the applied one: it does once the catalog holds a new
-/// preset, as the host may refuse the save.
+/// with different saved values all do. A Save as New does not end the applied one: the new preset takes its place once the
+/// catalog holds it with the values it was made of, as the host may refuse the save.
 fn current_preset<'v>(params: &[Param], presets: &'v [(String, DialogFields)], values: &DialogFields, applied: &AppliedPreset) -> Option<&'v String> {
     let as_saved = |preset: &DialogFields| holds_every(values, preset.iter().map(|(key, value)| (key, value.clone())));
     let as_applied = |preset: &DialogFields| holds_every(values, preset_values(params, preset));
     let exact = || presets.iter().find(|(_, preset)| as_saved(preset));
-    let held = applied.applied.as_ref().filter(|_| !applied.superseded(presets));
+    let held = applied.stored(params, presets).or(applied.applied.as_ref());
     if let Some((name, saved)) = held.filter(|(_, saved)| as_applied(saved)) {
         let named = presets.iter().find(|(preset, held)| preset == name && as_applied(held));
         let found = named.or_else(|| presets.iter().find(|(_, preset)| preset == saved)).or_else(exact);
@@ -2565,8 +2598,10 @@ impl HostedParamDialog {
     }
 
     /// Sets the named presets the dialog's presets row lists (`ParamDialog::presets`): the rows, the values each
-    /// applies and the built-in names, which `check_name` refuses.
+    /// applies and the built-in names, which `check_name` refuses. Each catalog counts, also one that another replaces
+    /// before the dialog is drawn: a preset stored by Save as New ends the one applied before it.
     pub fn set_presets(&mut self, rows: Vec<PresetRow<String>>, values: Vec<(String, DialogFields)>, built_in: Vec<String>) {
+        self.applied_preset.settle(&self.preset_rows, &values);
         self.presets = Some(HeldPresets { rows, values, built_in });
     }
 

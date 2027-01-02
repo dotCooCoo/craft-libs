@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, NavMove, PointerButton, Preview, Selection, SizeHint};
 use craft_font_catalog::{Catalog, FaceInfo};
+use craft_i18n::matcher::Matcher;
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Radio, RadioGroup};
@@ -341,7 +342,7 @@ fn dividers(at: usize, recents: usize, grouped: usize, emoji: usize, layout: &La
 
 /// The style a pick of `family`'s row reports: a style row's own `style`. A family row reports the family's first
 /// listed style, the first row under its chevron, as the reference applications do, except for Enter or Tab on a
-/// non-empty typed query (`drafting`, and the list's activation was not a click on a row: `row_clicked`): that commits
+/// typed query that filters the list (`drafting`, and the list's activation was not a click on a row: `row_clicked`): that commits
 /// a typed name, which picks the family alone, as a name typed without the list does.
 fn row_style(catalog: &Catalog, drafting: bool, row_clicked: bool, family: &str, style: Option<&str>) -> Option<String> {
     if let Some(style) = style {
@@ -1572,7 +1573,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let (found, comparable, information_loading) =
         if open { ui_list(catalog, &infos, &listing, &language, cx) } else { closed_list(catalog, &infos, &listing, &language, cx) };
     let style_search = found.styles.is_some();
-    let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len(), script: FontScript::of_language(&language_code) };
+    // A text that folds to nothing, such as a lone combining accent, filters no rows, so the list stays as without one.
+    let searching = !Matcher::new(&folder, &query).is_empty();
+    let layout = Layout { sections: plain && !searching, actions: actions.len(), script: FontScript::of_language(&language_code) };
     let shown_host = host_rows(picker.host, &query, &folder);
     // The sections at the top, the recents, the language's group and the emoji families, show when the list opens, unless
     // the current row lies further down.
@@ -1727,7 +1730,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 let height = list_size.height_beside(room_height, sample_size.row, beside, slots.len());
                 // An opened list brings the current row into view until its height stands: the first passes can still
                 // change it. A search ends that, so clearing the query later moves nothing.
-                current_shown |= open && !query.trim().is_empty();
+                current_shown |= open && searching;
                 let brings_current = open && !sizing && !current_shown;
                 if brings_current {
                     current_shown = (height - list_height).abs() < 0.5;
@@ -1736,7 +1739,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         craft_ui::runtime::frame::request_repaint(ui.ctx());
                     }
                 }
-                let searched = (open && !query.trim().is_empty()).then_some(stamp);
+                let searched = (open && searching).then_some(stamp);
                 let moved_off = || {
                     let source = Slots { slots: &slots, style_search, row: sample_size.row, opens: !similar_view };
                     // The page the list's navigation takes: the whole rows that fit its height, less one.
@@ -1765,8 +1768,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     // The library list keeps the disclosure column on every row, so names stay put while a query
                     // narrows the list; the plain list and the similar view have no styles to open.
                     let leaves = if plain || similar_view { TreeLeaves::Compact } else { TreeLeaves::Aligned };
-                    let selection =
-                        current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, |at| Selection::single(slots[at].key()));
+                    let selection = current.filter(|_| !searching).map_or_else(Selection::default, |at| Selection::single(slots[at].key()));
                     let mut no_lead: Option<SlotKey> = None;
                     let mut family_rows = family_list(name.clone(), enters_results, &mut no_lead);
                     if let Some(key) = revealed.clone() {
@@ -1969,10 +1971,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             });
             typed == folder.key(family) || shown.is_some_and(|shown| typed == folder.key(shown))
         };
-        // A query typed and deleted again is no typed name: the family row is a row pick.
+        // A query typed and deleted again, or one that searches for nothing, is no typed name: the family row is a row pick.
         // A click on a row, by pointer or by an assistive technology, is a row pick, whatever the query holds. A button
         // held elsewhere (in the field) activates no row, so Enter there still commits a typed name.
-        let drafts_name = drafting && !query.trim().is_empty();
+        let drafts_name = drafting && searching;
         picker.picked_style = if typed_family { None } else { row_style(catalog, drafts_name, row_clicked, family, style) };
         let by_name = typed_family || (style.is_none() && drafts_name && !row_clicked);
         picker.picked_by = Some(if by_name { FontPick::Typed } else { FontPick::Row });

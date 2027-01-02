@@ -130,6 +130,20 @@ fn typing_after_an_arrow_starts_the_search_over() {
     assert_eq!(seen.borrow().picked_by, [Some(FontPick::Row)]);
 }
 
+/// A text the search ignores as a whole, such as a combining accent on its own, is no typed name: Enter picks the row with
+/// its style, as in the list without a query.
+#[trial]
+fn enter_after_a_text_that_searches_for_nothing_picks_the_row() {
+    for search_styles in [false, true] {
+        let (mut fx, seen) = focused(search_styles, &[]);
+        fx.type_text("\u{301}").settle();
+        press(&mut fx, &[Key::ArrowDown, Key::Enter]);
+        let seen = seen.borrow();
+        assert!(matches!(&seen.picks[..], [(_, Some(_))]), "one family with its style: {:?}", seen.picks);
+        assert_eq!(seen.picked_by, [Some(FontPick::Row)]);
+    }
+}
+
 /// A typo that finds nothing and is taken back leaves the highlight where the arrows put it.
 #[trial]
 fn a_corrected_typo_keeps_the_row_the_arrows_reached() {

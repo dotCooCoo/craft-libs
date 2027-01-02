@@ -488,6 +488,19 @@ fn a_right_click_on_the_empty_tab_row_opens_the_shown_tab_s_menu() {
     }
 }
 
+/// A right click on the band beside the tabs opens the shown tab's menu also while the left button is held there.
+#[trial]
+fn a_right_click_on_the_empty_tab_row_opens_the_menu_while_the_left_button_is_held() {
+    let (mut fixture, _workspace, _flyout, _events) = bed(option_on(), Specs::default(), false, false);
+    let band = empty_room(&fixture)[1];
+    fixture.frame(vec![pointer::moved(band)]);
+    fixture.frame(vec![pointer::press(band)]);
+    fixture.idle(2);
+    assert!(fixture.by_label(HOST_ROW).is_none(), "the left button opens no menu");
+    right_click(&mut fixture, band);
+    assert!(fixture.by_label(HOST_ROW).is_some(), "the tab menu opens at {band:?}");
+}
+
 /// A right click on the tab of a panel behind the shown one opens that panel's menu, without Minimize, and changes
 /// nothing: the shown panel stays in front and a minimized group stays minimized. Its Close row closes the
 /// right-clicked panel only (storytold/photocraft#27813).

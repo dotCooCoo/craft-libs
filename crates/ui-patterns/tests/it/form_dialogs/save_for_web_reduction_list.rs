@@ -6,8 +6,8 @@ use craft_theme::Srgba;
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    ColorTable, ColorTableEdit, ColorTableEvent, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SaveForWebOptions, TableMarks, WebFormat,
-    WebVariant,
+    ColorTable, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SaveForWebOptions, TableMarks,
+    WebFormat, WebPreset, WebVariant,
 };
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, trial};
@@ -362,6 +362,217 @@ fn a_colour_answered_after_the_reduction_left_and_came_back_within_one_pass_leav
     fixture.idle(4);
     assert_eq!(table_events(&host), [ColorTableEdit::Shift([255, 0, 255])], "the host still gets the shift");
     assert_eq!(with_web(&host, |web| web.current().color_table), asked_under, "the table picked last stays");
+}
+
+/// The dialog on `table` with a colour deleted by hand, so the list reads Custom, and the events taken.
+fn open_edited(table: ColorTable, presets: Vec<WebPreset>) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let mut options = gif();
+    options.color_table = table;
+    open_edited_with(options, presets)
+}
+
+/// [`open_edited`] on `options`.
+fn open_edited_with(options: SaveForWebOptions, presets: Vec<WebPreset>) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).presets(presets).optimize();
+    let (host, mut fixture) = open(web.color_tables(REFERENCE_LIST.to_vec()));
+    show_palette(&host, &mut fixture);
+    with_web(&host, |web| web.set_json_field(fixture.ctx(), "colorSelection", serde_json::json!(["#ff0000"]))).expect("a selection");
+    fixture.idle(4);
+    let delete = fixture.by_label("Delete Color").expect("the Delete button");
+    fixture.click(&delete).idle(4);
+    assert_eq!(table_events(&host), [ColorTableEdit::Delete]);
+    assert_eq!(with_web(&host, |web| web.current().color_table), ColorTable::Custom, "the edit makes the table Custom");
+    (host, fixture)
+}
+
+/// What drops the edits of the Custom table files one Restore and puts the list back on the table from before the edit:
+/// a count or a format set by automation, a count an Optimize answer brings, and Restore Generated Table.
+#[trial]
+fn dropping_the_hand_edits_puts_the_list_back_on_the_table_before_them() {
+    for table in [ColorTable::Selective, ColorTable::Adaptive] {
+        for way in ["colors", "format", "optimize", "button"] {
+            let (host, mut fixture) = open_edited(table, Vec::new());
+            match way {
+                "colors" => with_web(&host, |web| web.set_json_field(fixture.ctx(), "colors", 16.into())).expect("a count"),
+                "format" => with_web(&host, |web| web.set_json_field(fixture.ctx(), "format", "png8".into())).expect("a format"),
+                "optimize" => {
+                    let mut found = with_web(&host, |web| web.current().clone());
+                    found.colors = 16;
+                    with_web(&host, |web| web.answer_optimize(Ok(OptimizeAnswer::new(Some(found), 1000, 1000, true))));
+                }
+                _ => {
+                    let revision = with_web(&host, |web| web.wanted_variants().first().map(|want| want.request.revision));
+                    let revision = revision.expect("the edited table is encoded again");
+                    with_web(&host, |web| web.set_variant(WebVariant::failed(0, revision, "Encoding failed")));
+                    fixture.settle();
+                    let restore = fixture.by_label("Restore Generated Table").expect("the failure offers the generated table");
+                    fixture.click(&restore);
+                }
+            }
+            fixture.idle(6);
+            assert_eq!(table_events(&host), [ColorTableEdit::Restore], "{way} from {table:?}: one Restore");
+            let after = with_web(&host, |web| web.current().clone());
+            assert_eq!(after.color_table, table, "{way}: the table from before the edit");
+            let expected = match way {
+                "format" => (WebFormat::Png8, 8),
+                "button" => (WebFormat::Gif, 8),
+                _ => (WebFormat::Gif, 16),
+            };
+            assert_eq!((after.format, after.colors), expected, "{way} from {table:?}: the change itself stays");
+        }
+    }
+}
+
+/// 4-Up's extra panes are encoded with the table that adopting them gives: the generated one, since adoption drops the
+/// edits of the Custom table. A pane that repeats the current settings keeps Custom.
+#[trial]
+fn a_four_up_pane_is_encoded_with_the_table_its_adoption_gives() {
+    for (dither, tables) in [
+        (Dither::Diffusion, [ColorTable::Custom, ColorTable::Custom, ColorTable::Adaptive]),
+        (Dither::None, [ColorTable::Custom, ColorTable::Adaptive, ColorTable::Adaptive]),
+    ] {
+        let mut options = gif();
+        (options.color_table, options.dither) = (ColorTable::Adaptive, dither);
+        let (host, mut fixture) = open_edited_with(options, Vec::new());
+        let four_up = fixture.by_label("4-Up").expect("the 4-Up tab");
+        fixture.click(&four_up).settle();
+        let wanted = with_web(&host, HostedSaveForWeb::wanted_variants);
+        let asked = [0, 1, 2].map(|index| wanted.iter().find(|want| want.index == index).expect("the pane is asked for").request.options.clone());
+        assert_eq!(asked.each_ref().map(|options| options.color_table), tables, "{dither:?}");
+        for want in &wanted {
+            with_web(&host, |web| web.set_variant(WebVariant::new(want.index, want.request.revision, texture(), 1000)));
+        }
+        fixture.advance(1.0).settle();
+        let choice = fixture.by_label("Use Optimized 3 settings").expect("the last pane's action");
+        fixture.access(AccessActionKind::Focus, &choice).idle(1);
+        fixture.key(Key::Space, Modifiers::NONE).settle();
+        assert_eq!(with_web(&host, |web| web.current().clone()), asked[2], "{dither:?}: the settings the pane showed");
+        assert_eq!(table_events(&host), [ColorTableEdit::Restore], "{dither:?}");
+    }
+}
+
+/// The count an Optimize answer found stays a count when the list goes back to Restrictive, whose count was automatic
+/// before the edit. The result line goes, since the answer was measured with the Custom table.
+#[trial]
+fn an_optimize_answer_keeps_its_count_when_the_edits_are_dropped() {
+    let mut options = gif();
+    (options.color_table, options.auto_colors) = (ColorTable::Restrictive, true);
+    let (host, mut fixture) = open_edited_with(options, Vec::new());
+    let mut found = with_web(&host, |web| web.current().clone());
+    found.colors = 16;
+    with_web(&host, |web| web.answer_optimize(Ok(OptimizeAnswer::new(Some(found), 1000, 1000, true))));
+    fixture.idle(6);
+    let after = with_web(&host, |web| web.current().clone());
+    assert_eq!((after.color_table, after.colors, after.automatic_colors()), (ColorTable::Restrictive, 16, false));
+    assert!(!fixture.texts().iter().any(|run| run.text.starts_with("Optimized to")), "no size is claimed for another table");
+}
+
+#[trial]
+fn a_new_custom_palette_does_not_reuse_the_discarded_palettes_optimize_result() {
+    for hosted_restore in [false, true] {
+        let (host, mut fixture) = open_edited(ColorTable::Adaptive, Vec::new());
+        let mut measured = with_web(&host, |web| web.current().clone());
+        if !hosted_restore {
+            measured.colors = 16;
+        }
+        let result_shows = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text.starts_with("Optimized to"));
+        with_web(&host, |web| web.answer_optimize(Ok(OptimizeAnswer::new(Some(measured.clone()), 1000, 1000, true))));
+        fixture.idle(4);
+        if hosted_restore {
+            assert!(result_shows(&fixture), "the measured palette is still current");
+            for count in [16, measured.colors] {
+                with_web(&host, |web| web.set_json_field(fixture.ctx(), "colors", count.into())).expect("a count");
+            }
+            fixture.idle(4);
+        }
+        assert_eq!(with_web(&host, |web| web.current().color_table), ColorTable::Adaptive);
+        with_web(&host, |web| web.set_json_field(fixture.ctx(), "colorTable", "custom".into())).expect("Custom is listed");
+        fixture.idle(4);
+        assert!(!result_shows(&fixture), "the discarded result stays cleared when its settings return");
+        show_palette(&host, &mut fixture);
+        with_web(&host, |web| web.set_json_field(fixture.ctx(), "colorSelection", serde_json::json!(["#00ff00"]))).expect("a selection");
+        fixture.idle(4);
+        let delete = fixture.by_label("Delete Color").expect("the Delete button");
+        fixture.click(&delete).idle(4);
+        assert_eq!(with_web(&host, |web| web.current().clone()), measured, "the new palette has the same settings");
+        assert!(!result_shows(&fixture), "the size was measured for the discarded palette");
+    }
+}
+
+/// A dialog that opened on Custom, or on a table its list lacks, goes back to a table the list offers.
+#[trial]
+fn the_table_to_go_back_to_is_one_the_list_offers() {
+    for (opened, tables, expected) in [
+        (ColorTable::Custom, vec![ColorTable::Custom, ColorTable::Adaptive], ColorTable::Adaptive),
+        (ColorTable::Custom, vec![ColorTable::Custom], ColorTable::Custom),
+        (ColorTable::Grayscale, vec![ColorTable::Custom, ColorTable::Adaptive], ColorTable::Adaptive),
+    ] {
+        let mut options = gif();
+        options.color_table = opened;
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).color_tables(tables));
+        with_web(&host, |web| web.set_json_field(fixture.ctx(), "colorTable", "custom".into())).expect("a listed table");
+        fixture.idle(4);
+        with_web(&host, |web| web.set_json_field(fixture.ctx(), "colors", 16.into())).expect("a count");
+        fixture.idle(4);
+        assert_eq!(with_web(&host, |web| web.current().color_table), expected);
+    }
+}
+
+/// The list stays on Custom when the change that drops the edits comes with a table of its own: an edit by hand later in
+/// the same pass, or a preset saved with the Custom table.
+#[trial]
+fn dropped_edits_leave_the_list_on_a_custom_table_that_comes_after_them() {
+    let (host, mut fixture) = open_edited(ColorTable::Selective, Vec::new());
+    show_palette(&host, &mut fixture);
+    let cell = fixture.by_label("0 #ff0000").expect("the Color Table lists the palette");
+    fixture.click(&cell).idle(2);
+    let _ = table_events(&host);
+    let mut found = with_web(&host, |web| web.current().clone());
+    found.colors = 16;
+    // The answer waits for the next pass, which is the one the Delete key goes down in.
+    with_web(&host, |web| web.answer_optimize(Ok(OptimizeAnswer::new(Some(found), 1000, 1000, true))));
+    fixture.key(Key::Delete, Modifiers::NONE).idle(4);
+    assert_eq!(table_events(&host), [ColorTableEdit::Restore, ColorTableEdit::Delete]);
+    assert_eq!(with_web(&host, |web| web.current().color_table), ColorTable::Custom, "the later edit is an edit of the new table");
+
+    let mut saved = gif();
+    (saved.color_table, saved.colors) = (ColorTable::Custom, 16);
+    let (host, mut fixture) = open_edited(ColorTable::Selective, vec![WebPreset::new("Mine", saved)]);
+    with_web(&host, |web| web.set_json_field(fixture.ctx(), "preset", "Mine".into())).expect("a listed preset");
+    fixture.idle(4);
+    assert_eq!(table_events(&host), [ColorTableEdit::Restore, ColorTableEdit::Preset("Mine".to_owned())]);
+    assert_eq!(with_web(&host, |web| web.current().color_table), ColorTable::Custom, "the preset's table is a Custom one");
+}
+
+/// The table to go back to is the last one that was set, also between two passes of the dialog and after a refused batch,
+/// and the default one in a dialog that opened on Custom.
+#[trial]
+fn the_table_to_go_back_to_follows_the_fields_automation_sets() {
+    let table = |host: &Rc<RefCell<DialogHost>>| with_web(host, |web| web.current().color_table);
+    let (host, mut fixture) = open_edited(ColorTable::Selective, Vec::new());
+    let batch = [("colorTable", "grayscale"), ("colors", "many")].map(|(field, value)| (field.to_owned(), serde_json::Value::from(value)));
+    assert!(with_web(&host, |web| web.set_json_fields(fixture.ctx(), &batch)).is_err(), "no count");
+    assert_eq!(table(&host), ColorTable::Custom, "a refused batch changes nothing");
+    with_web(&host, |web| web.set_json_field(fixture.ctx(), "colors", 16.into())).expect("a count");
+    assert_eq!(table(&host), ColorTable::Selective);
+
+    for field in ["adaptive", "custom"] {
+        with_web(&host, |web| web.set_json_field(fixture.ctx(), "colorTable", field.into())).expect("a listed table");
+    }
+    fixture.idle(4);
+    assert_eq!(table(&host), ColorTable::Custom);
+    let mut found = with_web(&host, |web| web.current().clone());
+    found.colors = 32;
+    with_web(&host, |web| web.answer_optimize(Ok(OptimizeAnswer::new(Some(found), 1000, 1000, true))));
+    fixture.idle(4);
+    assert_eq!(table(&host), ColorTable::Adaptive, "the dialog's pass knows the table set between two passes");
+
+    let mut options = gif();
+    options.color_table = ColorTable::Custom;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).color_tables(REFERENCE_LIST.to_vec()));
+    with_web(&host, |web| web.set_json_field(fixture.ctx(), "colors", 16.into())).expect("a count");
+    fixture.idle(4);
+    assert_eq!(table(&host), SaveForWebOptions::default().color_table);
 }
 
 /// Unshift All Colors on a table the host reports no web-shifted colour of changes no colour, so the list keeps its

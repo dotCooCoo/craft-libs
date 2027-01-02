@@ -1437,7 +1437,11 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
                 }
             }
             // The band is empty room of the tab row: a right click on it opens the shown panel's tab menu, and only the
-            // primary button drags and minimizes the group.
+            // primary button drags and minimizes the group. A right click while another button is held leaves that
+            // button's press going, so the press is read on.
+            if let Some(at) = press.context {
+                self.reported.empty_menu = Some(at);
+            }
             if press.phase.start().is_some_and(|start| start.button == PointerButton::Secondary) {
                 if let PressPhase::Release { pos, click: true, .. } = press.phase {
                     self.reported.empty_menu = Some(pos);

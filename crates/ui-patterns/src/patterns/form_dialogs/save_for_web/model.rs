@@ -108,7 +108,8 @@ pub enum ColorTable {
     /// Evenly spaced greys.
     Grayscale,
     /// The table as the user edited it by hand. A host that lists it sees the dialog switch to it when the user changes
-    /// the table's colours in the Color Table.
+    /// the table's colours in the Color Table, and back to the table picked before when a [`ColorTableEdit::Restore`]
+    /// drops those edits.
     Custom,
     /// The fixed system palette of the classic Macintosh desktop.
     SystemMac,
@@ -296,6 +297,44 @@ pub enum WebAntiAlias {
 /// The Download select's speeds in Kbps, one list for every app; 56.6 is the opening speed.
 pub const WEB_SPEEDS: [f64; 8] = [28.8, 56.6, 128.0, 256.0, 512.0, 1024.0, 2048.0, 8192.0];
 
+/// The table the palette was last generated with: the last one in the settings that was not [`ColorTable::Custom`];
+/// `None` while only Custom was seen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct GeneratedTable(Option<ColorTable>);
+
+impl GeneratedTable {
+    /// Notes the table `options` hold.
+    pub(super) fn sees(&mut self, options: &SaveForWebOptions) {
+        if options.color_table != ColorTable::Custom {
+            self.0 = Some(options.color_table);
+        }
+    }
+
+    /// This one, or `other` while it has none.
+    pub(super) fn or(self, other: Self) -> Self {
+        Self(self.0.or(other.0))
+    }
+
+    /// Puts the generated table in place of Custom in `options`, for a [`ColorTableEdit::Restore`] that drops the edits
+    /// the Custom table stands for. `before` is the reduction the options had; a table that became Custom since then
+    /// stays. When no generated table is known, or `tables`, the list the host offers, lacks it, the default table takes
+    /// its place, or the first other one of `tables` when they lack that too; a list of Custom alone leaves the options
+    /// as they are. The count stays as it is, and one that changed since `before` does not become automatic.
+    pub(super) fn restore(self, before: (WebFormat, ColorTable, u16, bool), options: &mut SaveForWebOptions, tables: &[ColorTable]) {
+        if before.1 != ColorTable::Custom || options.color_table != ColorTable::Custom {
+            return;
+        }
+        let known = [self.0, Some(SaveForWebOptions::default().color_table)].into_iter().flatten();
+        let mut candidates = known.filter(|table| tables.contains(table)).chain(tables.iter().copied());
+        if let Some(table) = candidates.find(|table| *table != ColorTable::Custom) {
+            options.color_table = table;
+            if options.colors != before.2 {
+                options.auto_colors = false;
+            }
+        }
+    }
+}
+
 /// A color table action: the host applies edits or handles file requests.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -326,7 +365,10 @@ pub enum ColorTableEdit {
     Delete,
     /// Sorts the table.
     Sort(TableOrder),
-    /// Restores the generated table.
+    /// Restores the generated table. When it drops the edits of the Custom table, the settings go back to the table
+    /// that was picked before Custom. They hold [`ColorTable::Custom`] after this event when a
+    /// [`ColorTableEdit::Preset`] of a preset with a Custom table or an edit of the colors follows it, when the app
+    /// itself moved them to Custom, or when the app offers no other table.
     Restore,
     /// The preset's name at the time of the pick. The host replaces the current table with the preset's table,
     /// or restores the generated table if the preset has none. This event follows any [`ColorTableEdit::Restore`]

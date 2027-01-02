@@ -6,8 +6,8 @@ use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, MATTE_COLOR_KEY, OptimizeAnswer, PALETTE_COLOR_KEY,
-    SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions, TableMarks, TableOrder, WebFormat, WebMatte, WebMetadata, WebPane, WebPictures, WebPreset,
-    WebPresetEvent, WebPreviewColor, WebSlice, WebSlices, WebVariant,
+    SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions, TableMarks, TableOrder, WantedVariant, WebFormat, WebMatte, WebMetadata, WebPane,
+    WebPictures, WebPreset, WebPresetEvent, WebPreviewColor, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::{Declared, NodeKey};
@@ -1260,6 +1260,54 @@ fn variant_adoption_keeps_a_newer_pane_selection_and_requires_a_plain_click() {
     let alternative = variant_target(&fixture, "Optimized 2: ");
     fixture.click(&alternative).advance(1.0).settle();
     assert_eq!(*selected.borrow(), WebPane::Encoded(0), "an isolated click selects Optimized");
+}
+
+#[trial]
+fn four_up_requires_a_new_encode_when_its_generated_palette_is_withdrawn() {
+    let mut options = SaveForWebOptions::default();
+    (options.format, options.color_table, options.dither) = (WebFormat::Gif, ColorTable::Custom, Dither::None);
+    let settings = Rc::new(RefCell::new(options));
+    let tables = Rc::new(RefCell::new([ColorTable::Custom, ColorTable::Adaptive]));
+    let pictures = Rc::new(RefCell::new(WebPictures::new().original(texture())));
+    let wanted = Rc::new(RefCell::new(Vec::<WantedVariant>::new()));
+    let (shown_settings, shown_tables, shown_pictures, shown_wanted) = (settings.clone(), tables.clone(), pictures.clone(), wanted.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let output = SaveForWebDialog::new("poster.psd", IMAGE, shown_pictures.borrow().clone(), Bind::bound(&mut *shown_settings.borrow_mut()))
+            .color_tables(&shown_tables.borrow()[..])
+            .show(ui);
+        shown_wanted.borrow_mut().extend(output.wanted_variants);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+    let four_up = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&four_up).settle();
+    let answer = |table| {
+        let requests = std::mem::take(&mut *wanted.borrow_mut());
+        let alternate = requests.iter().rev().find(|want| want.index == 2).expect("a request for the alternate");
+        assert_eq!(alternate.request.options.color_table, table);
+        let revision = alternate.request.revision;
+        for want in requests {
+            pictures.borrow_mut().set(WebVariant::new(want.index, want.request.revision, texture(), 1000));
+        }
+        revision
+    };
+    let old_revision = answer(ColorTable::Adaptive);
+    fixture.advance(1.0).settle();
+    let alternate = variant_target(&fixture, "Optimized 3: ");
+    fixture.click(&alternate);
+    assert_eq!(settings.borrow().color_table, ColorTable::Custom, "the click waits for its deadline");
+
+    tables.borrow_mut()[1] = ColorTable::Perceptual;
+    fixture.advance(1.0).settle();
+    assert_eq!(settings.borrow().color_table, ColorTable::Custom, "the queued click cannot adopt the withdrawn table");
+    let use_alternate = fixture.by_label("Use Optimized 3 settings").expect("the alternate's action");
+    assert!(fixture.tree().is_disabled_key(use_alternate.node), "the stale encode cannot be adopted");
+
+    assert!(answer(ColorTable::Perceptual) > old_revision, "the alternate needs a new encode");
+    fixture.settle();
+    let alternate = fixture.by_label("Use Optimized 3 settings").expect("the new encode can be adopted");
+    fixture.access(AccessActionKind::Focus, &alternate).idle(1);
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(settings.borrow().color_table, ColorTable::Perceptual);
 }
 
 #[trial]

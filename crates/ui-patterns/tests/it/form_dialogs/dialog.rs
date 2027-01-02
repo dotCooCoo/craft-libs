@@ -3619,12 +3619,86 @@ fn a_refused_save_as_new_keeps_the_applied_preset_current() {
     fixture.idle(4);
     assert_eq!(current(&host), Some(json!("First")), "the host stored nothing, so the applied preset is still current");
 
+    // The host renames a preset after the refusal, as for a Rename in the preset list, and lists one with other values.
+    for (presets, expected) in [
+        ([("Renamed", 6.8), ("Second", 7.2)].as_slice(), "Renamed"),
+        ([("First", 6.8), ("Other", 7.2)].as_slice(), "First"),
+        ([("First", 6.8), ("Second", 7.2), ("Third", 40.0)].as_slice(), "First"),
+    ] {
+        set(presets);
+        fixture.idle(4);
+        assert_eq!(current(&host), Some(json!(expected)), "{presets:?}: none of these is the preset the host was asked for");
+    }
+
     set(&[("First", 6.8), ("Second", 7.2), ("Mine", 7.0)]);
     fixture.idle(4);
     assert_eq!(current(&host), Some(json!("Mine")), "the stored preset is made of the held values");
     set(&[("First", 6.8), ("Second", 7.2)]);
     fixture.idle(4);
     assert_eq!(current(&host), Some(json!(null)), "the applied preset is not current again once the new one is gone");
+
+    // The host stores a second preset and removes it again before the dialog is drawn.
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("Second")), Ok(()));
+    fixture.idle(4);
+    assert_eq!(current(&host), Some(json!("Second")));
+    let new = fixture.by_label("New…").expect("the presets row's New…");
+    fixture.click(&new).idle(4);
+    fixture.type_text("Brief").idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    assert_eq!(current(&host), Some(json!("Second")), "nothing is stored yet");
+    set(&[("First", 6.8), ("Second", 7.2), ("Brief", 7.0)]);
+    set(&[("First", 6.8), ("Second", 7.2)]);
+    fixture.idle(4);
+    assert_eq!(current(&host), Some(json!(null)), "the preset that was stored for a moment ended the applied one");
+
+    // The host stores the preset under the name asked for while another one with the same values goes and a third stays.
+    set(&[("First", 6.8), ("Second", 7.2), ("Old", 7.0), ("Twin", 7.0)]);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("Second")), Ok(()));
+    fixture.idle(4);
+    let new = fixture.by_label("New…").expect("the presets row's New…");
+    fixture.click(&new).idle(4);
+    fixture.type_text("Fresh").idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    assert_eq!(current(&host), Some(json!("Second")), "nothing is stored yet");
+    set(&[("First", 6.8), ("Second", 7.2), ("Twin", 7.0), ("Fresh", 7.0)]);
+    fixture.idle(4);
+    assert_eq!(current(&host), Some(json!("Fresh")), "the name asked for is the new preset, not a renamed one");
+}
+
+#[trial]
+fn an_ambiguous_save_as_new_keeps_the_applied_preset_until_confirmation() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let ctx = fixture.ctx().clone();
+    let bound = DialogFields::from_pairs([("radius", 7.0)]);
+    let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "radius", bound, |fields| radius_dialog(fields, true)));
+    let current =
+        || host.borrow().open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields).map(|f| f["preset"].clone());
+    let set = |presets: &[(&str, f64)]| {
+        let rows = presets.iter().map(|(name, _)| PresetRow::item((*name).to_owned(), *name, 0)).collect();
+        let values = presets.iter().map(|(name, radius)| ((*name).to_owned(), DialogFields::from_pairs([("radius", *radius)]))).collect();
+        on_dialog(&host, |dialog| dialog.set_presets(rows, values, Vec::new()));
+    };
+    set(&[("First", 7.2)]);
+    fixture.idle(6);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("First")), Ok(()));
+    fixture.idle(4);
+    let new = fixture.by_label("New…").expect("the presets row's New…");
+    fixture.click(&new).idle(4);
+    fixture.type_text("Mine").idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    let events = on_dialog(&host, |dialog| dialog.take_preset_events()).expect("the dialog is open");
+    assert!(matches!(events.as_slice(), [NamedPresetEvent::Create { name, .. }] if name == "Mine"), "{events:?}");
+
+    for (presets, expected, why) in [
+        ([("Other", 7.0), ("Mine (2)", 7.0), ("First", 7.2)].as_slice(), "First", "two new presets have the values held"),
+        ([("Other", 6.8), ("First", 7.2)].as_slice(), "First", "a new preset that only rounds to the values held is another one"),
+        ([("Other", 6.8), ("Mine (2)", 7.0), ("First", 7.2)].as_slice(), "Mine (2)", "one new preset has exactly the values held"),
+    ] {
+        set(presets);
+        fixture.idle(4);
+        assert_eq!(current(), Some(json!(expected)), "{why}");
+    }
 }
 
 // A remembered number stored at its row's decimals is read as a preset's before the dialog's first pass.
