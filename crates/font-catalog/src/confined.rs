@@ -22,9 +22,15 @@ pub(crate) struct Confinement {
 impl Confinement {
     /// Resolves `dirs` now. A folder that doesn't exist yet is resolved through its nearest existing parent.
     pub(crate) fn new(dirs: &[PathBuf]) -> Self {
+        // In one order, so that the same folders given in another order are an equal confinement.
+        let sorted = |mut paths: Vec<PathBuf>| -> Arc<[PathBuf]> {
+            paths.sort_unstable();
+            paths.dedup();
+            paths.into()
+        };
         Self {
-            real: dirs.iter().map(|dir| resolved(dir)).collect(),
-            given: dirs.iter().flat_map(|dir| [without_parents(&absolute(dir)), place(dir), resolved(dir)]).collect(),
+            real: sorted(dirs.iter().map(|dir| resolved(dir)).collect()),
+            given: sorted(dirs.iter().flat_map(|dir| [without_parents(&absolute(dir)), place(dir), resolved(dir)]).collect()),
         }
     }
 

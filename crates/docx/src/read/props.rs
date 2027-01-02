@@ -92,7 +92,7 @@ pub fn lang_script(tag: &str) -> &'static str {
         return s;
     }
     match lang.as_str() {
-        "ar" | "fa" | "ur" | "ps" | "sd" | "ckb" | "prs" => "Arab",
+        "ar" | "fa" | "ur" | "ps" | "sd" | "ckb" | "ks" | "prs" => "Arab",
         "ug" => "Uigh",
         "vi" => "Viet",
         "he" | "yi" => "Hebr",
