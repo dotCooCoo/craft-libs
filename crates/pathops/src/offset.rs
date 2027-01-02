@@ -863,7 +863,9 @@ mod tests {
         };
         let x = ring.segments().filter_map(side).find(|l| l.p0.x == l.p1.x).unwrap().p0.x;
         let unfiltered = offset_faces(vec![fill_bezpath(&path), ring, BezPath::new()], d, |_, _| false).unwrap();
+        crate::weld::WELDED_PIECES.with(|n| n.set(0));
         let grown = try_offset_path(&path, d, Join::Round, 4.0).unwrap();
+        assert_eq!(crate::weld::WELDED_PIECES.with(std::cell::Cell::get), 0, "the joined points of the whole sweep are not gathered");
         assert!(unfiltered.subpaths.len() > grown.subpaths.len(), "the offset must drop a face");
 
         let sides: Vec<_> = grown.to_bezpath().segments().filter_map(side).collect();
@@ -871,8 +873,8 @@ mod tests {
         assert!(sides.iter().all(|l| l.p0.x == x && l.p1.x == x), "{sides:?}");
     }
 
-    /// Growing, insetting and dropping a face find the joined points in the contours of the result alone,
-    /// whether the path is closed, open, both, or winds over itself.
+    /// Growing and insetting find the joined points in the contours of the result alone, whether the path is
+    /// closed, open, both, or winds over itself.
     #[test]
     fn an_offset_joins_points_in_its_result_only() {
         let waves = |closed: bool| {
@@ -891,7 +893,7 @@ mod tests {
         };
         let both: BezPath = waves(true).iter().chain((kurbo::Affine::translate((0.0, 500.0)) * waves(false)).iter()).collect();
         let mut holed = kurbo::Rect::new(0.0, 0.0, 70.0, 50.0).to_path(0.1);
-        // Growing by 2 fills this hole, which is a face that the offset drops.
+        // Growing by 2 fills this hole.
         holed.extend(kurbo::Circle::new((15.0, 12.0), 1.5).to_path(0.01).reverse_subpaths());
         let mut crossing = BezPath::new();
         crossing.move_to((0.0, 0.0));
