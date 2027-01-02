@@ -291,6 +291,55 @@ fn a_type_is_listed_with_its_impls_of_other_modules_unless_it_is_marked_hidden()
     assert_eq!(entries, expected);
 }
 
+/// The source of a crate root whose doc comments link to items by each form of a Rust path, and to other places.
+const LINKED: &[u8] = br#"
+/// A [`near`](Self::near) and a [`far`](super::base::far) link.
+pub struct Linked;
+impl Linked {
+    /// See [`note`](crate::runtime::edit::note).
+    pub fn by_crate() {}
+    /// See [`Edge`](craft_behavior::base::Edge).
+    pub fn by_crate_name() {}
+    /// See [`propose`](Edit::propose).
+    pub fn by_type() {}
+    /// See [marks](marks).
+    pub fn by_module() {}
+    /// See [`pages`](field@KeyRole::pages).
+    pub fn by_kind() {}
+    /// See [the guide](https://example.com/a::b).
+    pub fn to_the_web() {}
+    /// See [the guide](guide.md#links).
+    pub fn to_a_file() {}
+    /// See [the links](#links).
+    pub fn to_an_anchor() {}
+    /// Write to [the office](mailto:office@example).
+    pub fn to_a_mailbox() {}
+}
+"#;
+
+#[trial]
+fn a_link_to_an_item_keeps_its_label_only_and_another_link_its_address() {
+    let workspace = Workspace::new();
+    workspace.write("crates/behavior/src/lib.rs", LINKED);
+    let output = contract_api(&workspace.package(), &["--print"]);
+    assert!(output.status.success(), "contract-api --print: {}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8(output.stdout).expect("the page is UTF-8");
+    let entries: Vec<&str> = text.lines().filter(|line| line.starts_with("- `craft_behavior::") || line.starts_with("  - ")).collect();
+    let expected = [
+        "- `craft_behavior::Linked`: `pub struct Linked`. A [`near`] and a [`far`] link.",
+        "  - `pub fn by_crate()`. See [`note`].",
+        "  - `pub fn by_crate_name()`. See [`Edge`].",
+        "  - `pub fn by_type()`. See [`propose`].",
+        "  - `pub fn by_module()`. See [marks].",
+        "  - `pub fn by_kind()`. See [`pages`].",
+        "  - `pub fn to_the_web()`. See [the guide](https://example.com/a::b).",
+        "  - `pub fn to_a_file()`. See [the guide](guide.md#links).",
+        "  - `pub fn to_an_anchor()`. See [the links](#links).",
+        "  - `pub fn to_a_mailbox()`. Write to [the office](mailto:office@example).",
+    ];
+    assert_eq!(entries, expected);
+}
+
 #[trial]
 fn a_source_that_cannot_be_used_is_named_and_no_page_is_written() {
     let root = "crates/behavior/src/lib.rs";
