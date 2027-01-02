@@ -229,7 +229,7 @@ pub(crate) fn fork_size(path: &Path) -> io::Result<u64> {
 
 /// The file's resource fork, opened inside `confinement`.
 #[cfg(any(target_os = "macos", test))]
-fn open_fork(path: &Path, confinement: Option<&Confinement>) -> io::Result<File> {
+pub(crate) fn open_fork(path: &Path, confinement: Option<&Confinement>) -> io::Result<File> {
     #[cfg(test)]
     tests::FORK_OPENS.set(tests::FORK_OPENS.get() + 1);
     let fork_path = fork_path(path);
@@ -268,7 +268,7 @@ pub(crate) fn fork_size(_: &Path) -> io::Result<u64> {
 }
 
 #[cfg(not(any(target_os = "macos", test)))]
-fn open_fork(_: &Path, _: Option<&Confinement>) -> io::Result<File> {
+pub(crate) fn open_fork(_: &Path, _: Option<&Confinement>) -> io::Result<File> {
     Err(io::ErrorKind::NotFound.into())
 }
 

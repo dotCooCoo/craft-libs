@@ -8,8 +8,9 @@
 //! feature, the files the platform's font service knows ([`system`]): CoreText on macOS,
 //! DirectWrite on Windows, fontconfig on Linux and FreeBSD. On Windows it also reads the
 //! registry's font list. The scan reads each file's table directory and its `name`, `OS/2` and
-//! `fvar` tables, never whole files, and a rescan reads only files that changed. With a saved font list
-//! ([`Catalog::set_saved_list_dir`]), so does the first scan of a later launch.
+//! `fvar` tables, and a rescan reads only files that changed. With a saved font list
+//! ([`Catalog::set_saved_list_dir`]), so does the first scan of a later launch. It reads a whole file only when the
+//! file changed in the last three seconds, to tell a later change that leaves the modification time as it was.
 //!
 //! ```no_run
 //! use craft_font_catalog::{Catalog, Match};
@@ -38,6 +39,7 @@ mod line_break;
 mod metric;
 mod outline;
 mod plan_cache;
+mod recent;
 mod registry;
 mod saved;
 mod scan;
