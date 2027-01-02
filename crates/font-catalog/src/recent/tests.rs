@@ -279,6 +279,8 @@ fn a_check_reads_only_so_much_and_later_checks_go_on_from_there() {
     };
     assert_eq!(read_by(&|| cat.installed_fonts_changed()), (false, 3));
     assert_eq!(read_by(&|| cat.installed_fonts_changed_within(1)), (false, 1), "at least one file");
+    in_the_same_step(&files[1], || write(&files[1], font(&spec("Many", "Regular", 350))));
+    assert!((0..files.len()).any(|_| cat.installed_fonts_changed_within(1)), "the checks get to each file");
     std::fs::remove_file(&files[0]).unwrap();
     std::fs::remove_file(&files[1]).unwrap();
     crate::suitcase::tests::write_suitcase(&root.join("usr/share/fonts/Second"), std::slice::from_ref(&many));

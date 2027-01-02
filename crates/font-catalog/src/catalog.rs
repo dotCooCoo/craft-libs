@@ -718,6 +718,22 @@ impl StampedFile {
     fn has_other_bytes(&mut self) -> bool {
         Recent::changed(&mut self.recent, || recent::contents(&self.path, self.confinement.as_ref(), MAX_CONTENTS))
     }
+
+    /// Whether one of `files` holds other bytes. It starts on no further file after it has read `most` bytes, and moves
+    /// those it looked at behind the others, so that the next check begins with the others.
+    fn have_other_bytes(files: &mut [StampedFile], most: u64, go_on: &dyn Fn() -> bool) -> bool {
+        let (mut left, mut passed, mut changed) = (most, 0, false);
+        for (at, file) in files.iter_mut().enumerate().filter(|(_, file)| file.recent.is_some()) {
+            if changed || left == 0 || !go_on() {
+                break;
+            }
+            left = left.saturating_sub(file.cost());
+            changed = file.has_other_bytes();
+            passed = at + 1;
+        }
+        files.rotate_left(passed);
+        changed
+    }
 }
 
 /// What an app's listers name.
@@ -1602,18 +1618,12 @@ impl Catalog {
         let go_on = || !self.is_stopped();
         let registered_others =
             || self.read_config().registry && self.env.os == Os::Windows && *registered != crate::registry::registered_font_files();
-        let mut left = most;
-        let mut has_room = |file: &StampedFile| {
-            let before = left;
-            left = left.saturating_sub(file.cost());
-            before > 0
-        };
         // The recent files are read last, as that costs most.
         let changed = *app_dirs != self.read_config().app_dirs
             || recent::have_changed(dirs, &go_on)
             || files.iter().take_while(|_| go_on()).any(StampedFile::has_other_stamp)
             || go_on() && registered_others()
-            || files.iter_mut().filter(|file| file.recent.is_some()).take_while(|file| go_on() && has_room(file)).any(StampedFile::has_other_bytes);
+            || StampedFile::have_other_bytes(files, most, &go_on);
         changed && go_on()
     }
 
