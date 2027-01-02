@@ -406,7 +406,7 @@ pub fn waited(ctx: &Context, opening: &Opening, output: &FloatingGroupOutput) {
 /// window at rest costs no action. A caller skips it while the window's move runs ([`FloatingGroupOutput::moving`]).
 #[doc(hidden)]
 pub fn reported<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, kept: impl FnOnce(Rect) -> Rect) -> Option<Action<P>> {
-    let next = keeping(ctx, viewport, window.native.clone(), WindowHost::placement, kept)?;
+    let next = keeping(ctx, viewport, (window.native.clone(), true), WindowHost::placement, kept)?;
     report_placement(window, next)
 }
 
@@ -428,11 +428,12 @@ fn report_placement<P: Clone>(window: &Floating<P>, next: Placement) -> Option<A
 /// report. A saved position kept for a report without an outer rect stays in desktop points on macOS, where windows
 /// are placed by points ([`Placement::outer_position`]), and in desktop pixels elsewhere. Without a position the
 /// size still goes through the conversion. A report with no rect, or with no scale, keeps the known geometry and
-/// takes the window state it tells.
+/// takes the window state it tells. Where the window is not `placed`, as it has never reported its geometry, such a
+/// report gives `None`: `previous` is then a saved place, and the window can have opened at another one.
 fn keeping(
     ctx: &Context,
     viewport: ViewportId,
-    mut previous: Option<Placement>,
+    (mut previous, placed): (Option<Placement>, bool),
     read: fn(&WindowHost, ViewportId, Option<Placement>) -> Option<Placement>,
     kept: impl FnOnce(Rect) -> Rect,
 ) -> Option<Placement> {
@@ -443,7 +444,7 @@ fn keeping(
     let known = previous.clone();
     // A report without a rect or a scale makes no placement of its own.
     if read(&host, viewport, None).is_none() {
-        return read(&host, viewport, previous).or(known);
+        return if placed { read(&host, viewport, previous).or(known) } else { None };
     }
     let saved_position = previous.as_mut().and_then(|place| {
         let points = place.position();
@@ -502,6 +503,8 @@ struct Drawn {
     held: bool,
     /// A move of the window ran in this draw.
     moving: bool,
+    /// The window has reported its rect and scale, in this draw or an earlier one.
+    placed: bool,
 }
 
 impl Drawn {
@@ -542,8 +545,9 @@ impl Drawn {
     /// mount could not: the OS minimizes, maximizes or shows the window full screen, or the window moves. The mount ran
     /// before the window's pass and goes by the state in `last`, so this also holds for a window that the OS restores,
     /// or whose move ends, in this pass. The corner of a moving window is the move's. `restored` is where a window that
-    /// the OS no longer holds shows its strip: a strip at the right of its rect keeps its right edge there. A column
-    /// that expands from icons to minimized groups takes only its width.
+    /// the OS no longer holds shows its strip: a strip at the right of its rect keeps its right edge there, also at the
+    /// width that the window's limits leave it ([`Edits::narrow`]). A column that expands from icons to minimized groups
+    /// takes only its width.
     fn expand_later<P>(
         &mut self,
         last: &Self,
@@ -561,11 +565,14 @@ impl Drawn {
         if last.column.collapsed.is_some() {
             if !moves && strip.left() != self.rect.left() {
                 let at_strip = restored.and_then(|shown| {
-                    let wider = expanded.normal.size[0] - shown.normal.size[0];
+                    let wider = self.pending.size[0].unwrap_or(expanded.normal.size[0]) - shown.normal.size[0];
                     space.position(shown).map(|[x, _]| x - wider * space.per_point(shown))
                 });
-                if let Some(x) = at_strip.or_else(|| space.position(expanded).map(|[x, _]| x)) {
-                    self.pending.pos[0].get_or_insert(x);
+                if self.pending.pos[0].is_none()
+                    && let Some(x) = at_strip.or_else(|| space.position(expanded).map(|[x, _]| x))
+                {
+                    self.pending.pos[0] = Some(x);
+                    self.pending.keeps_right = true;
                 }
             }
             self.pending.size[0].get_or_insert(expanded.normal.size[0]);
@@ -577,7 +584,7 @@ impl Drawn {
 
     /// The runtime geometry with the expanded size of a content-sized window.
     fn placement(&self, ctx: &Context, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
-        keeping(ctx, viewport, previous, WindowHost::placement, |shown| self.kept(shown))
+        keeping(ctx, viewport, (previous, self.placed), WindowHost::placement, |shown| self.kept(shown))
     }
 }
 
@@ -616,15 +623,19 @@ struct Edits {
     clear_pos: bool,
     /// In points: a window keeps its size in them on every display.
     size: [Option<f32>; 2],
+    /// The position is of a strip that expanded from the right of its rect: a width that the window's limits change
+    /// keeps the right edge. A later edit of the position or the width by the app ends it.
+    keeps_right: bool,
 }
 
 impl Edits {
     fn update(&mut self, app: &Placement, base: Option<&Placement>, space: DesktopSpace) {
         let Some(base) = base else {
             // Before the first geometry report, every axis supplied by the app is pending.
-            *self = Self { pos: space.position(app).map_or([None; 2], |pos| pos.map(Some)), clear_pos: false, size: app.normal.size.map(Some) };
+            *self = Self { pos: space.position(app).map_or([None; 2], |pos| pos.map(Some)), size: app.normal.size.map(Some), ..Self::default() };
             return;
         };
+        let across = (self.pos[0], self.size[0]);
         // A change of more than half a physical pixel, as the window host sends one.
         let scale = app.scale.max(1.0);
         let changed = |a: f32, b: f32| (a - b).abs() * scale > SETTLED;
@@ -652,6 +663,22 @@ impl Edits {
             if changed(app.normal.size[i], base.normal.size[i]) {
                 self.size[i] = Some(app.normal.size[i]);
             }
+        }
+        self.keeps_right &= across == (self.pos[0], self.size[0]);
+    }
+
+    /// Takes `next`, with these edits in it, to the `width` that the window's limits leave it, at the right edge it has
+    /// where the edits keep that edge.
+    fn narrow(self, next: &mut Placement, width: f32, space: DesktopSpace) {
+        if self.keeps_right
+            && width != next.normal.size[0]
+            && let Some([x, y]) = space.position(next)
+        {
+            let per_point = space.per_point(next);
+            let at = [x / per_point + next.normal.size[0] - width, y / per_point];
+            next.normal.pos = at;
+            next.position_px = Some(at.map(|v| (v * next.scale).round() as i32));
+            next.normal.size[0] = width;
         }
     }
 
@@ -715,6 +742,7 @@ pub fn recorded<P: Clone>(
         pending: Edits::default(),
         held: state != WindowState::Normal,
         moving,
+        placed: last.as_ref().is_some_and(|last| last.placed) || WindowHost::of(ctx).placement(viewport, None).is_some(),
     };
     let edited = last.as_ref().is_some_and(|last| last.edited(window));
     if can_place && let (Some(last), Some(app)) = (&last, &window.native) {
@@ -774,14 +802,19 @@ fn merged<P: Clone>(
     let panel = window.panels().next()?;
     let app = window.native.as_ref()?;
     let host = WindowHost::of(ctx);
-    let mut next = keeping(ctx, viewport, previous.clone(), WindowHost::observed_placement, |shown| drawn.kept(shown))?;
+    let space = DesktopSpace::of(ctx);
+    let mut next = keeping(ctx, viewport, (previous.clone(), drawn.placed), WindowHost::observed_placement, |shown| drawn.kept(shown))?;
     let column = drawn.column;
     if column.fitted.is_some()
         && let Some(placed) = drawn.placement(ctx, viewport, previous.clone())
     {
         next.normal.size = placed.normal.size;
     }
-    drawn.pending.apply(&mut next, app, DesktopSpace::of(ctx));
+    drawn.pending.apply(&mut next, app, space);
+    if column.collapsed.is_none() && column.fitted.is_none() {
+        let width = host.merged_size(viewport, next.normal.size.into()).x;
+        drawn.pending.narrow(&mut next, width, space);
+    }
     let at = next.position().map(Pos2::from);
     let rect = Rect::from_min_size(at.unwrap_or(Pos2::ZERO), next.normal.size.into());
     let shown = column.shown(rect, drawn.chrome, drawn.rtl);

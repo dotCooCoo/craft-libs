@@ -98,11 +98,11 @@ fn places_window(action: &WindowAction) -> bool {
     )
 }
 
-/// The factor that takes the points of a command to `viewport`'s window to the shared desktop space: at the scale its
-/// latest facts tell and the current interface zoom.
+/// The factor that takes the points of a command to `viewport`'s window to the shared desktop space: at the window's
+/// last known scale and the current interface zoom.
 fn commanded_per_point(ctx: &Context, viewport: ViewportId) -> Option<f32> {
     let facts = PerViewport::<Record>::with(ctx, viewport, |record| record.facts).unwrap_or_default();
-    desktop_per_point(ctx, &facts, ctx.zoom_factor())
+    desktop_per_point(ctx, viewport, &facts, ctx.zoom_factor())
 }
 
 /// Sends `action` to `viewport`. It is the only sender of window commands: it checks the capabilities and the

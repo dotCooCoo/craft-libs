@@ -3270,6 +3270,63 @@ fn a_strip_at_the_right_that_expands_in_the_pass_of_an_os_restore_keeps_its_new_
     assert_eq!((place.position(), Vec2::from(place.normal.size)), (Some(expected.min.into()), expected.size()), "and so does the model");
 }
 
+/// A collapsed native palette at the right of its rect expands to a width above its maximum, in the pass of an OS restore
+/// or while the OS still holds it. The window takes the maximum width at the right edge of its strip. A width the app
+/// gives it after it expanded keeps the left edge instead.
+#[trial]
+fn a_strip_at_the_right_that_expands_past_the_maximum_width_keeps_its_right_edge() {
+    let wide = Rect::from_min_size(FLOAT_AT.min, Vec2::new(PALETTE_MOST.x + 100.0, FLOAT_AT.height()));
+    // Whether the strip expands while the OS holds the window, the width the app gives it then, how far the OS moves the
+    // window as it restores it, and the left edge the window ends at.
+    let cases = [
+        (false, None, Vec2::new(-80.0, 40.0), wide.right() - 80.0 - PALETTE_MOST.x),
+        (true, None, Vec2::ZERO, wide.right() - PALETTE_MOST.x),
+        (true, Some(PALETTE_MOST.x + 50.0), Vec2::ZERO, wide.left()),
+    ];
+    for (held_expands, asked, by, left) in cases {
+        let case = format!("expands while held: {held_expands}, app width {asked:?}");
+        let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+        let set = |dock: &mut NativeDock, actions: Vec<Action<u32>>| {
+            Arc::make_mut(&mut dock.workspace).apply_all(actions, false, |_| Permissions::ALL).expect("the palette changes");
+        };
+        let mut at = wide;
+        dock.windows.child_info(info(true, at));
+        placed_frame(&mut dock, vec![], &mut at);
+        let rect = dock.workspace.layout().floating[0].rect;
+        set(&mut dock, vec![Action::move_floating_with_edge(1, rect, Some(DockEdge::End)), Action::set_iconic(1, true)]);
+        for _ in 0..3 {
+            placed_frame(&mut dock, vec![], &mut at);
+        }
+        assert!(at.left() > wide.left() && at.right() == wide.right(), "{case}: the strip shows at the right: {at:?}");
+        dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: true, stepped: false, sized: false, fits: false });
+        let held = ViewportInfo { maximized: Some(true), ..info(false, MAIN_AT) };
+        dock.windows.child_info(held.clone());
+        dock.frame(vec![]);
+        if held_expands {
+            set(&mut dock, vec![Action::set_iconic(1, false)]);
+            dock.frame(vec![]);
+            dock.widen = asked;
+            dock.frame(vec![]);
+        } else {
+            set(&mut dock, vec![Action::set_iconic(1, false)]);
+        }
+
+        at = at.translate(by);
+        dock.windows.child_info(info(true, at));
+        // The main window's listing lags the palette's own report.
+        dock.windows.child_listed(Some(held));
+        placed_frame(&mut dock, vec![], &mut at);
+        dock.windows.child_listed(None);
+        for _ in 0..2 {
+            placed_frame(&mut dock, vec![], &mut at);
+        }
+        let expected = Rect::from_min_size(Pos2::new(left, wide.top() + by.y), Vec2::new(PALETTE_MOST.x, wide.height()));
+        assert_eq!(at, expected, "{case}: the window");
+        let place = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
+        assert_eq!((place.position(), Vec2::from(place.normal.size)), (Some(expected.min.into()), expected.size()), "{case}: the model");
+    }
+}
+
 /// A native palette whose groups are minimized expands from icons to its tab strips in the pass of an OS restore. It
 /// takes its expanded width then, and its height once its groups are restored.
 #[trial]

@@ -1046,10 +1046,19 @@ fn shared_scale_of(ctx: &Context, facts: &viewports::Facts) -> Option<f32> {
     if super::shell::os_of(ctx) == craft_host::target::Os::Mac { Some(1.0) } else { scale_of(ctx, facts) }
 }
 
-/// The factor that takes a position in the points of a window with `facts`, at the interface zoom `zoom`, to the
-/// desktop space all the app's windows share ([`desktop_scale_of`]). `None` where the window's scale is not known.
-pub(super) fn desktop_per_point(ctx: &Context, facts: &viewports::Facts, zoom: f32) -> Option<f32> {
-    shared_scale_of(ctx, facts).map(|scale| scale * zoom).filter(|factor| factor.is_finite() && *factor > 0.0)
+/// [`desktop_scale_of`] where `facts` tell a usable scale.
+pub(super) fn usable_desktop_scale(ctx: &Context, facts: &viewports::Facts) -> Option<f32> {
+    shared_scale_of(ctx, facts).filter(|scale| scale.is_finite() && *scale > 0.0)
+}
+
+/// The factor that takes a position in the points of `viewport`'s window with `facts`, at the interface zoom `zoom`, to
+/// the desktop space all the app's windows share ([`desktop_scale_of`]). Facts that tell no scale go by the last one
+/// the window had. `None` where the window never had a known scale.
+pub(super) fn desktop_per_point(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts, zoom: f32) -> Option<f32> {
+    usable_desktop_scale(ctx, facts)
+        .or_else(|| PerViewport::<Record>::with(ctx, viewport, |record| record.desktop_scale))
+        .map(|scale| scale * zoom)
+        .filter(|factor| factor.is_finite() && *factor > 0.0)
 }
 
 /// Records the pointer of the viewport a drag runs in, `local` in that viewport's coordinates, as a desktop

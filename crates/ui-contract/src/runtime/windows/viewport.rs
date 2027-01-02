@@ -1645,7 +1645,7 @@ fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
     let place = place_of(facts).or_else(|| positionless().map(|room| Rect::from_min_size(Pos2::ZERO, room.size())));
     let scale = super::host::scale_of(ctx, facts);
     let zoom = facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
-    let per_point = desktop_per_point(ctx, facts, zoom);
+    let per_point = desktop_per_point(ctx, viewport, facts, zoom);
     PerViewport::<Record>::with(ctx, viewport, |record| {
         record.seen_scale = scale;
         // A change of the interface zoom changes the window's size in points while its pixels stay. That is no resize
@@ -1842,10 +1842,13 @@ pub(super) fn at_recorded(ctx: &Context, viewport: ViewportId, facts: viewports:
     let grow = known.size() - inner.size();
     let shown = facts.outer.map(|outer| Rect::from_min_size(outer.min + shift, outer.size() + grow));
     // The known corner is the commanded one until an outer report moves it. `facts` can be newer than the window's own
-    // pass, which takes the corner to the points of another scale or zoom.
+    // pass, which takes the corner to the points of another scale or zoom. They can also be older than a command at the
+    // current zoom, whose corner is already in the points of its size.
     let sent_to = || {
-        let zoom = facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
-        let ratio = from.zip(desktop_per_point(ctx, &facts, zoom)).map_or(1.0, |(from, to)| from / to);
+        let current = desktop_per_point(ctx, viewport, &facts, ctx.zoom_factor());
+        let reported = facts.zoom.and_then(|zoom| desktop_per_point(ctx, viewport, &facts, zoom));
+        let to = if from == current { current } else { reported.or(current) };
+        let ratio = from.zip(to).map_or(1.0, |(from, to)| from / to);
         Rect::from_min_size(Pos2::new(known.min.x * ratio, known.min.y * ratio), known.size())
     };
     viewports::Facts { inner: Some(Rect::from_min_size(inner.min + shift, known.size())), outer: shown.or_else(|| commanded.then(sent_to)), ..facts }

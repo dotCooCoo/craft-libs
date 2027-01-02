@@ -996,6 +996,8 @@ pub(crate) struct Record {
     commanded_outer: Option<Pos2>,
     /// The factor that takes the last commanded or reported corner to the shared desktop space (`desktop_per_point`).
     commanded_per_point: Option<f32>,
+    /// The last known scale of the shared desktop space per point at zoom 1. A report without a scale keeps it.
+    desktop_scale: Option<f32>,
     /// No move to `commanded_outer` is still to come: an outer report confirmed it, or a resize sent the known corner
     /// again. The first outer rect after reports without one then replaces it.
     corner_settled: bool,

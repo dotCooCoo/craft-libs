@@ -1,6 +1,6 @@
 //! The shell and window info each viewport sees.
 
-use super::host::scale_of;
+use super::host::{scale_of, usable_desktop_scale};
 use super::spec::chrome_of;
 use super::{Record, shared};
 use crate::runtime::egui::viewports;
@@ -167,7 +167,9 @@ pub fn shell_of(ctx: &Context, viewport: ViewportId) -> ShellInfo {
 /// Stores `facts` as the viewport's window facts and, on macOS where the app draws the title bar, measures the
 /// traffic lights for `WindowInfo.insets` (21.2). The measurement is AppKit's, so it runs here, outside every egui lock.
 pub(super) fn refresh(ctx: &Context, viewport: ViewportId, facts: viewports::Facts) {
+    let desktop_scale = usable_desktop_scale(ctx, &facts);
     let mut lights = PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.desktop_scale = desktop_scale.or(record.desktop_scale);
         record.facts = Some(viewports::Facts { zoom: facts.zoom.or_else(|| Some(ctx.zoom_factor())), ..facts });
         std::mem::take(&mut record.lights)
     });

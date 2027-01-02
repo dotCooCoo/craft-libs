@@ -18751,7 +18751,14 @@ fn a_macos_resize_converts_its_corner_before_the_child_reports_the_new_zoom() {
                     show_resizable_geometry_tool(ui);
                 }
                 assert_eq!(ui.ctx().zoom_factor(), zoom);
-                assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetInnerSize(size)));
+                let host = WindowHost::of(ui.ctx());
+                assert!(host.act(viewport, WindowAction::SetInnerSize(size)));
+                let place = host.placement(viewport, None).expect("the window is known");
+                assert_eq!(
+                    (place.position(), Vec2::from(place.normal.size)),
+                    (Some((anchor / zoom).into()), size),
+                    "moved {moved}, before child {before_child}: the place is in points at the new zoom"
+                );
                 if before_child {
                     show_resizable_geometry_tool(ui);
                 }
@@ -18769,6 +18776,48 @@ fn a_macos_resize_converts_its_corner_before_the_child_reports_the_new_zoom() {
                 "moved {moved}, before child {before_child}: {corners:?}"
             );
         }
+    }
+}
+
+/// A window stays at the desktop corner it was sent to when its next report tells no scale and a later one tells a new
+/// scale: the corner goes by the window's last known scale and the interface zoom of the command.
+#[trial]
+fn a_commanded_corner_goes_by_the_last_known_scale_when_a_report_has_none() {
+    let sent = Pos2::new(240.0, 160.0);
+    // The interface zoom of the report in between, whether the command goes out before that report, and the divisor that
+    // takes the corner to the points of the last report.
+    for (zoom, before, divisor) in [(1.0, false, 2.0), (1.0, true, 2.0), (2.0, false, 2.0), (2.0, true, 4.0)] {
+        let windows = windows_on(Os::Windows);
+        let report = |scale| ViewportInfo {
+            inner_rect: Some(Rect::from_min_size(Pos2::new(100.0, 120.0), Vec2::new(400.0, 300.0))),
+            native_pixels_per_point: scale,
+            ..ViewportInfo::default()
+        };
+        let send = |ui: &egui::Ui, viewport| assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetOuterPosition(sent)));
+        windows.child_info(report(Some(1.0)));
+        let viewport = builder_titled(&windows.frame(vec![], vec![], show_resizable_geometry_tool), "Tool").0;
+        if before {
+            windows.frame(vec![], vec![], |ui| {
+                show_resizable_geometry_tool(ui);
+                send(ui, viewport);
+            });
+        }
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        windows.child_info(report(None));
+        windows.frame(vec![], vec![], |ui| {
+            show_resizable_geometry_tool(ui);
+            assert_eq!(ui.ctx().zoom_factor(), zoom);
+            if !before {
+                send(ui, viewport);
+            }
+        });
+        windows.child_info(report(Some(2.0)));
+        windows.frame(vec![], vec![], |ui| {
+            show_resizable_geometry_tool(ui);
+            let place = WindowHost::of(ui.ctx()).placement(viewport, None).expect("the window is known");
+            let expected = Pos2::new(sent.x / divisor, sent.y / divisor);
+            assert_eq!(place.position(), Some(expected.into()), "zoom {zoom}, sent before the report: {before}");
+        });
     }
 }
 
