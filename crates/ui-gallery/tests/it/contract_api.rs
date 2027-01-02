@@ -148,11 +148,54 @@ fn only_the_run_without_an_argument_writes_the_page() {
     assert!(workspace.page() == printed.stdout, "the written page is the printed page");
 }
 
+/// The signatures of the members that `page` lists under the item `path`.
+fn members_of(page: &str, path: &str) -> BTreeSet<String> {
+    let entry = format!("- `{path}`: ");
+    let below = page.lines().skip_while(|line| !line.starts_with(&entry)).skip(1);
+    below.map_while(|line| line.strip_prefix("  - `")?.split_once('`')).map(|(signature, _)| signature.to_owned()).collect()
+}
+
+/// Two modules have a type `Shape`. Each method is listed under the one that its implementation names.
+#[trial]
+fn a_method_is_listed_under_the_type_that_its_implementation_names() {
+    let named = [
+        "use super::shape::Shape;\nimpl Shape { METHOD }\n",
+        "use super::shape::Shape as Form;\nimpl Form { METHOD }\n",
+        "use super::shape::*;\nimpl Shape { METHOD }\n",
+        "use super::*;\nimpl Shape { METHOD }\n",
+        "use crate::Shape;\nmod below { use super::Shape; impl Shape { METHOD } }\n",
+        "impl super::shape::Shape { METHOD }\n",
+        "impl crate::Shape { METHOD }\n",
+    ];
+    let workspace = Workspace::new();
+    let mut root = "pub mod shape;\npub mod other;\npub use shape::Shape;\n".to_owned();
+    let mut expected = BTreeSet::from(["pub fn own()".to_owned(), "pub fn far()".to_owned()]);
+    for (index, source) in named.iter().enumerate() {
+        root.push_str(&format!("mod named{index};\n"));
+        let method = format!("pub fn method{index}()");
+        workspace.write(&format!("crates/behavior/src/named{index}.rs"), source.replace("METHOD", &format!("{method} {{}}")).as_bytes());
+        expected.insert(method);
+    }
+    workspace.write("crates/behavior/src/lib.rs", root.as_bytes());
+    workspace.write("crates/behavior/src/shape.rs", b"/// A shape.\npub struct Shape;\nimpl Shape { pub fn own() {} }\n");
+    workspace.write(
+        "crates/behavior/src/other.rs",
+        b"/// Another shape.\npub struct Shape;\nimpl Shape { pub fn other() {} }\nmod below { use crate::shape::Shape; impl Shape { pub fn far() {} } }\n",
+    );
+
+    let output = contract_api(&workspace.package(), &["--print"]);
+    assert!(output.status.success(), "contract-api --print: {}", String::from_utf8_lossy(&output.stderr));
+    let page = String::from_utf8(output.stdout).expect("the page is UTF-8");
+    assert_eq!(members_of(&page, "craft_behavior::shape::Shape"), expected, "{page}");
+    assert_eq!(members_of(&page, "craft_behavior::other::Shape"), BTreeSet::from(["pub fn other()".to_owned()]), "{page}");
+}
+
 #[trial]
 fn a_source_that_cannot_be_used_is_named_and_no_page_is_written() {
     let root = "crates/behavior/src/lib.rs";
     let module = "crates/behavior/src/more.rs";
-    let cases: [(&str, &str, Option<&[u8]>, &str); 4] = [
+    let cases: [(&str, &str, Option<&[u8]>, &str); 5] = [
+        ("a method of a type that is not found", module, Some(b"impl Gone { pub fn two() {} }"), "Gone"),
         ("a module that does not parse", module, Some(b"pub fn two( {}"), "more.rs"),
         ("a module that is not UTF-8", module, Some(b"// \xff\n"), "more.rs"),
         ("a module without a source", module, None, "craft_behavior::more"),

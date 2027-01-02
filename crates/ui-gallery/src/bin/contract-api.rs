@@ -5,7 +5,7 @@
 //! `cl cargo run -p craft-ui-gallery --bin contract-api` rewrites the file; with `--print` it writes the page to the
 //! standard output and leaves the file alone. The `contract_api` trials of craft-ui-gallery compare the items of the
 //! file with the items of the printed page. When a source is missing or cannot be read or parsed, the program names it,
-//! writes no page and fails.
+//! writes no page and fails. It does the same for an implementation with public members whose type it does not find.
 //!
 //! The sources are those of the workspace whose package `CARGO_MANIFEST_DIR` names while the program runs, as Cargo and
 //! nextest set it. Without that variable they are those of the workspace that the program was built in.
@@ -17,7 +17,7 @@
 //! source to parse; the item's own docs and `Props` list them.
 
 use quote::ToTokens;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
@@ -77,11 +77,14 @@ struct Module {
     reachable: bool,
     defs: Vec<Def>,
     reexports: Vec<Reexport>,
+    /// The `use` items that are not public. An implementation can name its type through one.
+    imports: Vec<Reexport>,
     children: Vec<String>,
 }
 
 struct Impl {
-    type_name: String,
+    /// The path of the type as it is written, without generic arguments.
+    type_path: Vec<String>,
     module: String,
     members: Vec<Member>,
 }
@@ -92,7 +95,8 @@ struct Tree {
     impls: Vec<Impl>,
     /// Exported macros, by crate root.
     macros: Vec<(String, Def)>,
-    /// A message for each source that is missing or that cannot be read or parsed.
+    /// A message for each source that is missing or that cannot be read or parsed, and for each implementation with public
+    /// members whose type is not found.
     unread: Vec<String>,
 }
 
@@ -504,7 +508,7 @@ impl Walker<'_> {
     /// Walks the items of a module. Of the two folders, the first holds the sources of its modules, and the `path`
     /// attributes of its modules are relative to the second.
     fn items(&mut self, items: &[Item], module: &str, (dir, beside): (&Path, &Path), reachable: bool, doc: String) {
-        let mut entry = Module { doc, reachable, defs: Vec::new(), reexports: Vec::new(), children: Vec::new() };
+        let mut entry = Module { doc, reachable, defs: Vec::new(), reexports: Vec::new(), imports: Vec::new(), children: Vec::new() };
         let mut pending: Vec<PendingModule> = Vec::new();
         for item in items {
             if is_hidden(attrs_of(item))
@@ -526,9 +530,8 @@ impl Walker<'_> {
                 }
                 Item::Use(import) => Self::uses(import, &mut entry, is_hidden(&import.attrs)),
                 Item::Impl(imp) if imp.trait_.is_none() => {
-                    if let syn::Type::Path(path) = &*imp.self_ty
-                        && let Some(last) = path.path.segments.last()
-                    {
+                    if let syn::Type::Path(path) = &*imp.self_ty {
+                        let type_path = path.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
                         let members = imp
                             .items
                             .iter()
@@ -543,7 +546,7 @@ impl Walker<'_> {
                                 _ => None,
                             })
                             .collect();
-                        self.tree.impls.push(Impl { type_name: last.ident.to_string(), module: module.to_owned(), members });
+                        self.tree.impls.push(Impl { type_path, module: module.to_owned(), members });
                     }
                 }
                 Item::Macro(mac) if mac.mac.path.segments.last().is_some_and(|segment| segment.ident == "bitflags") => {
@@ -597,15 +600,13 @@ impl Walker<'_> {
     }
 
     fn uses(import: &ItemUse, entry: &mut Module, hidden: bool) {
-        if !is_public(&import.vis) {
-            return;
-        }
+        let list = if is_public(&import.vis) { &mut entry.reexports } else { &mut entry.imports };
         let mut found = Vec::new();
         collect_use(&import.tree, &mut Vec::new(), &mut found);
         for (path, alias, glob) in found {
             let written = path.join("::");
             // The target resolves once every module is parsed.
-            entry.reexports.push(Reexport { alias, target: Some(path), written, glob, hidden });
+            list.push(Reexport { alias, target: Some(path), written, glob, hidden });
         }
     }
 }
@@ -616,7 +617,7 @@ impl Tree {
         for key in declared.clone() {
             let known = |path: &str| declared.iter().any(|module| module == path);
             if let Some(module) = self.modules.get_mut(&key) {
-                for export in &mut module.reexports {
+                for export in module.reexports.iter_mut().chain(&mut module.imports) {
                     let Some(path) = export.target.take() else { continue };
                     export.target = absolute(&path, &key, &known);
                 }
@@ -624,29 +625,48 @@ impl Tree {
         }
     }
 
+    /// Puts the members of each implementation under its type. Adds a message for each one whose type is not found.
     fn attach_impls(&mut self) {
-        let impls = std::mem::take(&mut self.impls);
-        for imp in impls {
-            let same =
-                self.modules.get_mut(&imp.module).and_then(|module| module.defs.iter_mut().find(|def| def.is_type && def.name == imp.type_name));
-            if let Some(def) = same {
-                def.members.extend(imp.members);
-                continue;
-            }
-            // An impl written in a child module of the type's module.
-            let mut parent = imp.module.as_str();
-            let mut members = Some(imp.members);
-            while let Some((up, _)) = parent.rsplit_once("::") {
-                parent = up;
-                if let Some(def) =
-                    self.modules.get_mut(parent).and_then(|module| module.defs.iter_mut().find(|def| def.is_type && def.name == imp.type_name))
-                    && let Some(members) = members.take()
-                {
-                    def.members.extend(members);
-                    break;
-                }
+        for imp in std::mem::take(&mut self.impls) {
+            let at = self.type_of(&imp);
+            let module = at.as_ref().and_then(|(module, _)| self.modules.get_mut(module));
+            let def = module.zip(at.as_ref()).and_then(|(module, (_, name))| module.defs.iter_mut().find(|def| def.is_type && def.name == *name));
+            match def {
+                Some(def) => def.members.extend(imp.members),
+                None if imp.members.is_empty() => {}
+                None => self.unread.push(format!("the type {} of an implementation in {} is not found", imp.type_path.join("::"), imp.module)),
             }
         }
+    }
+
+    /// The module of the type that `imp` implements, and the type's own name.
+    fn type_of(&self, imp: &Impl) -> Option<(String, String)> {
+        let mut seen = BTreeSet::new();
+        if let [name] = imp.type_path.as_slice() {
+            return self.type_at(&imp.module, name, &mut seen);
+        }
+        let path = absolute(&imp.type_path, &imp.module, &|path| self.modules.contains_key(path))?;
+        let (name, module) = path.split_last()?;
+        self.type_at(&module.join("::"), name, &mut seen)
+    }
+
+    /// The module of the type that `name` stands for in `module`, and the type's own name: a type of the module, or one
+    /// that the module imports. An import by name goes before a glob import. `seen` has the names looked up before.
+    fn type_at(&self, module: &str, name: &str, seen: &mut BTreeSet<(String, String)>) -> Option<(String, String)> {
+        let entry = self.modules.get(module)?;
+        let at = (module.to_owned(), name.to_owned());
+        if entry.defs.iter().any(|def| def.is_type && def.name == name) {
+            return Some(at);
+        }
+        if !seen.insert(at) {
+            return None;
+        }
+        let imports = || entry.reexports.iter().chain(&entry.imports);
+        let written = imports().filter(|import| !import.glob && import.alias == name).find_map(|import| {
+            let (last, parent) = import.target.as_ref()?.split_last()?;
+            self.type_at(&parent.join("::"), last, seen)
+        });
+        written.or_else(|| imports().filter(|import| import.glob).find_map(|import| self.type_at(&import.target.as_ref()?.join("::"), name, seen)))
     }
 
     fn def(&self, module: &str, name: &str, depth: usize) -> Option<(String, &Def)> {
