@@ -2454,9 +2454,9 @@ impl Component for TransformBox<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let (Some(space), Some(shown)) = (canvas_space(&cx.env), cx.value().copied()) else { return };
-        let held = cx.press_slot::<Grip>().is_some() || cx.press_slot::<EndGrip>().is_some() || cx.press_slot::<AtPress>().is_some();
+        let held = cx.press_slot::<Grip>().is_some() || cx.press_slot::<EndGrip>().is_some();
         // A box that only shows follows no more than a drag that began before, and a press it let go to its end.
-        if !self.takes_input() && !held {
+        if !self.takes_input() && !held && cx.press_slot::<AtPress>().is_none() {
             return;
         }
         // Neither a shown box nor the strips offer the line's controls: a press on one that is no drag yet is over.
