@@ -1406,6 +1406,25 @@ impl<'a> BezierOverlay<'a> {
         }
     }
 
+    /// A one-shot `edit` of `paths` by arrow presses, when it moves a point as `view` shows it or changes whether a knot is
+    /// smooth. One arrow moves a point by at least one document unit, and arrows that cancel out can leave it a rounding
+    /// error away from where it was.
+    fn set_nudged(&mut self, cx: &mut Cx<'_, Self>, view: &ObjectView, paths: &[EditPath], edit: PathEdit) {
+        fn knots(paths: &[EditPath]) -> impl Iterator<Item = &Knot> {
+            paths.iter().flat_map(|path| &path.subpaths).flat_map(|sub| &sub.knots)
+        }
+        let moved = |now: Point, was: Point| view.document_length(now - was) > 1e-6;
+        let mut next = paths.to_vec();
+        if edit.apply_all(&mut next)
+            && knots(&next).zip(knots(paths)).any(|(now, was)| {
+                now.smooth != was.smooth || moved(now.anchor, was.anchor) || moved(now.in_ctrl, was.in_ctrl) || moved(now.out_ctrl, was.out_ctrl)
+            })
+        {
+            cx.set(next);
+            self.report.change = Some(edit);
+        }
+    }
+
     /// Whether the tool is a Convert Point whose host opted into [`hidden_anchor_move`](Self::hidden_anchor_move).
     fn moves_hidden_anchors(&self) -> bool {
         self.tool == BezierTool::Convert && self.hidden_anchor_move
@@ -1791,12 +1810,13 @@ impl<'a> BezierOverlay<'a> {
                 self.report.select = Some(self.selecting(path.key, path.knot_refs().collect(), None));
             }
         }
+        let view = self.view_of(space);
         let mut nudges = Vec::new();
         while keyed && let Some((direction, mods)) = cx.intents().take_nudge() {
             let distance = if mods.shift { NUDGE_FAR } else { NUDGE };
-            nudges.push((nudge_vector(&self.view_of(space), direction, distance), mods.alt));
+            nudges.push((nudge_vector(&view, direction, distance), mods.alt));
         }
-        self.nudge(cx, paths, current, &nudges);
+        self.nudge(cx, &view, paths, current, &nudges);
         if self.tool == BezierTool::Curvature
             && cx.intents().take(Intent::Submit)
             && let Some(Item { kind: Kind::Anchor, key, knot, .. }) = current
@@ -1825,7 +1845,7 @@ impl<'a> BezierOverlay<'a> {
 
     /// Moves the picked handle, or else the selected anchors, by the `nudges` of a pass, each with whether Alt was held.
     /// They are one edit, which the host applies from `change`.
-    fn nudge(&mut self, cx: &mut Cx<'_, Self>, paths: &[EditPath], current: Option<&Item>, nudges: &[(Vec2, bool)]) {
+    fn nudge(&mut self, cx: &mut Cx<'_, Self>, view: &ObjectView, paths: &[EditPath], current: Option<&Item>, nudges: &[(Vec2, bool)]) {
         if nudges.is_empty() {
             return;
         }
@@ -1840,7 +1860,7 @@ impl<'a> BezierOverlay<'a> {
                 });
                 let mut through: Vec<(Point, bool)> = places.collect();
                 if let Some((to, alone)) = through.pop() {
-                    self.set(cx, paths, PathEdit::MoveHandle { path: *key, knot: *knot, side: *side, through, to, alone });
+                    self.set_nudged(cx, view, paths, PathEdit::MoveHandle { path: *key, knot: *knot, side: *side, through, to, alone });
                 }
             }
             return;
@@ -1855,7 +1875,7 @@ impl<'a> BezierOverlay<'a> {
             } else {
                 PathEdit::MoveAnchors { path, anchors, by }
             };
-            self.set(cx, paths, edit);
+            self.set_nudged(cx, view, paths, edit);
         }
     }
 
