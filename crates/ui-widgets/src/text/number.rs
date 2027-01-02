@@ -647,6 +647,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// the wheel, AccessKit steps and the step halves are unchanged.
     #[prop(flag)]
     step_from_typed: bool,
+    /// The value an arrow key, the wheel, a step or a scrub starts from while the field is blank, kept in the range: what
+    /// the blank stands for, such as 100 for the scale of text that has none of its own. Without it a blank field starts
+    /// from 0. The field still shows nothing while it is blank.
+    #[prop(quantity = "field value")]
+    blank_start: Option<f64>,
     /// The decimals a committed value is rounded to, and a scrubbed one where the field would scrub finer; the display
     /// keeps the codec's, except that a percent field with no decimals of its own shows none when this is 0 ("10%").
     #[prop]
@@ -961,6 +966,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             mixed_word: false,
             derived: false,
             derived_word: None,
+            blank_start: None,
             commit_decimals: None,
             typing_decimals: None,
             offset_precision: OffsetPrecision::Shown,
@@ -1205,7 +1211,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             rule.low = rule.low.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
             rule.high = rule.high.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
         }
+        // A start too large for the shown unit counts as none, so a step of the blank field stays a number.
+        let start = self.blank_start.filter(|start| start.is_finite()).map(|start| rule.settle(start * self.scale));
+        if let Some(start) = start.filter(|start| start.is_finite()) {
+            rule.blank = start;
+        }
         rule
+    }
+
+    /// The value an edit of a blank field starts from: blank where the value can be, else the number a step starts from.
+    fn blank_value(&self) -> V {
+        V::blank().unwrap_or_else(|| V::of_number(self.to_stored(self.rule().blank())))
     }
 
     /// The look of the text part: the number's, or the fraction's in a toolbar's split face.
@@ -1823,7 +1839,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             return None;
         }
         let step = (whole_step(rule.step) * scale).round().max(1.0);
-        let whole_rule = Rule { low, high, step };
+        let whole_rule = Rule { low, high, step, blank: rule.blank };
         let next =
             if as_is && !self.round_trip_f32 { whole_rule.added(from, notches, 1.0) } else { self.ruled_step(&whole_rule, from, notches, 1.0) };
         // Retain the original endpoint where conversion put it a few ulps from a whole unit.
@@ -2148,7 +2164,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
         let draft = cx.text(&text_part::<V>())?.draft.clone()?;
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        let start = cx.value().cloned().or_else(V::blank).unwrap_or_else(|| V::of_number(self.rule().blank()));
+        let start = cx.value().cloned().unwrap_or_else(|| self.blank_value());
         let mut ruled = self.ruled(&cx.env, false, names);
         ruled.stepped = cx.recall::<SteppedDraft>().0;
         // Text that is no number commits as the fallback, but the draft stands for no number until then.
@@ -2314,7 +2330,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // including in content-sized color rows, and let the existing text editor scroll the complete value.
         let content = (content_sized(cx) || self.field_look == super::FieldLook::Inline) && !self.round_trip_f32;
         // A mixed field is sized as it is with a value, so it keeps its width when the selection changes.
-        let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
+        let blank = self.blank_value();
         let shown = cx.value();
         let no_zoom_value = self.status_zoom && self.shows_blank(shown);
         let mut text = if no_zoom_value {
@@ -2449,7 +2465,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.submits_edit |= enter == NumberEnter::EndsEdit;
         let shown = cx.value();
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
+        let blank = self.blank_value();
         let mut ruled = self.ruled(&cx.env, shown.is_none(), names);
         if self.applies_on_commit {
             ruled.stepped = cx.recall::<SteppedDraft>().0;
@@ -2523,7 +2539,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// Dragging the field body outside edit mode moves by the scrub step per point unless `label_scrub_only` is set.
     /// With `scrub_by_label`, dragging the side label uses the same step.
     /// Dragging the popup slider's chevron moves the value as far as the same drag on the slider.
-    /// A stored NaN or infinity scrubs from 0, as a blank field does.
+    /// A stored NaN or infinity scrubs from where a blank field does: 0, or `blank_start`.
     fn scrub(&self) -> Option<Scrub<V>> {
         let rule = self.rule();
         let field_rule = rule.clone();
@@ -2583,14 +2599,15 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let (plain, part_write) = (Arc::clone(&write), Arc::clone(&write));
         let mut scrub = Scrub::new(
             drag,
-            // A blank field or a stored NaN or infinity starts the scrub at 0.
+            // A blank field or a stored NaN or infinity starts the scrub at 0, or at `blank_start`.
             move |value: &V| {
                 let number = value.number().filter(|number| number.is_finite()).map(|number| number * scale);
-                shown_rule.displayed(number.unwrap_or(0.0), clamp_display)
+                shown_rule.displayed(number.unwrap_or(shown_rule.blank), clamp_display)
             },
             move |number| V::of_number(plain(number, number)),
         )
-        .write_from_start(move |start, number| V::of_number(write(start, number)));
+        .write_from_start(move |start, number| V::of_number(write(start, number)))
+        .blank_start(rule.blank);
         if !self.label_scrub_only {
             scrub = scrub.on_field();
         }
@@ -2628,7 +2645,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// without a dropdown, with Alt by a tenth where the decimals show it (else by the step); on a field with presets
     /// or a popup slider Alt+Down opens the dropdown instead, so it has no fine key step, and the wheel keeps its Alt
     /// fine step. With `whole_steps` none of them has one. A step starts from the applied value (the text part applies
-    /// a typed draft first), or from 0 kept in the range while the field is blank. A wheel run is one edit gesture that
+    /// a typed draft first), or while the field is blank from 0 or `blank_start`, kept in the range. A wheel run is one edit gesture that
     /// the wheel gesture's end commits; a key or an AccessKit set during the run commits it first and steps from the
     /// value it showed.
     ///

@@ -723,8 +723,8 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f6
 }
 
 /// A [`scale_drag`] of a distorted box about its reference point: the box scales in the document
-/// ([`scaled_along_sides`]), so the point keeps its place among the corners, and a proportional corner stays on the line
-/// from it.
+/// along the mean directions of its sides ([`sides_frame`]), so the point keeps its place among the corners, a dragged
+/// side keeps its middle under the pointer, and a proportional corner stays on the line from the point.
 fn scale_distorted(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis: bool) -> Option<BoxState> {
     let q = &g.quad0;
     // Seen from the reference point, along the box's sides.
@@ -780,7 +780,7 @@ fn scale_distorted(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis
         }
         _ => return None,
     };
-    let at = |t: f64| scaled_along_sides(q, g.pivot0, 1.0 + (ku - 1.0) * t, 1.0 + (kv - 1.0) * t);
+    let at = |t: f64| scaled_in_frame(q, g.pivot0, sides_frame, 1.0 + (ku - 1.0) * t, 1.0 + (kv - 1.0) * t);
     let mut quad = at(1.0)?;
     // Two factors shorten a side that lies along neither axis by more than the floor of one allows. Then the scale stops
     // where the first side reaches the minimum; a side already shorter keeps its length.
@@ -805,18 +805,39 @@ fn scale_distorted(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis
 /// The frame of `quad` with its origin at `at`: one axis is the mean of its top and bottom, the other of its left and
 /// right, so seen from the centre the middles of the sides lie on the axes. `None` for a collapsed box.
 fn sides_frame(q: &[Point; 4], at: Point) -> Option<Affine> {
-    let x = ((q[1] - q[0]) + (q[2] - q[3])) / 2.0;
-    let y = ((q[3] - q[0]) + (q[2] - q[1])) / 2.0;
+    frame_of(((q[1] - q[0]) + (q[2] - q[3])) / 2.0, down_mean(q), at)
+}
+
+/// The frame of `quad` with its origin at `at`: one axis is the top or bottom that the box is read from
+/// ([`BoxState::sides_read`]), the other the mean of its left and right. A scale along these axes keeps the direction of
+/// the side the angle is read from, and W and H read by its factors. The frame of [`sides_frame`] when the two axes are
+/// one direction.
+fn read_frame(q: &[Point; 4], at: Point) -> Option<Affine> {
+    let state = BoxState { quad: *q, pivot: at };
+    let [x, _] = state.sides_of(state.sides_read().0, false);
+    frame_of(x, down_mean(q), at).or_else(|| sides_frame(q, at))
+}
+
+/// The mean of the left and right sides, top to bottom.
+fn down_mean(q: &[Point; 4]) -> Vec2 {
+    ((q[3] - q[0]) + (q[2] - q[1])) / 2.0
+}
+
+/// The frame with the axes `x` and `y` and its origin at `at`; `None` when they span no area.
+fn frame_of(x: Vec2, y: Vec2, at: Point) -> Option<Affine> {
     (x.cross(y).abs() >= 1e-12).then(|| Affine::new([x.x, x.y, y.x, y.y, at.x, at.y]))
 }
 
-/// `quad` scaled about `at` by `ku` and `kv` along the mean directions of its sides: with two equal factors
-/// the same shape at another size, whatever its sides. `None` for a box whose sides have no two mean directions.
-fn scaled_along_sides(quad: &[Point; 4], at: Point, ku: f64, kv: f64) -> Option<[Point; 4]> {
+/// A frame of a box about a point: [`sides_frame`] or [`read_frame`].
+type FrameOf = fn(&[Point; 4], Point) -> Option<Affine>;
+
+/// `quad` scaled about `at` by `ku` and `kv` along the axes of its `frame`: with two equal factors
+/// the same shape at another size, whatever its sides. `None` for a box that has no such frame.
+fn scaled_in_frame(quad: &[Point; 4], at: Point, frame: FrameOf, ku: f64, kv: f64) -> Option<[Point; 4]> {
     let scaled = if ku == kv {
         quad.map(|q| at + (q - at) * ku)
     } else {
-        let frame = sides_frame(quad, at)?;
+        let frame = frame(quad, at)?;
         let map = frame * Affine::scale_non_uniform(ku, kv) * frame.inverse();
         quad.map(|q| map * q)
     };
@@ -1204,7 +1225,7 @@ impl BoxState {
 
     /// Whether scaling `before` along its own axes gives this box: its corners are an upright rectangle in the unit square
     /// of `before`. A distorted box scaled from an opposite side keeps its perspective, so its
-    /// [`distortion`](Self::distortion) changes. About its reference point it scales along the mean directions of its sides
+    /// [`distortion`](Self::distortion) changes. About its reference point it scales along the directions of its sides
     /// instead, which [`is_scaled_along_sides_from`](Self::is_scaled_along_sides_from) tells.
     fn is_scaled_from(&self, before: &BoxState) -> bool {
         if self.is_scaled_along_sides_from(before) {
@@ -1215,19 +1236,22 @@ impl BoxState {
         [a.y - b.y, d.y - c.y, a.x - d.x, b.x - c.x].iter().all(|off| off.abs() <= 1e-7)
     }
 
-    /// Whether [`scaled_along_sides`] about the reference point of `before` takes it to this box, also with its corners
-    /// swapped by a flip about its centre.
+    /// Whether [`scaled_in_frame`] about the reference point of `before` takes it to this box, by a drag
+    /// ([`sides_frame`]) or by typed sizes ([`read_frame`]), also with its corners swapped by a flip about its centre.
     fn is_scaled_along_sides_from(&self, before: &BoxState) -> bool {
-        let Some(inverse) = sides_frame(&before.quad, before.pivot).map(|frame| frame.inverse()) else { return false };
-        let local = |quad: [Point; 4]| quad.map(|corner| (inverse * corner).to_vec2());
-        let (now, [a, b, c, d]) = (local(self.quad), local(before.quad));
+        let [a, b, c, d] = before.quad;
         [[a, b, c, d], [b, a, d, c], [d, c, b, a], [c, d, a, b]].iter().any(|was| {
-            let factor = |axis: fn(&Vec2) -> f64| {
-                let (dot, square) = now.iter().zip(was).fold((0.0, 0.0), |(d, s), (n, w)| (d + axis(n) * axis(w), s + axis(w) * axis(w)));
-                dot / square
-            };
-            let (ku, kv) = (factor(|v| v.x), factor(|v| v.y));
-            now.iter().zip(was).all(|(n, w)| (n.x - w.x * ku).abs() <= 1e-7 && (n.y - w.y * kv).abs() <= 1e-7)
+            [sides_frame as FrameOf, read_frame].iter().any(|frame| {
+                let Some(inverse) = frame(was, before.pivot).map(|frame| frame.inverse()) else { return false };
+                let local = |quad: &[Point; 4]| quad.map(|corner| (inverse * corner).to_vec2());
+                let (now, was) = (local(&self.quad), local(was));
+                let factor = |axis: fn(&Vec2) -> f64| {
+                    let (dot, square) = now.iter().zip(&was).fold((0.0, 0.0), |(d, s), (n, w)| (d + axis(n) * axis(w), s + axis(w) * axis(w)));
+                    dot / square
+                };
+                let (ku, kv) = (factor(|v| v.x), factor(|v| v.y));
+                now.iter().zip(&was).all(|(n, w)| (n.x - w.x * ku).abs() <= 1e-7 && (n.y - w.y * kv).abs() <= 1e-7)
+            })
         })
     }
 
@@ -1250,7 +1274,7 @@ impl BoxState {
     }
 
     /// The box with the options bar's fields set to `to`: W and H scale it along its own axes (a distorted box along the
-    /// mean directions of its sides, see [`scaled_about_pivot`](Self::scaled_about_pivot)), the
+    /// directions of its sides, see [`scaled_about_pivot`](Self::scaled_about_pivot)), the
     /// angle turns it and the skews lean it, each about the reference point, which stays put. A W or H of the
     /// other sign mirrors the box in place, whatever its angle.
     /// `skew_v` is the V skew the box reads with now ([`parts`](Self::parts)); fields equal to the
@@ -1258,9 +1282,9 @@ impl BoxState {
     pub fn with_parts(&self, rect: Rect, skew_v: f64, mut to: Parts) -> Self {
         let mut s = *self;
         let now = s.parts(rect, skew_v);
-        // A distorted box scales and mirrors in the document along the mean directions of its sides, so its affine
-        // reading moves with the corners. When only W and H were asked to change, that drift is not an angle or skew
-        // edit and must not be undone.
+        // A distorted box scales and mirrors in the document, where its H skew moves with the corners, and its angle too
+        // once another side is the longer one. When only W and H were asked to change, that drift is not an angle or
+        // skew edit and must not be undone.
         let distorted = !self.is_parallelogram();
         if distorted && to.angle == now.angle && to.skew_h == now.skew_h && to.skew_v == skew_v {
             return s.scaled_about_pivot(ratio(to.w, now.w), ratio(to.h, now.h));
@@ -1426,9 +1450,10 @@ impl BoxState {
 
     /// Scaled by `kx` and `ky` along the box's own axes about the reference point. A negative
     /// factor mirrors that axis; both negative is a half turn. A distorted box scales in the document
-    /// along the mean directions of its sides, so two factors of one size keep its shape, and a flip of it about its
-    /// centre only swaps its corners;
-    /// about any other point it goes to the other side of that point.
+    /// along the longer of its top and bottom, the side its angle is read from, and the mean direction of its left and
+    /// right. So two factors of one size keep its shape, and with different ones W and H read by their factors and the
+    /// angle stays, as long as the same sides are the longer ones afterwards. A flip of it about its centre only swaps
+    /// its corners; about any other point it goes to the other side of that point.
     ///
     /// A box flat along one axis (a straight line, turned or not) takes the factor of the side that has length along
     /// the line, and that of its flat side across it: a line through the reference point stays on itself.
@@ -1446,7 +1471,7 @@ impl BoxState {
                 (kx, ky) = (kx.abs(), ky.abs());
             }
             if kx != 1.0 || ky != 1.0 {
-                let Some(scaled) = scaled_along_sides(&quad, self.pivot, kx, ky) else { return *self };
+                let Some(scaled) = scaled_in_frame(&quad, self.pivot, read_frame, kx, ky) else { return *self };
                 quad = scaled;
             }
             return BoxState { quad, pivot: self.pivot };

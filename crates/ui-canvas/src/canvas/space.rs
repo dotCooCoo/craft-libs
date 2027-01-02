@@ -262,12 +262,37 @@ impl CanvasSpace {
     /// the pattern over it, a page's shadow or border line, and the outline of the picture on it. What lies over the
     /// canvas (a cursor, a control, a panel) is never in it. Before the canvas's body has painted, a sample reads the
     /// pass before; a tool that runs after the body reads this pass's. `None` on a page, where the pasteboard is left
-    /// uncovered, outside the canvas and once the pasteboard is no longer shown.
+    /// uncovered, outside the canvas and once the pasteboard is no longer shown. Also `None` where a picture reaches past
+    /// its document over the pasteboard ([`Extent::Region`](super::Extent::Region), [`Extent::Tiled`](super::Extent::Tiled)),
+    /// transparent there or not: [`surround_color_with`](Self::surround_color_with) takes the picture's pixel from the app.
+    /// A picture's document that lies over the pasteboard, as between two artboards, is not part of the sample; its
+    /// checkerboard is.
     pub fn surround_color_at(&self, ctx: &egui::Context, pos: Pos2) -> Option<egui::Color32> {
+        self.surround_color(ctx, pos, None)
+    }
+
+    /// [`surround_color_at`](Self::surround_color_at) with the pictures that show at `pos` blended over the pasteboard.
+    /// `picture` gets the id of a picture's display ([`RasterDisplayOutput::response`](super::RasterDisplayOutput)) and a
+    /// point of its document, in pixels from its top left, and gives the premultiplied colour of the pixel there: for a
+    /// copy of the document the point it repeats, and for a region around the document a point outside it. A mapped
+    /// texture gives the point its mesh puts there. For a mapped picture the app paints, the declared footprint
+    /// determines coverage and the app receives the document point through each copy's view. The callback runs in paint
+    /// order for each picture at `pos`, including each overlapping copy or mesh triangle.
+    /// `None` from it makes the answer `None` unless something opaque lies over that picture.
+    pub fn surround_color_with(
+        &self,
+        ctx: &egui::Context,
+        pos: Pos2,
+        mut picture: impl FnMut(egui::Id, craft_behavior::kurbo::Point) -> Option<egui::Color32>,
+    ) -> Option<egui::Color32> {
+        self.surround_color(ctx, pos, Some(&mut picture))
+    }
+
+    fn surround_color(&self, ctx: &egui::Context, pos: Pos2, picture: Option<super::drawn_surround::ReadPicture<'_>>) -> Option<egui::Color32> {
         if !self.view.rect.contains(pos) {
             return None;
         }
-        super::drawn_surround::color_at(ctx, self.canvas?, pos, self.pixels_per_point)
+        super::drawn_surround::color_at(ctx, self.canvas?, pos, self.pixels_per_point, picture)
     }
 
     /// Appends `shapes` to the canvas's picture slot, so they paint under every canvas control of the body, in show

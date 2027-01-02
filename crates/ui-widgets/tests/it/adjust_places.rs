@@ -58,6 +58,33 @@ fn rects(fixture: &mut Fixture, within: Rect) -> Vec<Rect> {
     fixture.frame_shapes().iter().filter_map(rect).filter(inside).collect()
 }
 
+/// Enter picks the point the arrow keys reached, also in a region that leaves Enter to its dialog.
+#[trial]
+fn enter_picks_the_focused_point_in_a_region_that_leaves_enter_to_its_dialog() {
+    use craft_ui::contract::EnterConfirms;
+    use craft_ui::runtime::env::{AppValues, with_values};
+    use egui::{Key, Modifiers};
+    for confirms in [false, true] {
+        let picked = Rc::new(Cell::new(Some(Anchor9::TopLeft)));
+        let out = picked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = picked.get();
+            let region = |values: &mut AppValues| {
+                values.set(EnterConfirms::new(confirms));
+            };
+            with_values(ui, region, |ui| {
+                ReferencePoint::new("Point", Bind::bound(&mut value)).show(ui);
+            });
+            picked.set(value);
+        });
+        fixture.settle();
+        for key in [Key::Tab, Key::ArrowRight, Key::Enter] {
+            fixture.key(key, Modifiers::NONE).settle();
+        }
+        assert_eq!(out.get(), Some(Anchor9::Top), "the region leaves Enter: {confirms}");
+    }
+}
+
 /// A press on the last square drawn picks the last point, also in a picker an app gives more room than its squares take.
 #[trial]
 fn a_press_on_a_drawn_square_picks_its_point() {

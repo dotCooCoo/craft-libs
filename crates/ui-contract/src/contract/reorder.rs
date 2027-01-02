@@ -198,12 +198,17 @@ pub fn sibling_gap_at(outline: &dyn NavOutline, grabbed: usize, row_rect: impl F
     Some(TreeGap { insert, parent: parent_of(outline, grabbed), mark: tree_line(row_rect(first), rtl, step, outline.depth(grabbed), y) })
 }
 
+/// The gap before row `row`, among its siblings, marked along the top of `rect`, the row's own.
+pub(crate) fn gap_above(outline: &dyn NavOutline, row: usize, rect: Rect, rtl: bool, step: f32) -> TreeGap {
+    TreeGap { insert: row, parent: parent_of(outline, row), mark: tree_line(rect, rtl, step, outline.depth(row), rect.min.y) }
+}
+
 /// Where a copy of the subtree at row `root` lands beside it, for a pointer over the subtree: before it above the middle of
 /// its first row, else after its last row.
 pub(crate) fn gap_beside(outline: &dyn NavOutline, root: usize, row_rect: impl Fn(usize) -> Rect, rtl: bool, step: f32, at: Pos2) -> TreeGap {
     let (parent, depth, first) = (parent_of(outline, root), outline.depth(root), row_rect(root));
     if at.y < first.center().y {
-        return TreeGap { insert: root, parent, mark: tree_line(first, rtl, step, depth, first.min.y) };
+        return gap_above(outline, root, first, rtl, step);
     }
     let after = (root + 1..outline.len()).find(|&below| outline.depth(below) <= depth).unwrap_or(outline.len());
     let last = row_rect(after - 1);

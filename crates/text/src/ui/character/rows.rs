@@ -347,7 +347,8 @@ impl Lengths<'_> {
     }
 
     /// A percentage field that is blank while `value` is `None` and reports `None` once it is emptied. A typed number
-    /// commits as the whole number the field shows. The field fills its grid cell.
+    /// commits as the whole number the field shows, and a step or a scrub of the blank field starts from 100 %, the size
+    /// of unscaled text. The field fills its grid cell.
     pub(super) fn blank_percent(
         &self,
         ui: &mut Ui,
@@ -361,6 +362,7 @@ impl Lengths<'_> {
                 .unit_kind(UnitKind::Percent)
                 .step(UnitKind::Percent.step())
                 .commit_decimals(0)
+                .blank_start(100.0)
                 .scrub_by_label()
                 .sizing(Sizing::FillWidth);
             self.targeted(field).show(ui).edit.events

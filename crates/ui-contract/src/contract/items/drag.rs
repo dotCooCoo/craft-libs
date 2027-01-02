@@ -888,7 +888,33 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let gap = reorder::gap_beside(&outline, root, |row| self.screen(layout, rect, row, offset, rtl), rtl, step, at);
             Some(Spot { over: root, insert: gap.insert, parent: gap.parent, mark: gap.mark.mapped(|point| self.on_screen(point)) })
         });
+        let spot = spot.map(|spot| match step {
+            Some(step) if copies => {
+                self.above_last_root(comp, payload, &spot, |row| self.screen(layout, rect, row, offset, rtl), rtl, step).unwrap_or(spot)
+            }
+            _ => spot,
+        });
         spot.filter(|spot| comp.accepts(payload, Some(&self.source.key(spot.over)), spot.insert))
+    }
+
+    /// The gap above the last root row, for a copy of every root that `spot` puts below that row where nothing may lie
+    /// ([`Collection::copies_below`]). `None` when `spot` stands.
+    fn above_last_root(
+        &self,
+        comp: &C,
+        payload: &ListDrag<C::Key>,
+        spot: &Spot,
+        row_rect: impl Fn(usize) -> Rect,
+        rtl: bool,
+        step: f32,
+    ) -> Option<Spot> {
+        let last = (0..self.source.len()).rev().find(|&row| self.source.depth(row) == 0)?;
+        let below = spot.parent.is_none() && spot.insert > last;
+        if !below || comp.copies_below(&self.source.key(last)) || !self.drags_every_root(payload) {
+            return None;
+        }
+        let gap = reorder::gap_above(&Outline::new(&*self.source), last, row_rect(last), rtl, step);
+        Some(Spot { over: last, insert: gap.insert, parent: gap.parent, mark: gap.mark.mapped(|point| self.on_screen(point)) })
     }
 
     /// The outermost dragged row a drop inside the group row `parent` would land in; `None` when it lands in none, so
@@ -900,7 +926,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Whether the drag carries every row of the top level.
     fn drags_every_root(&self, payload: &ListDrag<C::Key>) -> bool {
-        (0..self.source.len()).filter(|&row| self.source.depth(row) == 0).all(|row| payload.keys.contains(&self.source.key(row)))
+        let dragged: std::collections::HashSet<&C::Key> = payload.keys.iter().collect();
+        (0..self.source.len()).filter(|&row| self.source.depth(row) == 0).all(|row| dragged.contains(&self.source.key(row)))
     }
 
     /// The move a drop of the collection's own `payload` at `landed` makes; `None` when the source holds none of the

@@ -23,6 +23,7 @@ pub(crate) mod stories;
 
 pub use detail::{DetailPlan, snap_to_texels};
 
+use super::drawn_surround::{Painted, PaintedPicture, Piece, weights};
 use super::{AppPaint, PixelRect, RasterSource, canvas_space};
 use crate::contract::{Access, Common, Component, Cx, NoValue, Outcome, PaintUi, Props as _, Role};
 use crate::primitives::textures::UNTINTED;
@@ -34,7 +35,7 @@ use crate::runtime::env::Label;
 use crate::runtime::memory::Remember as _;
 use crate::style::{ComponentStyle, RuleLook, RuleWidth, StyleCx};
 use craft_behavior::geometry::quad::Homography;
-use craft_behavior::kurbo::{Point as Point64, Rect as Rect64};
+use craft_behavior::kurbo::{BezPath, PathEl, Point as Point64, Rect as Rect64, Shape as _};
 use craft_behavior::{CanvasView, Metrics, PixelSize};
 use detail::{outside, shares_texels, texel_extent, texel_origin};
 use egui::epaint::{Mesh, Vertex};
@@ -262,6 +263,94 @@ struct Shown {
     textures: Option<Textures>,
 }
 
+/// Where a display's own pixels show on screen, kept for a sample of the canvas at a point.
+#[derive(Clone, Debug)]
+pub(super) struct Reach {
+    view: CanvasView,
+    size: PixelSize,
+    /// The document, or the region around it, that a picture with no mapping covers.
+    bounds: PixelRect,
+    tiles: Tiles,
+    /// The copies cover the whole view.
+    wrap: bool,
+    mapping: Option<MappedReach>,
+}
+
+#[derive(Clone, Debug)]
+enum MappedReach {
+    Mesh(Mapping),
+    Painted(BezPath),
+}
+
+impl Reach {
+    fn document(&self) -> Rect64 {
+        Rect64::new(0.0, 0.0, f64::from(self.size.width), f64::from(self.size.height))
+    }
+
+    /// Whether the screen point `pos` lies past the document.
+    pub(super) fn past_document(&self, pos: Pos2) -> bool {
+        !self.document().contains(self.view.to_doc(pos))
+    }
+
+    /// The points of the picture, in pixels from its top left, that show at the screen point `pos`, in paint order: one
+    /// for the picture or the copy there, more where copies or parts of a mapped picture overlap, none where nothing of
+    /// it shows. A copy gives the point it repeats. A mapped texture gives the point its mesh puts there. A mapped
+    /// picture the app paints covers the declared footprint and gives the document point through that copy's view.
+    pub(super) fn pixels_at(&self, pos: Pos2) -> Vec<Point64> {
+        if let Some(MappedReach::Mesh(mapping)) = &self.mapping {
+            return self.mapped_pixels(mapping, pos);
+        }
+        let doc = self.view.to_doc(pos);
+        if self.wrap {
+            let (width, height) = (f64::from(self.size.width), f64::from(self.size.height));
+            return vec![Point64::new(doc.x.rem_euclid(width), doc.y.rem_euclid(height))];
+        }
+        let bounds = document_rect(self.bounds);
+        let copies = self.tiles.offsets().map(|offset| Point64::new(doc.x - f64::from(offset.x), doc.y - f64::from(offset.y)));
+        copies
+            .filter(|point| match &self.mapping {
+                Some(MappedReach::Painted(area)) => area.contains(*point),
+                _ => bounds.contains(*point),
+            })
+            .collect()
+    }
+
+    /// The points that show at `pos` of a picture drawn through `mapping`, read from the triangles of its mesh
+    /// ([`mapped_mesh`]), whose cells can reach past the frame.
+    fn mapped_pixels(&self, mapping: &Mapping, pos: Pos2) -> Vec<Point64> {
+        let n = mapping.cells;
+        let document = self.document();
+        let corner = |(i, j): (u32, u32)| {
+            let (s, t) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+            (self.view.to_screen(mapping.at(s, t)), Point64::new(s * document.width(), t * document.height()))
+        };
+        let cells: Vec<[(Pos2, Point64); 4]> =
+            mapping.drawn_cells().map(|(i, j)| [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(corner)).collect();
+        let mut reach = egui::Rect::NOTHING;
+        for (pos, _) in cells.iter().flatten() {
+            reach.extend_with(*pos);
+        }
+        let doc = self.view.to_doc(pos);
+        let in_triangle = |at: Pos2, corners: [(Pos2, Point64); 3]| {
+            let weights = weights(corners.map(|(pos, _)| pos), at)?;
+            let sum = corners.iter().zip(weights).fold((0.0, 0.0), |(x, y), ((_, pixel), weight)| {
+                let weight = f64::from(weight);
+                (x + pixel.x * weight, y + pixel.y * weight)
+            });
+            Some(Point64::from(sum))
+        };
+        let mut pixels = Vec::new();
+        for offset in self.tiles.offsets() {
+            let at = self.view.to_screen(Point64::new(doc.x - f64::from(offset.x), doc.y - f64::from(offset.y)));
+            if reach.contains(at) {
+                let triangles = cells.iter().flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]]);
+                pixels.extend(triangles.filter_map(|corners| in_triangle(at, corners)));
+            }
+        }
+        pixels
+    }
+}
+
 /// The revision each texture of a display shows, which is what the source is asked about: what changed since then.
 /// It lives as long as the display does, so a pass the display skipped loses no damage.
 #[derive(Clone, Default)]
@@ -394,6 +483,22 @@ struct Mapping {
 }
 
 impl Mapping {
+    /// The document point where the frame puts the picture's point `(s, t)`, as shares of its width and height.
+    fn at(&self, s: f64, t: f64) -> Point64 {
+        let placed = self.placed;
+        self.frame.apply(Point64::new(placed.x0 + s * placed.width(), placed.y0 + t * placed.height()))
+    }
+
+    /// The columns and rows of the mesh cells to draw, row by row: those whose centre lies in the frame's unit square.
+    fn drawn_cells(&self) -> impl Iterator<Item = (u32, u32)> + use<> {
+        let (n, placed) = (self.cells, self.placed);
+        (0..n).flat_map(move |j| (0..n).map(move |i| (i, j))).filter(move |&(i, j)| {
+            let x = placed.x0 + (f64::from(i) + 0.5) / f64::from(n) * placed.width();
+            let y = placed.y0 + (f64::from(j) + 0.5) / f64::from(n) * placed.height();
+            (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)
+        })
+    }
+
     /// The picture's area on screen through `view`, clockwise from the top left: the frame's image of `placed`
     /// clipped to the unit square, where the checkerboard and the edge go. `None` when nothing of `placed` lies in
     /// the unit square.
@@ -777,7 +882,8 @@ impl Component for RasterDisplay<'_> {
         let Some(shown) = &self.shown else {
             // With nothing to show it has no outline either, as a picture painted without one.
             if let Some(canvas) = space.and_then(|space| space.canvas()) {
-                super::drawn_surround::keep_outline(&cx.response.ctx, canvas, None, false);
+                let nothing = PaintedPicture { id: cx.response.id, corner: None, in_slot: false, pieces: Vec::new() };
+                super::drawn_surround::keep_picture(&cx.response.ctx, canvas, nothing);
             }
             return;
         };
@@ -792,6 +898,9 @@ impl Component for RasterDisplay<'_> {
             Some(mapping) => mapping.corners(&shown.view),
             None => Some(shown.view.quad(Rect64::new(0.0, 0.0, f64::from(shown.size.width), f64::from(shown.size.height)))),
         };
+        // What the display paints, in paint order, for a sample of the canvas. The picture slot has the canvas's clip.
+        let clip = if first.is_some() { egui::Rect::EVERYTHING } else { painter.painter.clip_rect() };
+        let mut painted: Vec<Painted> = Vec::new();
         if let Some(checker) = &self.checkerboard {
             let bounds = shown.bounds;
             let bounds = Rect64::new(f64::from(bounds.x0), f64::from(bounds.y0), f64::from(bounds.x1), f64::from(bounds.y1));
@@ -808,7 +917,9 @@ impl Component for RasterDisplay<'_> {
             };
             // A light cell sits at the picture's top-left corner on screen, wherever the view puts the picture.
             let origin = corners.map_or(shown.view.rect.min, |corners| corners[0]);
+            let cells = checker.cells(&ui.env.tokens, origin);
             for area in areas.into_iter().flatten() {
+                painted.push(Painted { clip, piece: Piece::Checker { quad: area, cells } });
                 painter.painter.add(checker.shape(painter.painter.ctx(), &ui.env.tokens, CheckerArea::Quad(area), origin));
             }
         }
@@ -817,8 +928,30 @@ impl Component for RasterDisplay<'_> {
         if let Some(fill) = self.region_fill {
             for band in ring(shown.bounds, PixelRect::of_size(shown.size)) {
                 let band = Rect64::new(f64::from(band.x0), f64::from(band.y0), f64::from(band.x1), f64::from(band.y1));
-                painter.painter.add(Shape::convex_polygon(shown.view.quad(band).to_vec(), fill, egui::Stroke::NONE));
+                let band = Shape::convex_polygon(shown.view.quad(band).to_vec(), fill, egui::Stroke::NONE);
+                painted.push(Painted { clip, piece: Piece::Shape(band.clone()) });
+                painter.painter.add(band);
             }
+        }
+        // A provided frame covers the document alone, whatever the extent.
+        let covers = match &self.picture {
+            Picture::Source(_) => shown.textures.is_some().then_some(shown.bounds),
+            Picture::Provided { frame, .. } => frame.is_some().then(|| PixelRect::of_size(shown.size)),
+            Picture::Painted { .. } => Some(shown.bounds),
+        };
+        if let Some(bounds) = covers {
+            let (view, size, tiles) = (shown.view, shown.size, shown.tiles.clone());
+            let mapping = self.mapping.map(|mapping| match self.picture {
+                Picture::Painted { .. } => {
+                    let area = mapping.doc_corners().map_or_else(BezPath::new, |[a, b, c, d]| {
+                        BezPath::from_vec(vec![PathEl::MoveTo(a), PathEl::LineTo(b), PathEl::LineTo(c), PathEl::LineTo(d), PathEl::ClosePath])
+                    });
+                    MappedReach::Painted(area)
+                }
+                _ => MappedReach::Mesh(mapping),
+            });
+            let reach = Reach { view, size, bounds, tiles, wrap: shown.wrap.is_some(), mapping };
+            painted.push(Painted { clip, piece: Piece::Picture(Box::new(reach)) });
         }
         match (&mut self.picture, &shown.textures, &self.mapping, shown.wrap) {
             (Picture::Source(_), Some(textures), Some(mapping), _) => {
@@ -902,7 +1035,16 @@ impl Component for RasterDisplay<'_> {
             painter.with_draw(|draw| edge(draw, corners, self.outline_color));
         }
         if let Some(canvas) = space.and_then(|space| space.canvas()) {
-            super::drawn_surround::keep_outline(painter.painter.ctx(), canvas, mark, first.is_some());
+            let ctx = painter.painter.ctx();
+            let outline = mark.map(|mark| mark.shapes_after(ctx)).unwrap_or_default();
+            painted.extend(
+                outline
+                    .into_iter()
+                    .map(|outline| Painted { clip: if first.is_some() { clip } else { outline.clip_rect }, piece: Piece::Shape(outline.shape) }),
+            );
+            let corner = Some(shown.view.rect.min);
+            let picture = PaintedPicture { id: cx.response.id, corner, in_slot: first.is_some(), pieces: painted };
+            super::drawn_surround::keep_picture(ctx, canvas, picture);
         }
         if let (Some(first), Some(space)) = (first, space) {
             let ctx = painter.painter.ctx().clone();
@@ -1176,11 +1318,7 @@ fn mapped_mesh(view: &CanvasView, texture: CachedTexture, factor: u32, size: Pix
 /// [`mapped_mesh`] of a texture whose document part spans `u` by `v` of its texture coordinates.
 fn mapped_mesh_uv(view: &CanvasView, texture: egui::TextureId, u: f32, v: f32, mapping: &Mapping) -> Option<Shape> {
     let n = mapping.cells;
-    let placed = mapping.placed;
-    let at = |s: f64, t: f64| {
-        let p = mapping.frame.apply(Point64::new(placed.x0 + s * placed.width(), placed.y0 + t * placed.height()));
-        view.to_screen(p)
-    };
+    let at = |s: f64, t: f64| view.to_screen(mapping.at(s, t));
     let mut mesh = Mesh::with_texture(texture);
     for j in 0..=n {
         for i in 0..=n {
@@ -1190,17 +1328,10 @@ fn mapped_mesh_uv(view: &CanvasView, texture: egui::TextureId, u: f32, v: f32, m
         }
     }
     let row = n + 1;
-    for j in 0..n {
-        for i in 0..n {
-            let x = placed.x0 + (f64::from(i) + 0.5) / f64::from(n) * placed.width();
-            let y = placed.y0 + (f64::from(j) + 0.5) / f64::from(n) * placed.height();
-            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
-                continue;
-            }
-            let a = j * row + i;
-            mesh.add_triangle(a, a + 1, a + row + 1);
-            mesh.add_triangle(a, a + row + 1, a + row);
-        }
+    for (i, j) in mapping.drawn_cells() {
+        let a = j * row + i;
+        mesh.add_triangle(a, a + 1, a + row + 1);
+        mesh.add_triangle(a, a + row + 1, a + row);
     }
     (!mesh.indices.is_empty()).then(|| Shape::mesh(mesh))
 }

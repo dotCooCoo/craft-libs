@@ -74,6 +74,15 @@ pub fn claim(ctx: &Context, owner: Id, chord: Chord) {
     current(ctx, |stage| stage.claims.push((owner, chord)));
 }
 
+/// Leaves the presses that stand for `chord` to the shortcuts, though `owner` claims another chord they stand for too:
+/// with `?` left, a press of Shift with the `/` key gives way if the winning keymap binding uses `?`.
+/// Lasts as long as a [`claim`].
+#[doc(hidden)]
+pub fn leave_to_shortcuts(ctx: &Context, owner: Id, chord: Chord) {
+    crate::runtime::replay::journal(ctx, || (owner, chord), |ctx, &(owner, chord)| leave_to_shortcuts(ctx, owner, chord));
+    current(ctx, |stage| stage.left.push((owner, chord)));
+}
+
 /// Claims bare Escape for a focused component's ongoing primary pointer edit. A later Escape in the same input
 /// batch as that press's release waits until the release has ended the edit, just like an unclaimed Escape.
 #[doc(hidden)]

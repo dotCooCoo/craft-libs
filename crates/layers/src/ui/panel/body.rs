@@ -149,6 +149,8 @@ pub(super) fn show_body<T: LayerTree>(
         })
         .top_level_takes(|drag| relaxed || tree.top_level_takes(&drag.keys))
         .top_level_only(|drag| only_on_top(tree, &drag.keys))
+        // The same rule as `copy_beside_itself`, so the mark shows where the copy lands.
+        .copies_below(|last| !(last.is_layer() && tree.info(last.layer()).background))
         .drag_payload({
             let document = cx.document;
             move |drag: &ListDrag<LayerRowKey<T::Id>>| Some(LayersDrag::of_rows(drag, document))

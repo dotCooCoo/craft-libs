@@ -60,6 +60,17 @@ impl Decls {
         self.parts.iter().zip(&self.extras)
     }
 
+    /// A press on a focusable part moves key focus to it, unless the part keeps the focus where it is or takes Enter
+    /// itself.
+    pub(crate) fn take_focus(&mut self) {
+        for (part, extras) in self.parts.iter_mut().zip(&self.extras) {
+            let own_enter = extras.button_keys || extras.activate.is_some_and(ActivateKeys::enter);
+            if extras.focusable && !own_enter && part.sense.takes_press() && !part.sense.contains(Sense::KEEP_FOCUS) {
+                part.sense |= Sense::TAKE_FOCUS;
+            }
+        }
+    }
+
     /// A press on any part leaves key focus where it is, as a press on the component itself does (`own_sense`).
     pub(crate) fn keep_focus(&mut self) {
         for part in &mut self.parts {

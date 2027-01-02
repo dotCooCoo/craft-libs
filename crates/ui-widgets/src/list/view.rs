@@ -135,6 +135,10 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// takes the nearest gap between two top-level rows wherever it is over them, and never goes into one.
     #[prop(func = "Fn(&ListDrag<K>) -> bool")]
     top_level_only: Option<DragTest<'a, K>>,
+    /// Whether a copy of every top-level row of a tree may land below the last of them, which the test gets. Where it may
+    /// not, a drop there lands above that row, and the drop mark shows above it. Unset, it may.
+    #[prop(func = "Fn(&K) -> bool")]
+    copies_below: Option<RowTest<'a, K>>,
     /// Whether two rows share a parent, for `DragScope::Siblings` over rows shown without the groups that hold them. Unset,
     /// the list reads it from the rows' depths.
     #[prop(func = "Fn(&K, &K) -> bool")]
@@ -226,6 +230,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             accepts_move: None,
             top_level_takes: None,
             top_level_only: None,
+            copies_below: None,
             siblings: None,
             drags_with: None,
             listbox: false,
@@ -565,6 +570,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn top_level_only(&self, drag: &ListDrag<K>) -> bool {
         self.top_level_only.as_ref().is_some_and(|test| test.passes(drag))
+    }
+
+    fn copies_below(&self, last: &K) -> bool {
+        self.copies_below.as_ref().is_none_or(|test| test.passes(last))
     }
 
     fn siblings(&self, a: &K, b: &K) -> Option<bool> {

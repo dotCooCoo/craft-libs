@@ -686,6 +686,8 @@ pub struct Scrub<V> {
     pub(crate) write: Arc<dyn Fn(f64, f64) -> V + Send + Sync>,
     /// `write` for a drag on one of `parts`; `None` uses `write`.
     pub(crate) part_write: Option<Arc<dyn Fn(f64, f64) -> V + Send + Sync>>,
+    /// The number a drag starts from while the control shows no one value.
+    pub(crate) blank: f64,
 }
 
 impl<V> Clone for Scrub<V> {
@@ -698,6 +700,7 @@ impl<V> Clone for Scrub<V> {
             read: Arc::clone(&self.read),
             write: Arc::clone(&self.write),
             part_write: self.part_write.clone(),
+            blank: self.blank,
         }
     }
 }
@@ -707,7 +710,14 @@ impl<V> Scrub<V> {
     /// Both may capture the control's decimals and step, so a scrubbed value is rounded the way the control rounds.
     pub fn new(drag: ValueDrag, read: impl Fn(&V) -> f64 + Send + Sync + 'static, write: impl Fn(f64) -> V + Send + Sync + 'static) -> Self {
         let write = Arc::new(move |_, number| write(number));
-        Scrub { drag, by_label: false, on_field: false, parts: Vec::new(), read: Arc::new(read), write, part_write: None }
+        Scrub { drag, by_label: false, on_field: false, parts: Vec::new(), read: Arc::new(read), write, part_write: None, blank: 0.0 }
+    }
+
+    /// The number a drag starts from while the control shows no one value, as for a mixed selection; 0 when not set.
+    #[must_use]
+    pub fn blank_start(mut self, number: f64) -> Self {
+        self.blank = number;
+        self
     }
 
     /// Makes a value of a number with `write`, which also gets the number the drag started from as its first argument,

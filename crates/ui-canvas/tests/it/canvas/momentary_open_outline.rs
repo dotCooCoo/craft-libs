@@ -3,9 +3,10 @@
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CancelReason, CanvasView};
-use craft_keymap::Key as ChordKey;
+use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::canvas::{
-    Canvas, CanvasTool, Momentary, NavigationOptions, ToolAction, ToolClaims, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass,
+    Canvas, CanvasTool, Momentary, MomentaryCommands, NavigationOptions, ToolAction, ToolClaims, ToolContext, ToolHost, ToolKey, ToolPath,
+    ToolPointer, ViewCommands, tool_pass,
 };
 use craft_ui::contract::{CommandSet, ShowContainer as _};
 use craft_ui::primitives::Draw;
@@ -15,7 +16,7 @@ use craft_ui::runtime::frame;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Event, Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -70,13 +71,17 @@ type ShownView = Rc<Cell<Option<CanvasView>>>;
 
 /// A canvas of a 1200 x 900 document at 400 %, its host running the momentary set and the open outline.
 fn outline_canvas() -> (Fixture, ShownView, Rc<RefCell<Seen>>) {
+    outline_canvas_with_claims(&[])
+}
+
+fn outline_canvas_with_claims(claims: &'static [Chord]) -> (Fixture, ShownView, Rc<RefCell<Seen>>) {
     let (view, seen) = (Rc::new(Cell::new(None::<CanvasView>)), Rc::new(RefCell::new(Seen::default())));
     let (shown, mut tool) = (Rc::clone(&view), Outline(Rc::clone(&seen)));
     let mut set = Momentary::new(NavigationOptions::default());
     let mut fixture = Fixture::new(move |ui| {
         let current = shown.get().unwrap_or_else(|| CanvasView::new(ui.available_rect_before_wrap(), Point::new(600.0, 450.0), 4.0));
         let mut reply = None;
-        let output = Canvas::new("Document").document(Size::new(1200.0, 900.0)).view(current).show(ui, |ui, body| {
+        let output = Canvas::new("Document").document(Size::new(1200.0, 900.0)).view(current).key_claims(claims).show(ui, |ui, body| {
             if let Some(pass) = tool_pass(&body.env) {
                 reply = Some(ToolHost::new().momentary(&mut set).run(ui, &pass, &mut tool));
             }
@@ -110,6 +115,101 @@ fn space_between_the_presses_of_an_open_outline_is_the_hand() {
     assert_eq!(seen.borrow().presses, 1);
     assert_eq!(seen.borrow().keys, [ChordKey::B]);
     assert_eq!(center(), panned, "the outline's press moves no view");
+}
+
+/// With the Hand on a letter, that letter pans between the outline's presses and is the outline's while its press is down.
+/// Space and the other letters are the outline's.
+#[trial]
+fn a_letter_bound_to_the_hand_pans_between_the_presses_of_an_open_outline() {
+    for (key, chord, other, other_chord) in [(Key::H, ChordKey::H, Key::Q, ChordKey::Q), (Key::Q, ChordKey::Q, Key::H, ChordKey::H)] {
+        let (mut fixture, view, seen) = outline_canvas();
+        let keys = vec![Binding::parse(key.name()).expect("a letter parses")];
+        let catalog = AppCatalog::new(Vec::new(), 1).expect("the catalog is valid").replace_defaults(MomentaryCommands::Hand.id(), keys);
+        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+        let center = || view.get().expect("the canvas ran").center;
+        let before = center();
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(key, Modifiers::NONE)]).settle();
+        fixture.frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + Vec2::splat(40.0))]);
+        fixture.frame(vec![pointer::release(at + Vec2::splat(40.0))]).frame(vec![key_release(key, Modifiers::NONE)]).settle();
+        let panned = center();
+        assert_ne!(panned, before, "{key:?} and a drag pan the view");
+        assert_eq!(seen.borrow().presses, 0, "{key:?}: the outline had no press");
+        assert!(seen.borrow().keys.is_empty(), "{key:?}: the outline is not offered the Hand's key: {:?}", seen.borrow().keys);
+
+        for tapped in [Key::Space, other] {
+            fixture.frame(vec![key_press(tapped, Modifiers::NONE)]).frame(vec![key_release(tapped, Modifiers::NONE)]).settle();
+        }
+        assert_eq!(seen.borrow().keys, [ChordKey::Space, other_chord], "the Hand on {key:?} leaves the other keys to the outline");
+
+        seen.borrow_mut().keys.clear();
+        fixture.frame(vec![pointer::moved(at)]).frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + Vec2::splat(20.0))]);
+        fixture.frame(vec![key_press(key, Modifiers::NONE)]).frame(vec![pointer::moved(at + Vec2::splat(40.0))]);
+        assert_eq!(seen.borrow().keys, [chord], "the tool that holds the press takes {key:?}");
+        fixture.frame(vec![pointer::release(at + Vec2::splat(40.0))]).frame(vec![key_release(key, Modifiers::NONE)]).settle();
+        assert_eq!(center(), panned, "{key:?}: no pan during the outline's press");
+    }
+}
+
+/// A symbol typed with Shift is also a press of Shift with its base key. With the Hand on the symbol, neither reading of
+/// the press is the outline's.
+#[trial]
+fn a_shifted_symbol_bound_to_the_hand_pans_between_the_presses_of_an_open_outline() {
+    // Each with its base key, which the outline keeps without Shift.
+    for (binding, key, base, kept) in [
+        ("?", Key::Questionmark, Key::Slash, ChordKey::Slash),
+        ("+", Key::Plus, Key::Equals, ChordKey::Equals),
+        ("Shift+/", Key::Questionmark, Key::Slash, ChordKey::Slash),
+    ] {
+        let (mut fixture, view, seen) = outline_canvas();
+        let keys = vec![Binding::parse(binding).expect("a symbol parses")];
+        let catalog = AppCatalog::new(Vec::new(), 1).expect("the catalog is valid").replace_defaults(MomentaryCommands::Hand.id(), keys);
+        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+        let before = view.get().expect("the canvas ran").center;
+        let typed = |pressed| Event::Key { key, physical_key: Some(base), pressed, repeat: false, modifiers: Modifiers::SHIFT };
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![typed(true)]).settle();
+        fixture.frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + Vec2::splat(40.0))]);
+        fixture.frame(vec![pointer::release(at + Vec2::splat(40.0))]).frame(vec![typed(false)]).settle();
+        assert_ne!(view.get().expect("the canvas ran").center, before, "{binding} and a drag pan the view");
+        assert!(seen.borrow().keys.is_empty(), "{binding}: the outline is not offered the Hand's key: {:?}", seen.borrow().keys);
+        fixture.frame(vec![key_press(base, Modifiers::NONE)]).frame(vec![key_release(base, Modifiers::NONE)]).settle();
+        assert_eq!(seen.borrow().keys, [kept], "{binding}: the key without Shift is the outline's");
+    }
+}
+
+fn shift_slash(pressed: bool) -> Event {
+    Event::Key { key: Key::Questionmark, physical_key: Some(Key::Slash), pressed, repeat: false, modifiers: Modifiers::SHIFT }
+}
+
+#[trial]
+fn a_shifted_symbol_stays_with_the_outline_when_the_winning_binding_is_for_another_command() {
+    let (mut fixture, view, seen) = outline_canvas();
+    let binding = |key| vec![Binding::parse(key).expect("the trial's chord parses")];
+    let catalog = AppCatalog::new(Vec::new(), 1)
+        .expect("the catalog is valid")
+        .replace_defaults(MomentaryCommands::Hand.id(), binding("?"))
+        .replace_defaults(ViewCommands::ActualPixels.id(), binding("Shift+?"));
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]).settle();
+    let zoom = view.get().expect("the canvas ran").zoom;
+    fixture.frame(vec![shift_slash(true)]).frame(vec![shift_slash(false)]).settle();
+    assert_eq!(seen.borrow().keys.len(), 1, "the outline keeps Shift+/ when Actual Pixels wins the keymap lookup");
+    assert_eq!(view.get().expect("the canvas ran").zoom, zoom, "Actual Pixels did not run");
+}
+
+#[trial]
+fn a_declared_canvas_claim_keeps_shift_slash_from_the_hand() {
+    const CLAIMS: &[Chord] = &[Chord::new(Mods::SHIFT, ChordKey::Slash)];
+    let (mut fixture, _, seen) = outline_canvas_with_claims(CLAIMS);
+    let keys = vec![Binding::parse("?").expect("the trial's chord parses")];
+    let catalog = AppCatalog::new(Vec::new(), 1).expect("the catalog is valid").replace_defaults(MomentaryCommands::Hand.id(), keys);
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]).settle();
+    fixture.frame(vec![shift_slash(true)]).frame(vec![shift_slash(false)]).settle();
+    assert_eq!(seen.borrow().keys, [ChordKey::Slash], "the focused canvas still claims Shift+/");
 }
 
 /// Backspace while Space is down reaches neither the outline nor the app; one that comes with Space's release is the

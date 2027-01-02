@@ -519,6 +519,8 @@ pub(crate) struct TypeFacts {
     pub binds_view: bool,
     /// `PRESS_TAKES_FOCUS`.
     pub press_takes_focus: bool,
+    /// `LEAVES_ENTER`.
+    pub leaves_enter: bool,
     /// `DISABLED` is `Faded`.
     pub faded: bool,
     /// `RULE`.
@@ -541,6 +543,7 @@ impl TypeFacts {
             labelled_after: C::LABELLED_AFTER,
             binds_view: C::BINDS_VIEW,
             press_takes_focus: C::PRESS_TAKES_FOCUS,
+            leaves_enter: C::LEAVES_ENTER,
             faded: C::DISABLED == super::DisabledLook::Faded,
             rule: C::RULE,
             style_key: TypeId::of::<C::StyleKey>(),
@@ -843,23 +846,31 @@ fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool, keeps: bo
 }
 
 /// Changes the stop's `keys` to those of its region: in one that leaves Enter to its dialog (`EnterConfirms`), a closed
-/// dropdown gives up Enter and keeps Space. An editable combo box is a text stop, whose Enter is its own.
+/// dropdown and a component that declares it (`LEAVES_ENTER`) give up Enter and keep Space. An editable combo box is a
+/// text stop, whose Enter is its own.
 // It edits in place: the caller's frame counts on the stack of nested containers.
 fn leave_enter(env: &Env, facts: &TypeFacts, keys: &mut focus::KeyUse) {
-    let dropdown = facts.role == Role::COMBO_BOX && !focus::takes_letters(keys) && keys.activate == focus::ActivateKeys::Both;
-    if dropdown && env.values.get::<crate::contract::EnterConfirms>().0 {
+    let choice = facts.role == Role::COMBO_BOX || facts.leaves_enter;
+    let leaves = choice && !focus::takes_letters(keys) && keys.activate == focus::ActivateKeys::Both;
+    if leaves && env.values.get::<crate::contract::EnterConfirms>().0 {
         keys.activate = focus::ActivateKeys::Space;
     }
 }
 
 /// In a region that leaves Enter to its dialog (`EnterConfirms`), a press on a control that takes no Enter takes the
-/// focus. A text field keeps its own rule: a scrub over it leaves the focus alone. `keys` are those its stop registers
-/// with, before `leave_enter`.
-fn press_confirms(env: &Env, facts: &TypeFacts, mut keys: focus::KeyUse, resolved: &Resolved, own: &mut Sense) {
+/// focus, and so does a press on one of its focusable parts that Space activates (a segment). A text field keeps its own
+/// rule: a scrub over it leaves the focus alone. `keys` are those its stop registers with, before `leave_enter`.
+fn press_confirms(env: &Env, facts: &TypeFacts, mut keys: focus::KeyUse, resolved: &Resolved, own: &mut Sense, parts: &mut PartsStep) {
     leave_enter(env, facts, &mut keys);
-    let stop = resolved.enabled && own.contains(Sense::FOCUS) && own.takes_press() && !own.contains(Sense::KEEP_FOCUS);
-    if stop && !keys.activate.enter() && !focus::takes_letters(&keys) && env.values.get::<crate::contract::EnterConfirms>().0 {
+    let takes = resolved.enabled && !own.contains(Sense::KEEP_FOCUS) && !keys.activate.enter() && !focus::takes_letters(&keys);
+    if !takes || !env.values.get::<crate::contract::EnterConfirms>().0 {
+        return;
+    }
+    if own.contains(Sense::FOCUS) && own.takes_press() {
         *own |= Sense::TAKE_FOCUS;
+    }
+    if keys.activate.space() {
+        parts.decls.take_focus();
     }
 }
 
@@ -1395,7 +1406,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let (holder_widget, text_keys) = text_holder(id, &parts, keys, drafting);
     let keeps = env.values.get::<crate::contract::PressKeepsFocus>().0 && !facts.press_takes_focus && !focus::takes_letters(&keys);
     let mut own = own_sense(e, resolved, inert, keeps);
-    press_confirms(env, facts, text_keys.unwrap_or(keys), resolved, &mut own);
+    press_confirms(env, facts, text_keys.unwrap_or(keys), resolved, &mut own, &mut parts);
     if keeps {
         parts.decls.keep_focus();
     }

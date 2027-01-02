@@ -1,4 +1,4 @@
-//! Enter as the preferences window's OK: after a click on a checkbox and after a pick from a list it applies and closes,
+//! Enter as the preferences window's OK: after a click on a checkbox or a segment and after a pick from a list it applies and closes,
 //! though the window opens with the focus in the search field. An open list and the search field keep their own Enter.
 
 use craft_ui::contract::{Bind, Entry, Role};
@@ -19,6 +19,8 @@ struct Values {
 struct Model {
     draft: Values,
     saved: Values,
+    /// The Method choice shows as a row of segments.
+    segments: bool,
 }
 
 impl PreferencesModel for Model {
@@ -29,7 +31,7 @@ impl PreferencesModel for Model {
             "General",
             vec![
                 RowSpec::new("snap", "Snap", RowKind::Bool(self.draft.snap)),
-                RowSpec::new("method", "Method", RowKind::choice(&self.draft.method, methods)).pills(false),
+                RowSpec::new("method", "Method", RowKind::choice(&self.draft.method, methods)).pills(self.segments),
             ],
         )]
     }
@@ -71,14 +73,19 @@ struct Rig {
 impl Rig {
     /// A classic window, shown until it closes. It opens with the focus in the search field.
     fn new() -> Self {
+        Self::with(PreferencesLayout::Classic, false)
+    }
+
+    /// As [`new`](Self::new), in `layout` and with the Method choice as segments or as a list.
+    fn with(layout: PreferencesLayout, segments: bool) -> Self {
         let values = Values { snap: false, method: "bicubic".to_owned() };
-        let model = Rc::new(RefCell::new(Model { draft: values.clone(), saved: values }));
+        let model = Rc::new(RefCell::new(Model { draft: values.clone(), saved: values, segments }));
         let closed = Rc::new(RefCell::new(None));
         let (shown, answer) = (model.clone(), closed.clone());
         let mut state = PreferencesState::default();
         let mut fixture = Fixture::new(move |ui| {
             if answer.borrow().is_none() {
-                let window = PreferencesWindow::new(Bind::bound(&mut state)).layout(PreferencesLayout::Classic).embedded();
+                let window = PreferencesWindow::new(Bind::bound(&mut state)).layout(layout).embedded();
                 *answer.borrow_mut() = window.show(ui, &mut *shown.borrow_mut()).closed;
             }
         });
@@ -114,6 +121,28 @@ fn enter_after_a_click_on_a_checkbox_applies_and_closes() {
     rig.key(Key::Enter);
     assert!(rig.confirmed(), "Enter is OK");
     assert!(rig.model.borrow().saved.snap, "the tick is applied");
+}
+
+#[trial]
+fn enter_after_a_click_on_a_segment_applies_and_closes() {
+    let mut rig = Rig::with(PreferencesLayout::Paged, true);
+    rig.click("Nearest Neighbor");
+    assert_eq!(rig.model.borrow().draft.method, "nearest", "the click picks the segment");
+    rig.key(Key::Enter);
+    assert!(rig.confirmed(), "Enter is OK");
+    assert_eq!(rig.model.borrow().saved.method, "nearest", "the pick is applied");
+}
+
+#[trial]
+fn arrows_and_space_after_a_click_on_a_segment_stay_with_the_choice() {
+    let mut rig = Rig::with(PreferencesLayout::Paged, true);
+    rig.click("Nearest Neighbor");
+    rig.key(Key::ArrowLeft);
+    rig.key(Key::Space);
+    assert_eq!(rig.model.borrow().draft.method, "bicubic", "the keys pick the segment beside the clicked one");
+    assert!(rig.closed.borrow().is_none(), "neither key confirms");
+    rig.key(Key::Enter);
+    assert!(rig.confirmed(), "Enter is OK");
 }
 
 #[trial]

@@ -293,9 +293,37 @@ fn an_alt_drag_of_the_only_layer_copies_it_beside_itself() {
             fixture.hold(Modifiers::ALT);
             let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
             assert_eq!(landed, Some((vec![1], 1, position, true)), "{what} at {to:?}");
-            assert!(matches!(mark, Some(DropMark::Line { .. })), "{what} at {to:?} shows a line: {mark:?}");
+            let Some(DropMark::Line { from: start, to: end, .. }) = mark else { panic!("{what} at {to:?} shows a line: {mark:?}") };
+            let on_top = start.y == end.y && (start.y - shown.rect.top()).abs() < shown.rect.height() / 4.0;
+            assert_eq!(on_top, position == LayerPosition::Before, "{what} at {to:?}: the line {start:?} is where the copy lands");
             fixture.hold(Modifiers::NONE);
             assert_eq!(marked_drop(&mut fixture, &app, from, to).1, None, "{what} at {to:?} without Alt");
+        }
+    }
+}
+
+/// An Alt-drag of every layer to below the last one copies them above a Background and below any other layer, and the line
+/// shows at that gap.
+#[trial]
+fn an_alt_drag_of_every_layer_lands_above_a_background_where_the_line_shows() {
+    for background in [true, false] {
+        let mut tree = FakeLayers::default();
+        let top = tree.add(None, LayerInfo::new("Top", LayerKind::Pixel), false);
+        let mut info = LayerInfo::new("Last", LayerKind::Pixel);
+        info.background = background;
+        let last = tree.add(None, info, false);
+        tree.selection.layers = vec![top, last];
+        let (mut fixture, app) = rig(tree);
+        fixture.hold(Modifiers::ALT);
+        let (from, shown) = (row(&fixture, "Top").center(), row(&fixture, "Last"));
+        let under = Pos2::new(shown.center().x, shown.rect.bottom() + 20.0);
+        for (to, above) in [(at(&shown, 0.1), true), (at(&shown, 0.9), background), (under, background)] {
+            let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
+            let position = if above { LayerPosition::Before } else { LayerPosition::After };
+            assert_eq!(landed, Some((vec![top, last], last, position, true)), "Background {background}, at {to:?}");
+            let Some(DropMark::Line { from: start, .. }) = mark else { panic!("Background {background}, at {to:?} shows a line: {mark:?}") };
+            let on_top = (start.y - shown.rect.top()).abs() < shown.rect.height() / 4.0;
+            assert_eq!(on_top, above, "Background {background}, at {to:?}: the line {start:?} for {:?}", shown.rect);
         }
     }
 }

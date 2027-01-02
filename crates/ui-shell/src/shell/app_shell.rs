@@ -1278,7 +1278,8 @@ impl<'a, S> AppShell<'a, S> {
                     .copied()
                     .filter(|claim| !matches!(claim.edge, PaneEdge::Top | PaneEdge::Bottom) || before_options.contains(&claim.key))
                     .collect();
-                let dock = layout(cx.rect, &outside, rtl).body;
+                // The slots of a reveal cover the body, so the bar's slot lies inside them, not at the body's edge.
+                let (_, dock) = layout_with_cover(cx.rect, &outside, rtl);
                 PlaceTarget { body, bar, held, bottom_dock, dock_band, dock, floating, content_width, rtl }
             });
             let moving = target.as_ref().zip(drag::dragging::<OptionsBarDrag>(&ctx)).and_then(|(target, (drag, at))| {

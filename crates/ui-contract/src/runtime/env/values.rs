@@ -230,7 +230,8 @@ impl PressKeepsFocus {
 /// dialog's default button. A pointer press on a control that leaves Enter alone (a checkbox) moves key focus to it, so
 /// a text field that takes Enter for itself (a search field that drives a list) does not keep the keys. A closed
 /// dropdown leaves Enter to the dialog; Space and Alt+Down still open it, and Enter in its open list still picks. A
-/// button keeps its own Enter. A layer opened from the region starts without it.
+/// choice shown as a row of segments leaves Enter to the dialog too: a press on a segment picks it and moves key focus to
+/// it, and Space picks the focused one. A button keeps its own Enter. A layer opened from the region starts without it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct EnterConfirms(pub bool);

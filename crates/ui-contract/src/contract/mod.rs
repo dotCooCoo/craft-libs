@@ -463,6 +463,10 @@ pub trait Component: Meta + Sized {
     /// (`PressKeepsFocus`): a menu bar, whose keys (the arrows between titles, Enter, the menus it opens) work on the
     /// bar itself, not on what the region's controls act on.
     const PRESS_TAKES_FOCUS: bool = false;
+    /// Whether Enter on the component is the dialog's in a region that leaves Enter to its dialog ([`EnterConfirms`]):
+    /// there Space alone activates it, and a press on one of its parts takes the focus. A closed dropdown does so without
+    /// this.
+    const LEAVES_ENTER: bool = false;
     /// How a disabled instance looks: token states (the default), or its enabled look faded.
     const DISABLED: DisabledLook = DisabledLook::States;
     /// Whether the component is a rule between groups of members (a divider). In a bar's line the bar draws it, as a
@@ -1043,6 +1047,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// refuses there have no place at all. A `siblings_only` rule does not ask.
     fn top_level_only(&self, _drag: &ListDrag<Self::Key>) -> bool {
         false
+    }
+
+    /// Whether a copy of every top-level item of a tree may land below `last`, the last of them. Where it may not, a drop
+    /// there lands above `last`, and the drop mark shows at that gap.
+    fn copies_below(&self, _last: &Self::Key) -> bool {
+        true
     }
 
     /// Whether the items `a` and `b` share a parent, for [`DragScope::Siblings`]. `None`,

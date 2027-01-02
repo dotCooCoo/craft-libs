@@ -165,7 +165,8 @@ pub(super) struct PlaceTarget {
     pub(super) dock_band: Option<f32>,
     /// The room between the edges where the bar docks, which a thin band counts from: the window less the slots that lie
     /// outside the bar's own slot (those added before the options bar), so its top and bottom are the outer edges of the
-    /// slot the bar takes there, not the edges the body has once the bar floats.
+    /// slot the bar takes there, not the edges the body has once the bar floats. Slots that cover the body in a reveal
+    /// count too.
     pub(super) dock: Rect,
     /// The opt-in floating bar, and the part of the window it can be dropped in: it may cross a body or window edge
     /// while its drag strip stays reachable.

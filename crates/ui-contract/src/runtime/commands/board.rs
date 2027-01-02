@@ -1729,6 +1729,14 @@ pub(crate) fn hold_runs_now(ctx: &Context, viewport: ViewportId, layout: &Layout
     with(ctx, |board| keys.reaches(board, &hit.command)) && resolve_from(ctx, &hit.command, Some(&from)).0.enabled
 }
 
+/// The chord of the enabled binding a fresh press runs in the viewport's recorded focus.
+pub(crate) fn press_runs_now(ctx: &Context, viewport: ViewportId, layout: &Layout, input: &KeyInput) -> Option<Chord> {
+    let (keys, from) = key_scopes_at_focus(ctx, viewport)?;
+    let accept = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command)) && resolve_from(ctx, command, Some(&from)).0.enabled;
+    let hit = keys.press(layout, input, false, Some((&mut Matcher::new(), pass::now(ctx), false, &accept)))?;
+    hit.trigger.chord()
+}
+
 fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes, Vantage)> {
     let external_modal = frame::external_modal_open(ctx);
     let focus::FocusedRecord { focused, dialog, .. } = focus::record(ctx, viewport);

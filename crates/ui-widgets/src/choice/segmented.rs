@@ -321,6 +321,7 @@ impl Placement {
 
 impl<T: Value + 'static> Component for Segmented<'_, T> {
     const ROLE: Role = Role::RADIO_GROUP;
+    const LEAVES_ENTER: bool = true;
     type Style = SegmentedStyle;
     type Output = EditResponse<T>;
 

@@ -4,7 +4,7 @@
 
 use crate::contract::{ListDrag, RenameTab, ReorderMove};
 
-/// Whether the row of a key passes: `List::can_rename` and `List::can_drag`.
+/// Whether the row of a key passes: `List::can_rename`, `List::can_drag` and `List::copies_below`.
 pub struct RowTest<'a, K>(Box<dyn Fn(&K) -> bool + 'a>);
 
 impl<'a, K> RowTest<'a, K> {

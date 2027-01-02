@@ -957,6 +957,21 @@ fn a_blank_scale_and_language_are_set_by_the_edit_alone() {
     assert_eq!(*found.borrow(), set);
 }
 
+/// Text with no scale of its own is at 100 %, so a step from the blank field starts there.
+#[trial]
+fn a_step_of_a_blank_scale_starts_from_100_percent() {
+    type Scale = fn(f32) -> CharacterChange;
+    for (label, scale) in [("Vertical scale", CharacterChange::VerticalScale as Scale), ("Horizontal scale", CharacterChange::HorizontalScale)] {
+        for (key, want) in [(Key::ArrowUp, 101.0), (Key::ArrowDown, 99.0)] {
+            let (mut fixture, found) = advanced_rows(Vec::new(), true);
+            fixture.click(&fixture.by_label(label).expect(label)).idle(2);
+            assert!(found.borrow().is_empty(), "{label}: a click sets nothing");
+            fixture.key(key, Modifiers::NONE).idle(4);
+            assert_eq!(found.borrow().last(), Some(&StyleOptionsChange::Character(scale(want))), "{label}: {key:?}");
+        }
+    }
+}
+
 #[trial]
 fn normal_can_be_picked_and_a_switch_ticked_while_the_style_sets_neither() {
     let (mut fixture, found) = blank(&[]);

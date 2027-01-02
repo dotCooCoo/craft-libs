@@ -845,6 +845,27 @@ fn a_size_typed_on_a_distorted_box_keeps_its_shape() {
     }
 }
 
+/// Its top leans and its bottom does not, so the mean direction of the two is not the one the angle is read from.
+#[test]
+fn a_width_or_height_typed_alone_on_a_distorted_box_leaves_its_angle() {
+    let rect = Rect::new(100.0, 100.0, 800.0, 500.0);
+    let quad = [p(200.0, 150.0), p(800.0, 100.0), p(800.0, 500.0), p(100.0, 500.0)];
+    for turn in [0.0f64, 30.0] {
+        let turned = BoxState::new(quad, p(0.0, 0.0)).turned_about_pivot(turn.to_radians());
+        for anchor in Anchor9::ALL {
+            let start = BoxState::new(turned.quad, turned.point_at(anchor));
+            let now = start.parts(rect, 0.0);
+            assert!((now.angle - turn).abs() < 1e-6, "{now:?}");
+            for (kx, ky) in [(1.5, 1.0), (0.6, 1.0), (1.0, 1.5), (1.0, 0.6)] {
+                let got = typed_size(&start, kx, ky).parts(rect, 0.0);
+                let case = format!("turned {turn}, about {anchor:?}, W by {kx} and H by {ky}: {got:?} from {now:?}");
+                assert!((got.angle - now.angle).abs() < 1e-6, "the angle stays; {case}");
+                assert!((got.w - now.w * kx).abs() < 1e-6 && (got.h - now.h * ky).abs() < 1e-6, "the sizes read as typed; {case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_projective_edge_reference_point_near_the_centre_is_not_the_centre() {
     let mut flat = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(80.0, 1e-6), p(0.0, 45e-6 / 53.0)], p(0.0, 0.0));

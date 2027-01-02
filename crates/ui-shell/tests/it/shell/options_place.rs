@@ -47,6 +47,8 @@ struct Window {
     /// A status bar, added before the options bar, after it, or not at all.
     status: Option<StatusAdded>,
     fixed_float: bool,
+    /// A title bar above the options bar.
+    title_bar: bool,
     wide_content: bool,
     padded_bar: bool,
     /// The grip leads the bar as its leading group.
@@ -64,6 +66,7 @@ impl Window {
             dock_band: 0,
             status: None,
             fixed_float: false,
+            title_bar: false,
             wide_content: false,
             padded_bar: false,
             leading_grip: false,
@@ -72,7 +75,8 @@ impl Window {
     }
 
     fn pass(&mut self, events: Vec<Event>) -> Seen {
-        let Window { frames, place, mode, bottom_dock, dock_band, status, fixed_float, wide_content, padded_bar, leading_grip, scale } = self;
+        let Window { frames, place, mode, bottom_dock, dock_band, status, fixed_float, title_bar, wide_content, padded_bar, leading_grip, scale } =
+            self;
         let bottom_dock = *bottom_dock;
         let mut seen = Seen { grip: Rect::NOTHING, content: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
         frames.frame(events, |ui| {
@@ -84,6 +88,7 @@ impl Window {
             let mut clip = Rect::NOTHING;
             let shell = AppShell::new(WindowKey::main());
             let shell = if *fixed_float { shell.fixed_floating_options_bar(160, 7, 18) } else { shell };
+            let shell = if *title_bar { shell.title_bar(|_| None, |ui, _, _: &mut ()| drop(Text::new("Title").show(ui))) } else { shell };
             fn status_bar(shell: AppShell<'_, ()>) -> AppShell<'_, ()> {
                 shell.status(true, |_| None, |ui, _, _: &mut ()| drop(Text::new("Status").show(ui)))
             }
@@ -312,6 +317,35 @@ fn a_dock_band_docks_at_the_edge_only_and_marks_it_with_a_line() {
             assert_eq!(window.place.floating, !docks, "floating {floating} at {at:?}, dropped {below} below the edge");
             assert_eq!(window.place.at == Some(at), docks, "a drop that floats the bar moves it, one that docks it keeps the corner");
         }
+    }
+}
+
+/// In a reveal the title bar and the options bar cover the body, so the bar's edge is not the body's.
+#[trial]
+fn a_dock_band_in_a_reveal_lies_at_the_edge_of_the_options_bars_slot() {
+    for (below, docks) in [(4.0, true), (13.0, false)] {
+        let mut window =
+            Window { fixed_float: true, bottom_dock: false, dock_band: 12, title_bar: true, mode: ScreenMode::FullScreen, ..Window::new() };
+        window.frames.window(vec2(640.0, 400.0));
+        window.settle();
+        request_chrome_toggle(&window.frames.ctx, ViewportId::ROOT, ChromeToggle::Panels);
+        let shown = window.settle();
+        let edge = shown.options.expect("the reveal shows the bar").top();
+        assert!(edge > shown.body.top() + 12.0, "the title bar covers the top of the body: {edge} in {:?}", shown.body);
+
+        let to = pos2(320.0, edge + below);
+        window.hold(to);
+        window.pass(Vec::new());
+        let line = match drag::mark(&window.frames.ctx) {
+            Some(DropMark::Line { from, to, .. }) => Some((from, to)),
+            _ => None,
+        };
+        assert_eq!(line.is_some(), docks, "{below} below the edge: a line shows while a release docks");
+        if let Some((from, to)) = line {
+            assert!(from.y == to.y && (from.y - edge).abs() < 0.5, "the line lies along the slot's top edge {edge}: {from:?} to {to:?}");
+        }
+        window.drop_at(to);
+        assert_eq!(window.place.floating, !docks, "dropped {below} below the edge");
     }
 }
 

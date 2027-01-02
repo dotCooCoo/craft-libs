@@ -89,6 +89,8 @@ struct Strip<'a> {
     bound_any: &'a dyn Fn(&Chord) -> bool,
     /// Whether the press can start an enabled Hold in the viewport's recorded scope.
     hold_bound: &'a dyn Fn(&Layout, &KeyInput) -> bool,
+    /// The chord of the enabled binding a fresh press runs in the viewport's recorded scope.
+    press_bound: &'a dyn Fn(&Layout, &KeyInput) -> Option<Chord>,
     /// Whether an enabled command the app runs itself binds a chord (`commands::app_runs_now`).
     app_bound: &'a dyn Fn(&Chord) -> bool,
     /// A press that moves the focus (Tab, Ctrl+Tab, a pane key) came earlier in this input, or a request made between
@@ -504,11 +506,22 @@ impl Strip<'_> {
         alt.down = held.alt;
     }
 
+    /// Whether the binding that wins for `input` uses a chord the owner of claims leaves to the shortcuts
+    /// (`claims::leave_to_shortcuts`).
+    fn left_to_shortcuts(&self, input: &KeyInput) -> bool {
+        let left = &self.claims.left;
+        !left.is_empty() && (self.press_bound)(self.layout, input).is_some_and(|chord| left.contains(&chord))
+    }
+
     /// What the key stage makes of a press of `key` with `input`.
     fn use_of(&self, key: Key, input: &KeyInput) -> PressUse {
         let mods = input.mods;
         let matches = |claims: &[Chord]| claims.iter().find(|chord| self.layout.matches(chord, input, self.os)).copied();
-        let claimed = matches(&self.claims.framework)
+        let framework = || {
+            let kept: &[Chord] = if self.left_to_shortcuts(input) { &self.claims.kept } else { &[] };
+            self.claims.framework.iter().find(|chord| !kept.contains(chord) && self.layout.matches(chord, input, self.os)).copied()
+        };
+        let claimed = framework()
             .map(|chord| (chord, false))
             .or_else(|| matches(&self.claims.host).map(|chord| (chord, true)))
             .or_else(|| matches(&self.claims.unless_tabbed).filter(|_| !self.focus_moved.get()).map(|chord| (chord, false)));
@@ -1138,6 +1151,7 @@ pub(crate) fn input_hook(
     let bound = |chord: &Chord| commands::runs_now(ctx, viewport, chord);
     let bound_any = |chord: &Chord| commands::binds_now(ctx, viewport, chord);
     let hold_bound = |layout: &Layout, input: &KeyInput| commands::hold_runs_now(ctx, viewport, layout, input);
+    let press_bound = |layout: &Layout, input: &KeyInput| commands::press_runs_now(ctx, viewport, layout, input);
     let app_bound = |chord: &Chord| commands::app_runs_now(ctx, viewport, chord);
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
@@ -1193,6 +1207,7 @@ pub(crate) fn input_hook(
             bound: &bound,
             bound_any: &bound_any,
             hold_bound: &hold_bound,
+            press_bound: &press_bound,
             app_bound: &app_bound,
             focus_moved: std::cell::Cell::new(focus_pending),
         };
@@ -1393,6 +1408,11 @@ struct Claims {
     /// next pass, releases to the control the focus lands on (`claims::capture_unless_tabbed`); the other captures' are
     /// in `framework`.
     unless_tabbed: Vec<Chord>,
+    /// The chords left to the shortcuts (`claims::leave_to_shortcuts`).
+    left: Vec<Chord>,
+    /// The chords of `framework` that give way to a press of one in `left`: the claims of the owners that leave chords,
+    /// except where a capture or a declared claim holds the chord too.
+    kept: Vec<Chord>,
 }
 
 /// The window's document canvas as the key target of `viewport`'s input: nothing has the focus, neither a framework
@@ -1414,7 +1434,12 @@ fn stage_claims(record: &focus::FocusedRecord, canvas: Option<&focus::Stop>, sta
         let to = if canvas.host { &mut host } else { &mut framework };
         to.extend_from_slice(canvas.keys.claims);
     }
-    Claims { framework, host, unless_tabbed }
+    let left = stage.left.iter().map(|(_, chord)| *chord).collect();
+    let leaves = |owner: &Id| stage.left.iter().any(|(leaving, _)| leaving == owner);
+    let captured = |chord: &Chord| stage.captures.iter().any(|(_, held)| held == chord);
+    let declared = |chord: &Chord| record.claims.contains(chord) || canvas.is_some_and(|canvas| canvas.keys.claims.contains(chord));
+    let kept = stage.claims.iter().filter(|(owner, chord)| leaves(owner) && !captured(chord) && !declared(chord)).map(|(_, chord)| *chord).collect();
+    Claims { framework, host, unless_tabbed, left, kept }
 }
 
 /// Whether an Alt-code candidate belongs to a claimed chord (`PressUse::Claimed`) or, for the top row, can start

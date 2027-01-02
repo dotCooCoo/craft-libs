@@ -46,7 +46,8 @@
 //! Space and the momentary Hand: while a gesture runs the host withholds Space from the shortcuts for the tool, so a
 //! Space pressed mid-drag never starts a momentary Hand; the tool reads it with [`ToolContext::held`]. Away from a
 //! gesture, Space is the [`MomentaryCommands`](super::MomentaryCommands) Hand, routed to the canvas like the view
-//! commands. [`ToolHost::momentary`] takes the app's [`Momentary`] set and `run` feeds it the commands fired for the
+//! commands; where the keymap binds the momentary commands to other keys, a tool that keeps the keyboard leaves those
+//! keys to them instead. [`ToolHost::momentary`] takes the app's [`Momentary`] set and `run` feeds it the commands fired for the
 //! canvas, so the app plumbs nothing: while a momentary key is held the host runs the set's Hand or Zoom tool in
 //! place of the selected tool, and a gesture keeps the tool it began with. An app that switches tools itself from
 //! other input asks [`ToolHost::in_gesture`] first and keeps the tool it started the gesture with.
@@ -1189,7 +1190,12 @@ impl<'m> ToolHost<'m> {
         state.kept_claims = kept_claims;
         // The kept tool's keys that the Hand's scope binds stay out of the claims, so they run their commands.
         let hand_keys = if hand_held && kept_claims != ToolClaims::NONE { hand_scope_chords(&ctx) } else { Vec::new() };
-        hold_keys(&ctx, pass.id, [state.claims, state.kept_claims], runs_momentary, state.gesture.is_some(), &hand_keys);
+        // Between presses the keys of a momentary set start its tools; a gesture keeps them for its tool.
+        let in_gesture = state.gesture.is_some();
+        let keyboard = state.claims.keyboard || state.kept_claims.keyboard;
+        let momentary_keys =
+            if runs_momentary && !in_gesture && keyboard { momentary_chords(&ctx, pass.id, env.view().command_chain()) } else { Vec::new() };
+        hold_keys(&ctx, pass.id, [state.claims, state.kept_claims], in_gesture, &momentary_keys, &hand_keys);
         state.rect = Some(rect);
         state.space = space;
         state.around = env.view().command_chain().clone();
@@ -1528,13 +1534,31 @@ fn delete_chords(claims: ToolClaims) -> impl Iterator<Item = Chord> {
     mods.iter().flat_map(|mods| [Key::Delete, Key::Backspace].map(|key| Chord::new(*mods, key)))
 }
 
-/// Every chord `claims` holds from the app's shortcuts. Without `keeps_space` a kept keyboard leaves Space, with and
-/// without Shift, to the momentary Hand.
-fn claimed_chords(claims: ToolClaims, keeps_space: bool) -> impl Iterator<Item = Chord> {
-    kept_chords()
-        .filter(move |chord| claims.keyboard && (keeps_space || chord.key != Key::Space))
-        .chain(delete_chords(claims))
-        .chain(claims.keys.iter().copied())
+/// Every chord `claims` holds from the app's shortcuts. A kept keyboard leaves out the chords in `momentary`.
+fn claimed_chords(claims: ToolClaims, momentary: &[Chord]) -> impl Iterator<Item = Chord> {
+    kept_chords().filter(move |chord| claims.keyboard && !momentary.contains(chord)).chain(delete_chords(claims)).chain(claims.keys.iter().copied())
+}
+
+/// The keys without Ctrl, Cmd or Alt that the keymap binds to the [`MomentaryCommands`] at `canvas` inside `around`: a
+/// tool that keeps the keyboard leaves them to the momentary tools between presses. Space goes with and without Shift
+/// wherever it is bound to one of them; any other chord only where a single press of it runs the command. Empty before the
+/// window has a keymap.
+fn momentary_chords(ctx: &Context, canvas: Id, around: &commands::CommandChain) -> Vec<Chord> {
+    // Reads the keymap, so a change of it runs the canvas's view again.
+    commands::keymap_generation(ctx);
+    let space = Chord::new(Mods::NONE, Key::Space);
+    let runs = |chord: &Chord| commands::bound_around::<MomentaryCommands>(ctx, canvas, around, chord, None).is_some();
+    let mut chords = Vec::new();
+    for command in MomentaryCommands::ALL {
+        for chord in commands::bindings(ctx, &commands::CommandRef::from(command)).iter().filter_map(|binding| binding.trigger.chord()) {
+            if chord == space {
+                chords.extend([space, Chord::new(Mods::SHIFT, Key::Space)]);
+            } else if (chord.mods == Mods::NONE || chord.mods == Mods::SHIFT) && runs(&chord) {
+                chords.push(chord);
+            }
+        }
+    }
+    chords
 }
 
 /// The chords the keymap binds in the scope that the held momentary Hand makes work (`holds` of
@@ -1562,14 +1586,18 @@ fn hand_scope_chords(ctx: &Context) -> Vec<Chord> {
 }
 
 /// Holds the keys of `claims`, the running tool's and those of the tool a momentary one stands in for, from the app until
-/// the next pass. Between presses a host that runs a momentary set leaves Space to its Hand; `in_gesture` keeps it. The
-/// replaced tool's keys leave out `hand_keys`, the chords of the scope the held Hand makes work: they run their commands.
-fn hold_keys(ctx: &Context, canvas: Id, claims: [ToolClaims; 2], runs_momentary: bool, in_gesture: bool, hand_keys: &[Chord]) {
-    let keeps_space = !runs_momentary || in_gesture;
+/// the next pass. A kept keyboard leaves out `momentary`, the chords of the momentary commands between presses
+/// ([`momentary_chords`]). The replaced tool's keys leave out `hand_keys`, the chords of the scope the held Hand makes
+/// work: they run their commands.
+fn hold_keys(ctx: &Context, canvas: Id, claims: [ToolClaims; 2], in_gesture: bool, momentary: &[Chord], hand_keys: &[Chord]) {
     let [running, kept] = claims;
-    let kept_chords = claimed_chords(kept, keeps_space).filter(|chord| !hand_keys.contains(chord));
-    for chord in claimed_chords(running, keeps_space).chain(kept_chords) {
+    let kept_chords = claimed_chords(kept, momentary).filter(|chord| !hand_keys.contains(chord));
+    for chord in claimed_chords(running, momentary).chain(kept_chords) {
         keys::claim(ctx, canvas, chord);
+    }
+    // A press can stand for a momentary chord and for a claimed one: Shift with the `/` key is `?` and Shift+`/`.
+    for &chord in momentary {
+        keys::leave_to_shortcuts(ctx, canvas, chord);
     }
     if running.alt_tap {
         keys::claim_alt_tap(ctx, canvas);

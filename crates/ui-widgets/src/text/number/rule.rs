@@ -121,13 +121,15 @@ pub(super) struct Rule {
     pub(super) low: f64,
     pub(super) high: f64,
     pub(super) step: f64,
+    /// Where a blank field starts from, before the range holds it.
+    pub(super) blank: f64,
 }
 
 impl Rule {
     pub(super) fn new(range: Option<&RangeInclusive<f64>>, step: Option<f64>) -> Self {
         let (a, b) = range.map_or((f64::NEG_INFINITY, f64::INFINITY), |range| (*range.start(), *range.end()));
         let step = step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(DEFAULT_STEP);
-        Rule { low: a.min(b), high: a.max(b), step }
+        Rule { low: a.min(b), high: a.max(b), step, blank: 0.0 }
     }
 
     /// `value` kept in the range.
@@ -182,9 +184,9 @@ impl Rule {
         if clamp && value.is_finite() && self.low <= self.high { self.settle(value) } else { value }
     }
 
-    /// Where a blank field steps from: 0, kept in the range.
+    /// Where a blank field steps from: 0 or the field's `blank_start`, kept in the range.
     pub(super) fn blank(&self) -> f64 {
-        self.settle(0.0)
+        self.settle(self.blank)
     }
 
     /// The finite ends of the range.

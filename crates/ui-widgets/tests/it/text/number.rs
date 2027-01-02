@@ -2651,6 +2651,115 @@ fn stored_precision_scrubs_truncate_toward_the_start() {
     }
 }
 
+/// A blank field steps, turns with the wheel and scrubs from its `blank_start`, kept in the range, or from 0 without one. A
+/// field with a value starts from that.
+#[trial]
+fn a_blank_field_starts_from_its_blank_start_or_from_0() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
+    use std::rc::Rc;
+    let show = |start: Option<f64>, blank_start: Option<f64>| {
+        let value = Rc::new(Cell::new(start));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").range(-200.0..=200.0);
+            let field = match blank_start {
+                Some(blank) => field.blank_start(blank),
+                None => field,
+            };
+            field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        (fixture, value)
+    };
+    for (start, blank_start, from) in
+        [(None, None, 0.0), (None, Some(100.0), 100.0), (None, Some(500.0), 200.0), (None, Some(-500.0), -200.0), (Some(START), Some(100.0), START)]
+    {
+        let case = format!("{start:?} with {blank_start:?}");
+        let range = -200.0..=200.0;
+        for (key, by) in [(Key::ArrowUp, 1.0), (Key::ArrowDown, -1.0)].into_iter().filter(|(_, by)| range.contains(&(from + by))) {
+            let (mut fixture, value) = show(start, blank_start);
+            fixture.click(&fixture.by_label("Size").expect("the field")).settle();
+            assert_eq!(value.get(), start, "{case}: a click sets nothing");
+            fixture.key(key, Modifiers::NONE).settle();
+            assert_eq!(value.get(), Some(from + by), "{case}: {key:?}");
+        }
+        if from == *range.end() {
+            continue;
+        }
+
+        // One notch and a short drag to the right raise the value from where it starts.
+        let near = |value: Option<f64>| value.is_some_and(|value| value > from && value < from + 60.0);
+        let (mut fixture, value) = show(start, blank_start);
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.frame(vec![moved(field.rect.center())]).frame(vec![wheel_lines(1.0)]).settle();
+        assert!(near(value.get()), "{case}: a notch of the wheel gives {:?}", value.get());
+
+        let (mut fixture, value) = show(start, blank_start);
+        let at = fixture.by_label("Size").expect("the field").rect.center();
+        fixture.frame(vec![moved(at)]).frame(vec![press(at)]);
+        for by in [10.0, 20.0, 30.0] {
+            fixture.frame(vec![moved(at + Vec2::new(by, 0.0))]);
+        }
+        fixture.frame(vec![release(at + Vec2::new(30.0, 0.0))]).settle();
+        assert!(near(value.get()), "{case}: a drag gives {:?}", value.get());
+    }
+}
+
+/// A field over several different values has no value of its own, so a drag starts from its `blank_start` too.
+#[trial]
+fn a_drag_of_a_mixed_field_starts_from_its_blank_start_or_from_0() {
+    use craft_behavior::Mixed;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, press, release};
+    use std::rc::Rc;
+    for (blank_start, from) in [(None, 0.0), (Some(100.0), 100.0)] {
+        let value = Rc::new(RefCell::new(Mixed::<Option<f64>>::Mixed));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.borrow_mut();
+            let field = NumberField::new("Size", Bind::bound_mixed(&mut *now)).id_salt("size").range(-200.0..=200.0);
+            match blank_start {
+                Some(blank) => field.blank_start(blank),
+                None => field,
+            }
+            .show(ui);
+        });
+        fixture.settle();
+        let at = fixture.by_label("Size").expect("the field").rect.center();
+        fixture.frame(vec![moved(at)]).frame(vec![press(at)]);
+        for by in [10.0, 20.0, 30.0] {
+            fixture.frame(vec![moved(at + Vec2::new(by, 0.0))]);
+        }
+        fixture.frame(vec![release(at + Vec2::new(30.0, 0.0))]).settle();
+        let got = *value.borrow();
+        assert!(matches!(got, Mixed::Same(Some(value)) if value > from && value < from + 60.0), "{blank_start:?}: a drag gives {got:?}");
+    }
+}
+
+/// A `blank_start` past what the shown unit can hold counts as none, so a step never writes an infinity.
+#[trial]
+fn a_blank_start_too_large_for_the_shown_unit_counts_as_none() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(None));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let lengths = LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+        NumberField::length("Size", Bind::bound(&mut now), lengths).blank_start(f64::MAX).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    fixture.click(&fixture.by_label("Size").expect("the field")).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert!(value.get().is_some_and(|value: f64| value > 0.0 && value < 10.0), "a step from 0 gives {:?}", value.get());
+}
+
 /// Wheel notches over a field are one edit gesture, one undo step: Begin, then Updates, and one Commit when the
 /// wheel gesture ends. A value written from outside while the run is open cancels it, and the end then commits
 /// nothing. A notch in the pass whose gap ends a run begins the next run.

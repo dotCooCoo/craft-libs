@@ -213,11 +213,19 @@ impl Checker {
         self
     }
 
+    /// The cells as [`shape`](Self::shape) paints them for `origin`, for a sample of the colour at a point.
+    pub fn cells(&self, tokens: &UiTokens, origin: Pos2) -> CheckerCells {
+        CheckerCells {
+            side: self.size.unwrap_or(tokens.size.checker).max(f32::EPSILON),
+            light: self.light.map_or_else(|| rgba_color(tokens.color.overlay.checker_light), |color| color.0),
+            dark: self.dark.map_or_else(|| rgba_color(tokens.color.overlay.checker_dark), |color| color.0),
+            origin,
+        }
+    }
+
     /// The texture of the two colours and the side of a cell.
     fn texture(&self, ctx: &Context, tokens: &UiTokens) -> (TextureId, f32) {
-        let side = self.size.unwrap_or(tokens.size.checker).max(f32::EPSILON);
-        let light = self.light.map_or_else(|| rgba_color(tokens.color.overlay.checker_light), |color| color.0);
-        let dark = self.dark.map_or_else(|| rgba_color(tokens.color.overlay.checker_dark), |color| color.0);
+        let CheckerCells { light, dark, side, .. } = self.cells(tokens, Pos2::ZERO);
         (checker_texture(ctx, light, dark), side)
     }
 
@@ -250,6 +258,23 @@ impl Checker {
                 Shape::mesh(mesh)
             }
         }
+    }
+}
+
+/// The cells of a painted [`Checker`]: their side, their two colours and the top-left corner of a light one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CheckerCells {
+    side: f32,
+    light: Color32,
+    dark: Color32,
+    origin: Pos2,
+}
+
+impl CheckerCells {
+    /// The colour of the cell at `pos`.
+    pub fn color_at(&self, pos: Pos2) -> Color32 {
+        let cell = (pos - self.origin) / self.side;
+        if cell.x.floor().rem_euclid(2.0) == cell.y.floor().rem_euclid(2.0) { self.light } else { self.dark }
     }
 }
 

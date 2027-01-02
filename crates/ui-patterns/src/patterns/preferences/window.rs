@@ -143,8 +143,9 @@ impl PreferencesState {
 ///   nothing is saved before OK or Apply. Reset Section resets the shown page's rows in the draft.
 /// - **Buttons.** OK applies and closes, Apply applies and stays (enabled while the draft differs), Cancel drops the
 ///   draft. A failed apply keeps the window open and shows its message in the footer. Enter activates OK and Escape
-///   cancels, once the search text, a field's own gesture and a popup have had them. A click on a checkbox takes the
-///   focus from the search field, and a closed list leaves Enter to OK ([`EnterConfirms`]). While
+///   cancels, once the search text, a field's own gesture and a popup have had them. A click on a checkbox or on a
+///   segment of a choice takes the focus from the search field, and a closed list and a segmented choice leave Enter to
+///   OK ([`EnterConfirms`]). While
 ///   [`PreferencesDraft::ok_blocked`] gives a reason, OK, Enter and Apply are disabled and the footer shows the reason
 ///   (a failed apply's message takes its place while it shows). With [`help`](PreferencesWindow::help) a Help button
 ///   leads the footer: it opens its page and applies and closes nothing. The buttons are keyed `ok`, `cancel`, `apply`

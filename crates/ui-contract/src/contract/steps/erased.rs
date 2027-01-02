@@ -69,7 +69,8 @@ pub(crate) trait ValueSteps<'a> {
     /// Reads the component's scrub again and returns the press that carries it with the drag it scrubs by
     /// (`label::press_of`). The kept scrub stays as it is.
     fn scrub_press(&mut self) -> Option<(PressState, ValueDrag)>;
-    /// The number the kept scrub reads off the shown value. 0 without a kept scrub or a shown value.
+    /// The number the kept scrub reads off the shown value, or its `blank_start` without a shown value. 0 without a kept
+    /// scrub.
     fn scrub_start(&self) -> f64;
     /// Proposes the value the kept scrub makes of `at`, for a scrub that started from `start`.
     fn scrub_to(&mut self, start: f64, at: f64);
@@ -190,7 +191,7 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
     #[inline(never)]
     fn scrub_start(&self) -> f64 {
         let Some(scrub) = &self.scrub else { return 0.0 };
-        self.vals.value().map_or(0.0, |value| (scrub.read)(value))
+        self.vals.value().map_or(scrub.blank, |value| (scrub.read)(value))
     }
 
     #[inline(never)]
