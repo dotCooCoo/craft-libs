@@ -2219,6 +2219,59 @@ fn a_line_end_drag_ends_with_one_commit_when_the_reach_loses_the_end() {
     }
 }
 
+/// A press that the reach lets go before it is a drag is reported up to its release or its cancel and not after, also
+/// when the box takes the pointer again meanwhile, and does nothing. The next press is reported as its own.
+#[trial]
+fn a_press_let_go_by_the_reach_is_reported_until_it_ends() {
+    let corner = Point::new(RECT.x1, RECT.y1);
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let line = LineLook::new(from, to).ends(LineEnds::Free);
+    let strips = TransformReach::MoveOnly { points: 38.0 };
+    let start = BoxState::from_rect(RECT);
+    for (name, at, line) in [("a corner", corner, None), ("a line's free end", from, Some(line))] {
+        for (reach, at_end) in [(strips, strips), (TransformReach::Shown, TransformReach::Shown), (TransformReach::Shown, TransformReach::Box)] {
+            for escape in [false, true] {
+                let case = format!("{name}, {reach:?}, then {at_end:?}, ended by Escape: {escape}");
+                let mut h = harness(start, |config| {
+                    config.reference_point = false;
+                    config.zone = RotateZone::Band;
+                    config.line = line;
+                    config.snapshot = 1;
+                });
+                let at = h.screen(at);
+                frame(&mut h, vec![pointer::moved(at)]);
+                frame(&mut h, vec![pointer::press(at)]);
+                h.config.borrow_mut().snapshot = 2;
+                for next in [reach, at_end] {
+                    h.config.borrow_mut().reach = next;
+                    h.host.borrow_mut().snapshots.clear();
+                    frame(&mut h, Vec::new());
+                    assert_eq!(h.host.borrow().snapshots.last(), Some(&(1, Some(start))), "{case}: the open press is reported");
+                }
+                h.host.borrow_mut().snapshots.clear();
+                frame(&mut h, vec![if escape { key_press(Key::Escape, Modifiers::NONE) } else { pointer::release(at) }]);
+                assert_eq!(h.host.borrow().snapshots.last(), Some(&(1, Some(start))), "{case}: the end of the press is reported");
+                h.host.borrow_mut().snapshots.clear();
+                frame(&mut h, Vec::new());
+                assert_eq!(h.host.borrow().snapshots.len(), 0, "{case}: nothing is reported once the press has ended");
+                if escape {
+                    frame(&mut h, vec![pointer::release(at)]);
+                }
+                {
+                    let host = h.host.borrow();
+                    let reported = (host.events.len(), host.line_ends.len(), host.clicks.len());
+                    assert_eq!(reported, (0, 0, 0), "{case}: no drag and no click");
+                    assert_eq!((host.applied, host.discarded), (0, 0), "{case}: the box stays open");
+                }
+                h.config.borrow_mut().reach = TransformReach::Box;
+                frame(&mut h, Vec::new());
+                frame(&mut h, vec![pointer::press(at)]);
+                assert_eq!(h.host.borrow().snapshots.last(), Some(&(2, Some(start))), "{case}: the next press has its own value");
+            }
+        }
+    }
+}
+
 /// The host's value and the box at the press come back on every pass of a line-grip drag, the release included, though
 /// the host gives another value meanwhile; after the release nothing is reported.
 #[trial]

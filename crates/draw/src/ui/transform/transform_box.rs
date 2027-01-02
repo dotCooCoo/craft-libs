@@ -681,6 +681,8 @@ impl std::fmt::Debug for PressData {
 /// press, so the host keeps no slot of its own across the gesture's passes.
 #[derive(Clone, Debug, Default)]
 struct AtPress {
+    /// The pressed part, as it was declared.
+    part: Option<PartRef>,
     state: Option<BoxState>,
     data: Option<PressData>,
 }
@@ -1544,7 +1546,7 @@ impl<'a> TransformBox<'a> {
                 // reach has no such limit inside its strips.
                 PressPhase::Down { start, .. } if part == BoxPart::Outside && !self.outside_rotates_at(&screen.quad, start.origin) => {}
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
-                    let at_press = AtPress { state: Some(*shown), data: self.press_data.clone() };
+                    let at_press = AtPress { part: Some(reference), state: Some(*shown), data: self.press_data.clone() };
                     *cx.press_slot::<AtPress>() = Some(at_press.clone());
                     self.report.at_press = Some(at_press);
                     let from = space.view.to_doc(start.origin);
@@ -1708,7 +1710,8 @@ impl<'a> TransformBox<'a> {
                 (PressPhase::Down { start, .. }, _) if start.button == PointerButton::Primary => {
                     if !read_only {
                         // The box and the host's value at the press, kept in the slot to its end as a box part's are.
-                        *cx.press_slot::<AtPress>() = Some(AtPress { state: Some(*shown), data: self.press_data.clone() });
+                        *cx.press_slot::<AtPress>() =
+                            Some(AtPress { part: Some(control.part()), state: Some(*shown), data: self.press_data.clone() });
                         held = Some(EndGrip { grip: control, offset: at - space.view.to_doc(start.origin), began: false, at });
                     }
                     continue;
@@ -1749,6 +1752,26 @@ impl<'a> TransformBox<'a> {
         {
             self.report.at_press = Some(at_press);
         }
+    }
+
+    /// Reports the box and the host's value at the open press on a pass with no event of it (a value rerun, a still
+    /// pointer) too. A press that the box let go before it became a drag is read here to its release or cancel, also
+    /// when its part is no longer offered; the slot ends with it.
+    fn report_press(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.report.at_press.is_some() {
+            return;
+        }
+        let Some(at_press) = cx.press_slot::<AtPress>().clone() else { return };
+        let let_go = cx.press_slot::<Grip>().is_none() && cx.press_slot::<EndGrip>().is_none();
+        let phase = at_press.part.and_then(|part| cx.part_if_declared(part)).map_or(PressPhase::Idle, |result| result.press.phase);
+        if let_go && !phase.button_down() {
+            *cx.press_slot::<AtPress>() = None;
+            // The press ended in a pass that did not show the box.
+            if !phase.is_press() {
+                return;
+            }
+        }
+        self.report.at_press = Some(at_press);
     }
 
     /// The session keys: the arrows nudge the picked part (the whole box when no part has focus), Enter applies and
@@ -2431,8 +2454,8 @@ impl Component for TransformBox<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let (Some(space), Some(shown)) = (canvas_space(&cx.env), cx.value().copied()) else { return };
-        let held = cx.press_slot::<Grip>().is_some() || cx.press_slot::<EndGrip>().is_some();
-        // A box that only shows follows no more than a drag that began before.
+        let held = cx.press_slot::<Grip>().is_some() || cx.press_slot::<EndGrip>().is_some() || cx.press_slot::<AtPress>().is_some();
+        // A box that only shows follows no more than a drag that began before, and a press it let go to its end.
         if !self.takes_input() && !held {
             return;
         }
@@ -2448,10 +2471,7 @@ impl Component for TransformBox<'_> {
             let line = self.line;
             self.run_line_grips(cx, &space, &shown, line.as_ref(), read_only);
         }
-        // A pass of the gesture with no event of the press (a value rerun, a still pointer) still reports it.
-        if self.report.at_press.is_none() {
-            self.report.at_press = cx.press_slot::<AtPress>().clone();
-        }
+        self.report_press(cx);
         self.pivot_held = cx.press_slot::<Grip>().is_some_and(|grip| grip.part == BoxPart::Pivot);
         self.dragging = cx.press_slot::<Grip>().is_some_and(|grip| grip.began);
         self.report.held = cx.press_slot::<Grip>().map(|grip| grip.part);
@@ -2546,7 +2566,7 @@ impl Component for TransformBox<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> TransformBoxOutput {
         let Report { apply, clicked, discard, hovered, picked, held, snapped, line_end, line_side, turn, at_press } = self.report;
-        let AtPress { state: press_state, data: press_data } = at_press.unwrap_or_default();
+        let AtPress { state: press_state, data: press_data, .. } = at_press.unwrap_or_default();
         // Under `BoxSnapLines::Canvas` the canvas draws the lines the box snapped to over its body, unless a tool hands
         // them to its host.
         if !self.snapped_by_tool
