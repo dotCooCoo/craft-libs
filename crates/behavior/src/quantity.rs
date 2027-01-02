@@ -548,7 +548,7 @@ impl<'a> Parse<'a> {
                 self.at += len;
                 self.tag = unit.tag;
                 match unit.rest {
-                    Some(rest) if self.peek().is_some_and(|c| digit(c).is_some() || c == reader.decimal) => {
+                    Some(rest) if self.peek().is_some_and(|c| digit(c).is_some() || c == reader.decimal || self.is_other_decimal(c, "")) => {
                         let remainder = self.number()?;
                         if remainder == 0.0 {
                             Ok(Amount::Measure { number, unit })
@@ -806,6 +806,17 @@ mod tests {
         near(&split, "2p6", 2.5);
         near(&split, "-2p6", -2.5);
         near(&split, "2p", 2.0);
+        for (decimal, other) in [('.', ','), (',', '.')] {
+            let split = Reader::new().decimal(decimal).group(other).split_unit("p", 12.0, 1.0, 0);
+            for (text, points) in [("2p.5", 24.5), ("2p0.5", 24.5), ("2p6.5", 30.5), ("2p.125", 24.125)] {
+                for mark in [decimal, other] {
+                    near(&split, &text.replace('.', &mark.to_string()), points);
+                }
+            }
+            let own = split.own_decimal_only();
+            near(&own, &format!("2p{decimal}5"), 24.5);
+            assert_eq!(own.read(&format!("2p{other}5"), None), Err(NotAValue), "the reader's own mark {decimal:?} only");
+        }
 
         let percent = Reader::new().unit("cm", 1.0).unit("%", 7.0);
         near(&percent, "3cm*50%", 1.5);

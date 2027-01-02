@@ -422,6 +422,25 @@ fn an_input_that_the_app_sets_while_it_is_typed_stays() {
     }
 }
 
+/// Text that Enter refuses, and text that is deleted, give the point the level 103 that the app set during the typing. The
+/// field shows that level as the typed 40 percent.
+#[trial]
+fn text_without_a_number_keeps_the_input_that_the_app_set() {
+    for is_refused in [true, false] {
+        let (mut fixture, curve) = typed_percent(63.0);
+        *curve.borrow_mut() = Curve::smooth(vec![[0.0, 0.0], [103.0, 63.0], [255.0, 255.0]]);
+        fixture.settle();
+        if is_refused {
+            fixture.type_text("x").key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+        } else {
+            fixture.key(egui::Key::A, egui::Modifiers::COMMAND).key(egui::Key::Backspace, egui::Modifiers::NONE).settle();
+        }
+        assert_eq!(curve.borrow().points().map(|points| points[1]), Some([103.0, 63.0]), "refused {is_refused}");
+        fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+        assert_eq!(curve.borrow().points().map(|points| points[1]), Some([103.0, 63.0]), "refused {is_refused}: after Escape");
+    }
+}
+
 /// Escape in Input puts the point's input back and keeps the output that assistive technology set during the typing.
 #[trial]
 fn an_output_set_while_the_input_is_typed_stays() {

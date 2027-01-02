@@ -290,6 +290,32 @@ fn a_margin_or_a_turn_during_an_edit_stays_when_the_field_is_left_empty() {
     }
 }
 
+/// The page is turned and the margins are mirrored in one frame while the top margin is typed. The typed margins are all
+/// equal, so the turn leaves them equal. The margin from before the typing is then at the right side, where the turn puts it.
+#[trial]
+fn a_turn_with_another_setting_during_a_margin_edit_turns_the_margin_from_before() {
+    let margins = Margins { top: 50.0, bottom: 216.0, left: 216.0, right: 216.0 };
+    let start = PageSetup { width: 600.0, height: 800.0, margins, ..PageSetup::default() };
+    let state = Rc::new(RefCell::new(start.clone()));
+    let seen = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        PageSetupDialog::new(Bind::bound(&mut *seen.borrow_mut())).opened(Bind::given(true)).show(ui);
+    });
+    fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+    let [top, landscape, mirror] = ["Top", "Landscape", "Mirror margins"].map(|name| fixture.by_label(name).expect("the control"));
+    fixture.click(&top).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+    assert_eq!(state.borrow().margins.top, 216.0, "the typed 3 inches apply");
+    let click = AccessActionKind::Click;
+    let events = [(click, &landscape), (click, &mirror), (AccessActionKind::Focus, &top)].map(|(action, target)| access_request_on(action, target));
+    fixture.frame(events.to_vec()).settle();
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+    let margins = Margins { top: 216.0, bottom: 216.0, left: 216.0, right: 50.0 };
+    let want = PageSetup { width: 800.0, height: 600.0, orientation: Orientation::Landscape, margins, mirrored: true, ..start };
+    assert_eq!(*state.borrow(), want);
+}
+
 /// The app swaps the width and the height while the top margin is typed, which does not turn the margins. Escape puts the
 /// top margin back in its place, also where the typed margins are all equal.
 #[trial]

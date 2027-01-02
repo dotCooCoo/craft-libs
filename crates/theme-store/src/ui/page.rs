@@ -137,9 +137,7 @@ impl<'a> AppearancePage<'a> {
                 Entry::new(ModeChoice::Dark, words.mode_dark.clone()),
                 Entry::new(ModeChoice::Light, words.mode_light.clone()),
             ];
-            if let Some(mode) = pick(ui, &words.mode, "mode", mode, &modes) {
-                now.mode = Some(mode);
-            }
+            pick(ui, &words.mode, "mode", &mut now.mode, mode, &modes);
             for dark in [false, true] {
                 let (title, chosen) = if dark { (&words.dark_theme, &shown.theme_dark) } else { (&words.light_theme, &shown.theme_light) };
                 let favorites = can_favorite.then_some(favorites);
@@ -152,9 +150,7 @@ impl<'a> AppearancePage<'a> {
             }
             if size {
                 let sizes = [Entry::new(Size::Compact, words.compact.clone()), Entry::new(Size::Comfortable, words.comfortable.clone())];
-                if let Some(size) = pick(ui, &words.size, "size", shown.size.unwrap_or_default(), &sizes) {
-                    now.size = Some(size);
-                }
+                pick(ui, &words.size, "size", &mut now.size, shown.size.unwrap_or_default(), &sizes);
             }
             if text_size {
                 let steps = [
@@ -163,9 +159,7 @@ impl<'a> AppearancePage<'a> {
                     Entry::new(TextSize::Medium, words.text_medium.clone()),
                     Entry::new(TextSize::Large, words.text_large.clone()),
                 ];
-                if let Some(step) = pick(ui, &words.text_size, "text_size", shown.text_size.unwrap_or_default(), &steps) {
-                    now.text_size = Some(step);
-                }
+                pick(ui, &words.text_size, "text_size", &mut now.text_size, shown.text_size.unwrap_or_default(), &steps);
             }
             if contrast {
                 let contrasts = [
@@ -173,18 +167,14 @@ impl<'a> AppearancePage<'a> {
                     Entry::new(ContrastChoice::Standard, words.contrast_standard.clone()),
                     Entry::new(ContrastChoice::High, words.contrast_high.clone()),
                 ];
-                if let Some(contrast) = pick(ui, &words.contrast, "contrast", shown.contrast.unwrap_or_default(), &contrasts) {
-                    now.contrast = Some(contrast);
-                }
+                pick(ui, &words.contrast, "contrast", &mut now.contrast, shown.contrast.unwrap_or_default(), &contrasts);
             }
             let motions = [
                 Entry::new(MotionChoice::System, words.motion_system.clone()),
                 Entry::new(MotionChoice::Full, words.motion_full.clone()),
                 Entry::new(MotionChoice::Reduced, words.motion_reduced.clone()),
             ];
-            if let Some(motion) = pick(ui, &words.motion, "motion", shown.motion.unwrap_or_default(), &motions) {
-                now.motion = Some(motion);
-            }
+            pick(ui, &words.motion, "motion", &mut now.motion, shown.motion.unwrap_or_default(), &motions);
             (now != before).then_some((before, now))
         });
         // Once per pass, after the real run: the edit the body decided is written.
@@ -204,13 +194,13 @@ fn themes(suite: &SuiteView) -> Vec<ThemeDef> {
     craft_theme::builtins().iter().chain(library).cloned().collect()
 }
 
-/// A row of `label` and a select over `entries`; the option picked this pass.
-fn pick<T: craft_behavior::Value + 'static>(ui: &mut Ui, label: &Label, key: &'static str, current: T, entries: &[Entry<T>]) -> Option<T> {
-    let mut picked = None;
+/// A row of `label` and a select over `entries` that shows `current` and writes its picks to `change`. Escape in the open
+/// list leaves `change` as it was, also unset.
+fn pick<T: craft_behavior::Value + 'static>(ui: &mut Ui, label: &Label, key: &'static str, change: &mut Option<T>, current: T, entries: &[Entry<T>]) {
     Field::new(label.clone()).id_salt(key).show(ui, |ui, _| {
-        picked = Select::new(label.clone(), Bind::given(current.clone()), entries).id_salt(key).show(ui).landed().cloned();
+        let picked = Select::new(label.clone(), Bind::given(current.clone()), entries).id_salt(key).show(ui);
+        picked.apply_to(change, |change, value| *change = Some(value.clone()));
     });
-    picked
 }
 
 /// One Light Theme or Dark Theme row.

@@ -5,6 +5,8 @@ use craft_behavior::{CancelReason, CanvasView, Cursor, CursorIcon, EditEvent, Ge
 use craft_imaging::ui::warp::pin::{Pin, PinEdit, PinMeshView, PinSolver, PinWarp, PinWarpBar, PinWarpOptions, PinWarpSession, PinWarpSettings};
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2};
 use std::cell::{Cell, RefCell};
@@ -102,6 +104,59 @@ fn another_pin_keeps_its_rotation(new: Option<Pin>) {
     fixture.settle();
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(angles(), [None, None], "the app replaces the pin with {new:?}");
+}
+
+/// Two pins share an attachment point, and the app removes the first while its Rotate list is open. Escape leaves the
+/// rotation of the pin that takes its place alone.
+#[trial]
+fn escape_after_the_app_removes_one_of_two_pins_at_a_point_leaves_the_other() {
+    let mut turned = pin(50.0, 50.0);
+    turned.angle = Some(30.0);
+    let (mut fixture, held) = rotate_list_over(vec![turned, pin(50.0, 50.0)]);
+    let left = vec![held.borrow().pins()[1]];
+    let edit = PinEdit::replace(held.borrow().pins(), left.clone(), "Pins");
+    held.borrow_mut().apply(edit, &mut Fake::flat()).expect("the session removes the first pin");
+    assert_eq!(held.borrow().selected(), [0], "the bar shows the pin that is left");
+    fixture.settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(held.borrow().pins(), left);
+}
+
+/// A click on the forward button and the Escape that closes the Rotate list come in one pass. The depth step stays, and the
+/// rotation from before comes back.
+#[trial]
+fn escape_in_the_rotate_list_keeps_a_depth_step_of_the_same_pass() {
+    let mut turned = pin(50.0, 50.0);
+    turned.angle = Some(30.0);
+    let (mut fixture, held) = rotate_list_over(vec![turned]);
+    let buttons = fixture.by_role(Role::BUTTON);
+    let forward = buttons.into_iter().find(|button| fixture.tree().name_of(button.node).is_some_and(|name| name.ends_with("pin forward")));
+    let click = access_request_on(AccessActionKind::Click, &forward.expect("the forward button"));
+    fixture.frame(vec![click, key_press(Key::Escape, Modifiers::NONE)]).settle();
+    let now = held.borrow().pins()[0];
+    assert_eq!((now.angle, now.depth), (Some(30.0), 1));
+}
+
+/// The bar over `pins` with the first one selected. Its Rotate list is open, and the arrow key has set Auto.
+fn rotate_list_over(pins: Vec<Pin>) -> (Fixture, Rc<RefCell<PinWarpSession>>) {
+    let mut start = PinWarpSession::from_pins(pins, &PinWarpSettings::default());
+    start.apply(PinEdit::Select(vec![0]), &mut Fake::flat()).expect("the session selects the first pin");
+    let held = Rc::new(RefCell::new(start));
+    let shown = Rc::clone(&held);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PinWarpBar::new(&shown.borrow()).show(ui);
+        for edit in out.edits {
+            shown.borrow_mut().apply(edit, &mut Fake::flat()).expect("the session takes the edit");
+        }
+    });
+    fixture.room(egui::Vec2::new(1600.0, 300.0));
+    fixture.settle();
+    let lists = fixture.by_role(Role::COMBO_BOX);
+    let list = lists.into_iter().find(|list| fixture.tree().name_of(list.node).is_some_and(|name| name.starts_with("Rotate")));
+    fixture.click(&list.expect("the Rotate list")).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(held.borrow().pins()[0].angle, None, "the arrow key applies Auto");
+    (fixture, held)
 }
 
 /// The app selects another pin while the rotation of one is typed, or puts a pin with the typed rotation in its place. The

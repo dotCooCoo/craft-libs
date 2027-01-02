@@ -463,7 +463,8 @@ impl FieldsRow<'_> {
     /// one curve. Returns the edit this pass made.
     fn show(&self, ui: &mut Ui, root: &mut BodyCx<'_>, curve: &mut Bind<'_, Curve>) -> EditEvents<Curve> {
         let points = self.now.points().unwrap_or_default();
-        let mut reports: Vec<(usize, EditResponse<Option<f64>>)> = Vec::new();
+        // Each field's axis, its edit, and whether its text holds no number.
+        let mut reports: Vec<(usize, EditResponse<Option<f64>>, bool)> = Vec::new();
         Row::new().show(ui, |ui, row| {
             for (axis, name) in [(0, self.words.input.clone()), (1, self.words.output.clone())] {
                 if let Some(reading) = self.reading {
@@ -498,14 +499,14 @@ impl FieldsRow<'_> {
                 let mut field = Some(field);
                 let shown = Field::new(name).sizing(Sizing::Content).show(ui, |ui, _| field.take().map(|field| field.show(ui)));
                 if let Some(Some(output)) = shown.inner {
-                    reports.push((axis, output.edit));
+                    reports.push((axis, output.edit, output.empty_draft));
                 }
             }
         });
         let mut lifted = EditEvents::new();
         // The curve after the events so far. Each event of the pass edits the curve that the one before it left.
         let mut now = self.now.clone();
-        for (axis, report) in reports {
+        for (axis, report, empty) in reports {
             let make = |base: &Curve, i: usize, value: f64| {
                 let mut to = *base.points()?.get(i)?;
                 // A field value can stand for several levels. The one shown for the point stands for the point's own.
@@ -522,8 +523,9 @@ impl FieldsRow<'_> {
             if let Some(field) = &mut root.memory::<Memory>().fields[axis] {
                 field.take_in(&now, axis);
             }
-            for event in &report.events {
-                if let Some(event) = lift(event, &now, &mut root.memory::<Memory>().fields[axis], axis, self.at, make) {
+            for (place, event) in report.events.iter().enumerate() {
+                let emptied = empty && place + 1 == report.events.len();
+                if let Some(event) = lift(event, emptied, &now, &mut root.memory::<Memory>().fields[axis], axis, self.at, make) {
                     curve.reborrow().write(root, &event);
                     event.apply(&mut now);
                     lifted.push(event);
@@ -549,9 +551,11 @@ impl FieldsRow<'_> {
 
 /// An event of the `axis` field as the curve's: the same gesture, with the value `make` builds of the point `i` from the
 /// curve `now` with the coordinate at which the gesture `began`. Text left empty, or a number that leaves the point where
-/// it began, ends the gesture as a cancel. `None` when the event has no curve to report.
+/// it began, ends the gesture as a cancel. An update that is `emptied`, for text that holds no number, puts the coordinate
+/// from before the gesture back. `None` when the event has no curve to report.
 fn lift(
     event: &EditEvent<Option<f64>>,
+    emptied: bool,
     now: &Curve,
     began: &mut Option<Coordinate>,
     axis: usize,
@@ -567,9 +571,8 @@ fn lift(
         EditEvent::Update { id, .. } => {
             let start = (*began)?;
             let base = start.put_back(now, axis);
-            let value = (*event.value()?)?;
-            // The point's own value puts it back where the gesture began, as the field does when its text is deleted.
-            let next = make(&base, start.point, value).unwrap_or(base);
+            // The point's own value puts it back where the gesture began, as text without a number does.
+            let next = if emptied { base } else { make(&base, start.point, (*event.value()?)?).unwrap_or(base) };
             *began = Some(Coordinate { left: level_of(&next, start.point, axis).unwrap_or(start.left), ..start });
             Some(EditEvent::update(*id, next))
         }

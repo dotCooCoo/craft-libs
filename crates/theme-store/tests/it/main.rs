@@ -5,6 +5,9 @@ use craft_theme_store::ui::AppearancePage;
 use craft_theme_store::{SelectionChange, SuiteClient};
 use craft_ui::contract::Bind;
 use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// The page over a memory suite with the first built-in theme a favourite; `keep_only` leaves out favourites, Size and
 /// Contrast, as an app with its own appearance setting does.
@@ -70,6 +73,30 @@ fn an_app_with_its_own_appearance_shows_only_the_rows_it_keeps() {
     }
     for label in ["Appearance Mode", "Light Theme", "Dark Theme", "Motion"] {
         assert!(kept.by_label(label).is_some(), "the kept page keeps {label}");
+    }
+}
+
+/// Escape in an open list of the page leaves the draft as it was: a choice that was not set is not set.
+#[trial]
+fn escape_in_a_list_of_the_page_leaves_its_choice_unset() {
+    for label in ["Appearance Mode", "Size", "UI Font Size", "Contrast", "Motion"] {
+        let draft = Rc::new(RefCell::new(SelectionChange::default()));
+        let shown = Rc::clone(&draft);
+        let mut fixture = Fixture::new(move |ui| {
+            let client = SuiteClient::memory().app_view(&crate::tests::app("gallery"));
+            AppearancePage::new(&client, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        fixture.settle();
+        let list = fixture.by_label(label).expect("the page shows the list");
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        if *draft.borrow() == SelectionChange::default() {
+            // The list stops at its ends, so one of the two keys moves to another entry.
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        }
+        assert_ne!(*draft.borrow(), SelectionChange::default(), "{label}: an arrow key applies another entry");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(*draft.borrow(), SelectionChange::default(), "{label}");
     }
 }
 

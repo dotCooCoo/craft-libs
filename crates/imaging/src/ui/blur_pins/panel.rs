@@ -63,8 +63,10 @@ impl<'a> BlurPinsPanel<'a> {
                     let (label, unit) = if kind == BlurKind::Spin { (&words.blur_angle, UnitKind::Degrees) } else { (&words.blur, UnitKind::Pixels) };
                     let slider = SliderField::new(label.clone(), Bind::given(amount), 0.0..=kind.max()).step(1.0).unit_kind(unit);
                     // An edit ends without a change when the panel shows another pin. A pin that is removed or replaced can
-                    // leave another pin at the same index, so the position belongs to the target.
-                    let row = slider.edit_target((index, x.to_bits(), y.to_bits())).show(ui);
+                    // leave another pin at the same index, so the position belongs to the target. Pins can share a position,
+                    // and their number changes when one of them is removed.
+                    let sharing = pins.pins.iter().filter(|pin| (pin.x, pin.y) == (x, y)).count();
+                    let row = slider.edit_target((index, x.to_bits(), y.to_bits(), sharing)).show(ui);
                     for event in row.edit.events {
                         if let Some(&value) = event.landed() {
                             pins.pins[index].amount = value.clamp(0.0, kind.max());

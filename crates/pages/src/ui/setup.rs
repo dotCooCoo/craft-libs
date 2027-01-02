@@ -183,9 +183,11 @@ struct CustomSize(bool);
 struct Turned(Option<PageSetup>);
 
 impl Turned {
-    /// Whether the dialog's own orientation control gave `setup`.
+    /// Whether the dialog's own orientation control gave the page and the margins of `setup`. The other settings take no part
+    /// in a turn.
     fn gave(form: &mut FormCx<'_, '_>, setup: &PageSetup) -> bool {
-        form.memory::<Turned>().0.as_ref() == Some(setup)
+        let page = |setup: &PageSetup| (setup.orientation, setup.width, setup.height, setup.margins);
+        form.memory::<Turned>().0.as_ref().map(page) == Some(page(setup))
     }
 }
 

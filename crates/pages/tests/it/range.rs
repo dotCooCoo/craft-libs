@@ -177,21 +177,26 @@ fn a_page_field_puts_both_pages_back_in_a_document_that_grew() {
     }
 }
 
-/// Escape restores From and preserves the To set by assistive technology during the edit.
+/// Escape restores From and preserves the To set by assistive technology during the edit, also when the last To is the one
+/// that the typed From gave.
 #[trial]
 fn a_last_page_set_while_the_first_is_typed_stays() {
     let start = PageRange { scope: PageScope::Range, from: 3, to: Some(5), subset: Subset::All };
-    let (mut fixture, range) = range_fixture(start);
-    let mut fields = fixture.by_role(Role::SPIN_BUTTON).into_iter();
-    let from = fields.next().expect("the From field");
-    let to = fields.next().expect("the To field");
-    fixture.click(&from).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
-    // Setting To moves the focus to it. The focus returns to From in the same frame, so the typing stays open.
-    let set = access_request_on(AccessActionKind::SetValue(12.0), &to);
-    fixture.frame(vec![set, access_request_on(AccessActionKind::Focus, &from)]).settle();
-    assert_eq!(range(), PageRange { from: 9, to: Some(12), ..start });
-    fixture.key(Key::Escape, Modifiers::NONE).settle();
-    assert_eq!(range(), PageRange { to: Some(12), ..start });
+    for pages in [[12, 11], [12, 9]] {
+        let (mut fixture, range) = range_fixture(start);
+        let mut fields = fixture.by_role(Role::SPIN_BUTTON).into_iter();
+        let from = fields.next().expect("the From field");
+        let to = fields.next().expect("the To field");
+        fixture.click(&from).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+        for page in pages {
+            // Setting To moves the focus to it. The focus returns to From in the same frame, so the typing stays open.
+            let set = access_request_on(AccessActionKind::SetValue(page as f64), &to);
+            fixture.frame(vec![set, access_request_on(AccessActionKind::Focus, &from)]).settle();
+            assert_eq!(range(), PageRange { from: 9, to: Some(page), ..start }, "{pages:?}");
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(range(), PageRange { to: Some(pages[1]), ..start }, "{pages:?}");
+    }
 }
 
 /// Assistive technology sets a page in the frame in which the typed page is deleted. The set page counts from the pages that
