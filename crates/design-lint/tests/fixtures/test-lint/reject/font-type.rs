@@ -318,6 +318,12 @@ mod far {
 }
 pub use far::Remote;
 
+mod beside_far {
+    impl super::Remote {
+        pub fn flush(font: &skrifa::FontRef) {} // reported
+    }
+}
+
 // The name is an alias of a private type on one system alone.
 #[cfg(windows)]
 pub struct Pane;
@@ -333,6 +339,10 @@ mod kinds {
     pub use skrifa::Tag as Kind;
 
     pub struct Tag;
+
+    pub mod nested {
+        pub use skrifa::Tag as Sort;
+    }
 }
 
 const _: () = {
@@ -364,6 +374,15 @@ const _: () = {
     impl Face<'_> {
         pub fn sorted(kind: Kind) {} // reported
     }
+
+    const _: () = {
+        // The glob of the block around this one brings in the module.
+        use nested::*;
+
+        impl Face<'_> {
+            pub fn sorted_inside(sort: Sort) {} // reported
+        }
+    };
 };
 
 // A function that a block imports hides no type of its name.
@@ -376,5 +395,14 @@ const _: () = {
 
     impl Face<'_> {
         pub fn beside_a_function(font: &FontRef) {} // reported
+    }
+};
+
+const _: () = {
+    use crate::functions as local;
+    use local::FontRef as skrifa;
+
+    impl Face<'_> {
+        pub fn beside_a_renamed_function(font: &skrifa::FontRef) {} // reported
     }
 };
