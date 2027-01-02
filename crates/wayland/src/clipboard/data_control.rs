@@ -483,10 +483,14 @@ mod wire_tests {
                 }
             });
             let conn = Connection::from_socket(client).unwrap();
-            // The limit only ends a test whose compositor does not answer.
-            let result = read_connection(&conn, MIME, MARKER, 64, Instant::now() + Duration::from_secs(60));
+            // The limit only ends a test whose compositor does not answer. Such a read gives `None` too, like the refusal
+            // of the replacement.
+            let end = Instant::now() + Duration::from_secs(60);
+            let result = read_connection(&conn, MIME, MARKER, 64, end);
+            let answered = Instant::now() < end;
             stop.store(true, Ordering::Relaxed);
             worker.join().unwrap();
+            assert!(answered, "the compositor answered");
             assert_eq!(result.unwrap(), if replace { None } else { Some(b"original".to_vec()) });
         }
     }
