@@ -147,8 +147,8 @@ fn arrows_that_cancel_out_in_one_frame_move_no_zero_point() {
     fixture.room(vec2(600.0, 400.0)).settle();
     fixture.click_at(content.get().min - Vec2::splat(4.0)).settle();
     edits.set(0);
-    // A step writes the zero point with three decimals, so one on and one back from 0.12345 gives another number.
-    for at in [Point::ZERO, Point::new(0.12345, 0.0)] {
+    // A step writes the zero point with three decimals, so one on and one back from the last two gives another number.
+    for at in [Point::ZERO, Point::new(-0.0005, 0.0), Point::new(0.12345, 0.0)] {
         *zero.borrow_mut() = at;
         fixture.settle().frame(taps([Key::ArrowRight, Key::ArrowLeft])).settle();
         assert_eq!((*zero.borrow(), edits.get()), (at, 0));
