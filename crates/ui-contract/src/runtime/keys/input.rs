@@ -841,15 +841,15 @@ impl Strip<'_> {
     }
 
     /// Whether `text` is typed behind a key that can open a list (`opens_list`). The space that a press of Space types is
-    /// part of that press, and so is the text right behind the press of a letter, digit or symbol key: the `w` that comes
-    /// with a claimed Alt+W stays with the chord.
+    /// part of that press, and so is the text that the press of a letter, digit or symbol key claims: the `w` that comes
+    /// with a claimed Alt+W stays with the chord. A character that Option types with an unclaimed key waits.
     fn text_follows_opening(&self, batch: &Batch, text: &str) -> bool {
         let of_space = text == " " && batch.presses.last().is_some_and(|press| press.key == Key::Space);
-        let of_press = || {
-            let key = batch.last_press.as_ref().and_then(|last| last.input.typed.or(last.input.physical));
+        let claimed = || {
+            let key = batch.last_press.as_ref().filter(|last| last.claims_text(text)).and_then(|last| last.input.typed.or(last.input.physical));
             key.is_some_and(|key| if key == Key::Space { text == " " } else { types_text(Chord::plain(key)) })
         };
-        !of_space && !of_press() && self.opens_list(batch)
+        !of_space && !claimed() && self.opens_list(batch)
     }
 
     /// Where the input behind a press of `key` with `mods` at `place` starts to wait for the next frame, when the press takes
