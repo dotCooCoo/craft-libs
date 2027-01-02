@@ -400,13 +400,6 @@ impl LastPress {
     fn claims_text(&self, text: &str) -> bool {
         self.claimed && (!self.digit_only || (text.len() == 1 && text.chars().next().and_then(Key::from_char) == self.input.typed))
     }
-
-    /// Whether `text` right behind the press is what its key types: a space for Space, and any text for a letter, digit or
-    /// symbol key, whose character depends on the layout and the modifiers.
-    fn types(&self, text: &str) -> bool {
-        let types = |key: Key| key.is_letter() || key.is_digit() || key.is_symbol() || (key == Key::Space && text == " ");
-        self.input.typed.or(self.input.physical).is_some_and(types)
-    }
 }
 
 /// An Escape press the strip took as a scope escape.
