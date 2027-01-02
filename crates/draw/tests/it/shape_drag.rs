@@ -852,12 +852,12 @@ fn a_create_shape_field_left_empty_puts_the_exact_value_back() {
 }
 
 /// Automation sets a field of Create Shape while a number is typed into it, to one that differs from the typed one by less
-/// than the field shows. Escape leaves it.
+/// than the field shows. Deleting the typed number leaves it.
 #[trial]
 fn a_create_shape_number_that_automation_sets_during_the_typing_stays() {
     let at = Point::new(10.0, 20.0);
     for (kind, name, key, set) in [
-        (ShapeKind::Ellipse, "Width", "width", 7.0004),
+        (ShapeKind::Ellipse, "Width", "width", 7.004),
         (ShapeKind::Triangle, "Radius", "cornerRadius", 7.1),
         (ShapeKind::Star, "Star Ratio", "starRatio", 7.01),
     ] {
@@ -872,11 +872,15 @@ fn a_create_shape_number_that_automation_sets_during_the_typing_stays() {
         let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some(name));
         fixture.click(&field.expect("the number field")).settle();
         fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
-        assert_ne!(now(), Some(start), "{name}: the typed number applies");
+        let typed = now();
+        assert_ne!(typed, Some(start), "{name}: the typed number applies");
         assert_eq!(host.borrow_mut().set_json_field(fixture.ctx(), id, key, json!(set)), Ok(()));
         let app = now();
+        assert!(app.is_some() && app != typed, "{name}: the number of the app is not the typed one: {app:?}");
         fixture.settle();
-        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        // Escape would close the dialog with its values. The deletion ends the edit without a number in the open dialog.
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
         assert_eq!(now(), app, "{name}: the number of the app stays");
     }
 }
