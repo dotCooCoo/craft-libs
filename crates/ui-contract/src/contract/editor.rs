@@ -72,8 +72,9 @@ impl<C: Component> PartsCx<'_, C> {
     }
 }
 
-/// The keys an editor part keeps: a code editor keeps Tab.
+/// The keys an editor part keeps: a code editor keeps Tab. Every editor part reads its input in the order it arrived.
 pub(crate) fn keys_of(base: KeyUse, purpose: EditorPurpose) -> KeyUse {
+    let base = KeyUse { arrival_order: true, ..base };
     match purpose {
         EditorPurpose::Code => base.with_keep(crate::runtime::focus::KeepKeys::Tab),
         _ => base,

@@ -789,6 +789,9 @@ fn wheel_zoom_keeps_a_point_on_a_wide_page_under_the_pointer() {
     }
 }
 
+/// The point of the page under the middle of the fingers as they go down is under their middle after they moved and
+/// spread. At the new zoom that point lies as far from the one under the final middle as the fingers moved, so the offset
+/// of a pinch that also moves differs from that of a pinch in place by the movement at the new zoom.
 #[trial]
 fn a_pinch_with_two_finger_translation_pans_the_zoomed_page_once() {
     let run = |pan: egui::Vec2| {
@@ -827,8 +830,10 @@ fn a_pinch_with_two_finger_translation_pans_the_zoomed_page_once() {
     let (plain_zoom, plain) = run(egui::Vec2::ZERO);
     let (mixed_zoom, mixed) = run(pan);
     assert!((plain_zoom - mixed_zoom).abs() < 1e-9, "the two samples have the same pinch");
-    assert!((plain.0 - mixed.0 - f64::from(pan.x)).abs() < 0.1, "horizontal pan: {plain:?} vs {mixed:?}");
-    assert!((plain.1 - mixed.1 - f64::from(pan.y)).abs() < 0.1, "vertical pan: {plain:?} vs {mixed:?}");
+    // The fingers spread from 50 to 55 points on each side of their middle.
+    let spread = 55.0 / 50.0;
+    assert!((plain.0 - mixed.0 - f64::from(pan.x) * spread).abs() < 0.1, "horizontal pan: {plain:?} vs {mixed:?}");
+    assert!((plain.1 - mixed.1 - f64::from(pan.y) * spread).abs() < 0.1, "vertical pan: {plain:?} vs {mixed:?}");
 }
 
 #[trial]

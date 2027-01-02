@@ -291,6 +291,14 @@ impl Palette {
         out
     }
 
+    /// One frame that begins with the modifiers `held` down. Each window of the test kit reports the held modifiers at the
+    /// start of its input in every frame, and reports none unless it is told.
+    fn frame_holding(&self, held: Modifiers) {
+        self.windows.child_modifiers(held);
+        self.frame();
+        self.windows.child_modifiers(Modifiers::NONE);
+    }
+
     fn frames(&self, count: usize) -> Out {
         for _ in 1..count {
             self.frame();
@@ -535,12 +543,9 @@ fn a_paste_while_a_searchable_list_opens_acts_in_its_search_field() {
                 first.extend_from_slice(with_opener);
                 bed.windows.send(bed.palette.get(), first);
                 bed.frame();
-                let mut second = after.to_vec();
-                if at == 1 && bed.focused.get() != bed.palette.get() {
-                    // The window system reports the held modifiers to the window it gives the focus.
-                    second.insert(0, Event::ModifiersChanged(chord));
-                }
-                bed.windows.send(bed.focused.get(), second);
+                bed.windows.send(bed.focused.get(), after.to_vec());
+                // The chord is down as the second frame begins when its press came with the opener and its release did not.
+                bed.frame_holding(if matches!(at, 1 | 2) { chord } else { Modifiers::NONE });
                 bed.frames(PAST_THE_WAIT);
                 if shift {
                     assert_eq!(bed.popup(), None, "{case}: the command closes the list");
@@ -595,6 +600,7 @@ fn a_paste_for_a_list_that_goes_away_runs_the_command_of_its_chord() {
         bed.frame();
         bed.held.borrow_mut().gone = true;
         bed.windows.send(bed.palette.get(), vec![Event::Paste("arial".into()), Event::ModifiersChanged(Modifiers::NONE)]);
+        bed.frame_holding(chord);
         bed.frames(PAST_THE_WAIT);
         assert_eq!((bed.ran.get(), bed.pasted.get()), (1, 0), "{os:?}: the commands that ran, and the plain Pastes among them");
     }
