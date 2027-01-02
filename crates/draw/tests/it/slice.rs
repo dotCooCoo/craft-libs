@@ -1096,6 +1096,68 @@ fn a_held_handle_commits_after_its_slice_leaves_the_selection() {
     assert_eq!(resized(&seen), [4], "{seen:?}");
 }
 
+/// A move or resize that has begun ends once when the app changes the slices under it: in a `Cancel` when its slice is
+/// gone or its number names another slice, in a `Commit` when only the numbers changed.
+#[trial]
+fn a_held_gesture_ends_once_when_the_app_changes_the_slices() {
+    type Change = fn(&mut Vec<SliceItem>);
+    let remove: Change = |slices| slices.retain(|slice| slice.id != Some(4));
+    // Slice 1 goes, and the slices after it move up by one number: number 4 is slice 5 now.
+    let shift: Change = |slices| {
+        slices.retain(|slice| slice.id != Some(1));
+        slices.iter_mut().for_each(|slice| slice.number -= 1);
+    };
+    // No slice is added or removed: the two last ones change numbers, or the pressed one gets a number of its own.
+    let swap: Change = |slices| (slices[3].number, slices[4].number) = (5, 4);
+    let renumber: Change = |slices| slices[3].number = 9;
+    let (middle, corner) = ((200.0, 165.0), (240.0, 200.0));
+    for (name, (x, y), change, commits) in [
+        ("a move, removed", middle, remove, false),
+        ("a resize, removed", corner, remove, false),
+        ("a move, another slice has the number", middle, shift, false),
+        ("a resize, another slice has the number", corner, shift, false),
+        ("a move, numbers swapped", middle, swap, true),
+        ("a resize, numbers swapped", corner, swap, true),
+        ("a move, no slice has the number", middle, renumber, true),
+        ("a resize, no slice has the number", corner, renumber, true),
+    ] {
+        let mut slices = items();
+        slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+        slices.push(SliceItem::new(5, Some(5), Rect::new(300.0, 130.0, 380.0, 200.0), SliceOrigin::User));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut tool = SliceTool::new();
+        tool.mode(SliceMode::Select).items(&slices).selected(Some(4));
+        let document = Rc::new(RefCell::new(slices));
+        let (seen, shown) = (Rc::clone(&events), Rc::clone(&document));
+        let mut fixture = ToolFixture::with_view("Slices", tool, view, move |ui, body| {
+            let overlay = SliceOverlay::new("Slices", &shown.borrow()).pick(true).selected_slice(4).show_at(ui, body.rect);
+            seen.borrow_mut().extend(overlay.events);
+        });
+        fixture.fixture().settle();
+        let from = at(&mut fixture, x, y);
+        fixture.press_at(from).move_to(from + Vec2::new(6.0, 4.0));
+        change(&mut document.borrow_mut());
+        fixture.move_to(from + Vec2::new(10.0, 6.0)).release_at(from + Vec2::new(10.0, 6.0));
+        let seen = events.borrow().clone();
+        let ends: Vec<(&str, usize, &str)> = seen
+            .iter()
+            .filter_map(|event| match event {
+                SliceEvent::Move { number, event, .. } => Some(("move", *number, event)),
+                SliceEvent::Resize { number, event, .. } => Some(("resize", *number, event)),
+                _ => None,
+            })
+            .filter_map(|(kind, number, event)| match event {
+                EditEvent::Begin { .. } => Some((kind, number, "begin")),
+                EditEvent::Commit { .. } => Some((kind, number, "commit")),
+                EditEvent::Cancel { .. } => Some((kind, number, "cancel")),
+                _ => None,
+            })
+            .collect();
+        let kind = if (x, y) == corner { "resize" } else { "move" };
+        assert_eq!(ends, [(kind, 4, "begin"), (kind, 4, if commits { "commit" } else { "cancel" })], "{name}: {seen:?}");
+    }
+}
+
 /// A move or resize that has begun ends in a `Cancel` when the app locks the slices or leaves Select mode while the
 /// pointer is held, so the app's preview or undo step for its `Begin` is closed.
 #[trial]

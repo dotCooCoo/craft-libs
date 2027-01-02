@@ -203,6 +203,37 @@ impl Outcome for SliceOverlayOutput {
     }
 }
 
+/// A user slice as it was at a press, to tell in a later pass whether its number still names it.
+#[derive(Clone, Copy, Debug)]
+struct PressedSlice {
+    number: usize,
+    id: Option<u32>,
+    /// How many stored slices there were.
+    stored: usize,
+}
+
+impl PressedSlice {
+    fn of(item: &SliceItem, items: &[SliceItem]) -> Self {
+        PressedSlice { number: item.number, id: item.id, stored: stored(items) }
+    }
+
+    /// Whether the slice is gone from `items`, or its number names another one because a stored slice was added or
+    /// removed. New numbers alone, which a preview of the gesture can give, do not end it.
+    fn lost(&self, items: &[SliceItem]) -> bool {
+        let named = items.iter().find(|item| item.number == self.number);
+        match self.id {
+            Some(_) if items.iter().all(|item| item.id != self.id) => true,
+            Some(_) => named.is_some_and(|item| item.id != self.id) && stored(items) != self.stored,
+            None => named.is_none_or(|item| item.origin != SliceOrigin::User),
+        }
+    }
+}
+
+/// The number of stored slices in `items`.
+fn stored(items: &[SliceItem]) -> usize {
+    items.iter().filter(|item| item.id.is_some()).count()
+}
+
 /// What a press took, kept from its press to its release.
 #[derive(Clone, Debug, Default)]
 enum Held {
@@ -210,7 +241,7 @@ enum Held {
     #[default]
     Hold,
     Move {
-        number: usize,
+        slice: PressedSlice,
         rect: DocRect,
         run: Run<DocRect>,
         start: Point,
@@ -220,7 +251,7 @@ enum Held {
         dragged: bool,
     },
     Resize {
-        number: usize,
+        slice: PressedSlice,
         rect: DocRect,
         handle: [i8; 2],
         /// Shift has stayed held since the press: a corner keeps the slice's proportions. Cleared on the first pass
@@ -258,7 +289,8 @@ fn slice_badge(screen: Rect, size: Vec2, inset: f32) -> Option<Rect> {
 ///   its options. Escape cancels a drag.
 /// - [`locked`](Self::locked) slices take no part: the press reaches the tool, which clears the selection and refuses.
 ///   A move or resize already begun when the overlay stops taking the pointer (locked, or `pick` off) ends in a
-///   `Cancel`.
+///   `Cancel`, and so does one whose slice the app removes, or whose number names another slice after the app added or
+///   removed a stored one.
 /// - Document geometry never mirrors right to left.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(canvas_control)]
@@ -367,7 +399,12 @@ impl<'a> SliceOverlay<'a> {
     /// The pointer on the slices and the handles.
     fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, snap: Option<&Snap>) {
         let words = cx.words::<SliceToolWords>();
-        let mut held: Option<Held> = cx.press_slot::<Held>().clone();
+        let mut held: Option<Held> = cx.press_slot::<Held>().take();
+        if let Some(Held::Move { slice, .. } | Held::Resize { slice, .. }) = &held
+            && slice.lost(self.items)
+        {
+            self.cancel_held(held.replace(Held::Hold), CancelReason::HostChanged);
+        }
         let snapping = |mods: Mods| {
             EdgeSnap::new(
                 move |along: Axis, position: f64, across: (f64, f64)| {
@@ -378,13 +415,19 @@ impl<'a> SliceOverlay<'a> {
                 },
             )
         };
-        let numbers: Vec<usize> = self.shown().map(|item| item.number).collect();
+        let mut numbers: Vec<usize> = self.shown().map(|item| item.number).collect();
+        // A slice that is being moved keeps the part of its number at the press when no slice has that number any more.
+        if let Some(Held::Move { slice, .. }) = &held
+            && !numbers.contains(&slice.number)
+        {
+            numbers.push(slice.number);
+        }
         for number in numbers {
             let Some(result) = cx.part_if_declared(SLICE.at(number as u64)) else { continue };
             let press = result.press;
-            let Some(item) = self.item(number).cloned() else { continue };
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+                    let Some(item) = self.item(number).cloned() else { continue };
                     let add = self.rules.multi_select && press.mods.shift;
                     self.events.push(SliceEvent::Select { number: Some(number), add, mods: press.mods });
                     if press.double_pressed() {
@@ -393,7 +436,7 @@ impl<'a> SliceOverlay<'a> {
                     let at = space.view.to_doc(start.origin);
                     held = Some(match item.origin {
                         SliceOrigin::User => Held::Move {
-                            number,
+                            slice: PressedSlice::of(&item, self.items),
                             rect: item.rect,
                             run: Run::new(next_id(cx), words.move_slice.as_str().into(), item.rect),
                             start: at,
@@ -404,19 +447,19 @@ impl<'a> SliceOverlay<'a> {
                     });
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                    if let Some(Held::Move { number, rect, run, start, copy, dragged }) = held.as_mut() {
+                    if let Some(Held::Move { slice, rect, run, start, copy, dragged }) = held.as_mut() {
                         *dragged = true;
                         let raw = space.view.to_doc(pos) - *start;
                         let by = self.axis_locked(raw, whole(snapped_move(*rect, raw, &snapping(press.mods))), press.mods);
                         if by != DocVec::ZERO || run.began() {
                             let events = run.follow(*rect + by);
-                            self.events.extend(events.into_iter().map(|event| SliceEvent::Move { number: *number, event, copy: *copy }));
+                            self.events.extend(events.into_iter().map(|event| SliceEvent::Move { number: slice.number, event, copy: *copy }));
                         }
                     }
                 }
                 PressPhase::Release { pos, .. } => match held.take() {
-                    Some(Held::Move { number, rect, run, start, copy, dragged }) => {
-                        let copy = copy && dragged;
+                    Some(Held::Move { slice, rect, run, start, copy, dragged }) => {
+                        let (number, copy) = (slice.number, copy && dragged);
                         let raw = space.view.to_doc(pos) - start;
                         let by = self.axis_locked(raw, whole(snapped_move(rect, raw, &snapping(press.mods))), press.mods);
                         if by != DocVec::ZERO || run.began() {
@@ -427,11 +470,7 @@ impl<'a> SliceOverlay<'a> {
                     other => held = other,
                 },
                 PressPhase::Cancel { reason, .. } => match held.take() {
-                    Some(Held::Move { number, run, copy, .. }) => {
-                        if let Some(event) = run.cancel(reason.into()) {
-                            self.events.push(SliceEvent::Move { number, event, copy });
-                        }
-                    }
+                    Some(moved @ Held::Move { .. }) => self.cancel_held(Some(moved), reason.into()),
                     other => held = other,
                 },
                 _ => {}
@@ -439,24 +478,25 @@ impl<'a> SliceOverlay<'a> {
         }
         // The slice of a held handle keeps its handles' results after it leaves the selection, so the resize it began
         // still gets its commit or cancel.
-        let mut handled: Vec<(usize, DocRect)> = self.selected_users().iter().map(|user| (user.number, user.rect)).collect();
-        if let Some(Held::Resize { number, rect, .. }) = &held
-            && !handled.iter().any(|(selected, _)| selected == number)
+        let mut handled: Vec<usize> = self.selected_users().iter().map(|user| user.number).collect();
+        if let Some(Held::Resize { slice, .. }) = &held
+            && !handled.contains(&slice.number)
         {
-            handled.push((*number, *rect));
+            handled.push(slice.number);
         }
-        for (user_number, user_rect) in handled {
+        for user_number in handled {
             for (handle, part) in Self::handles(user_number) {
                 let Some(result) = cx.part_if_declared(part) else { continue };
                 let press = result.press;
                 match press.phase {
                     PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+                        let Some(user) = self.item(user_number) else { continue };
                         held = Some(Held::Resize {
-                            number: user_number,
-                            rect: user_rect,
+                            slice: PressedSlice::of(user, self.items),
+                            rect: user.rect,
                             handle,
                             shift_held: press.mods.shift,
-                            run: Run::new(next_id(cx), words.resize_slice.as_str().into(), user_rect),
+                            run: Run::new(next_id(cx), words.resize_slice.as_str().into(), user.rect),
                         });
                     }
                     PressPhase::Held { .. } => {
@@ -465,18 +505,19 @@ impl<'a> SliceOverlay<'a> {
                         }
                     }
                     PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                        if let Some(Held::Resize { number, rect, handle, shift_held, run }) = held.as_mut() {
+                        if let Some(Held::Resize { slice, rect, handle, shift_held, run }) = held.as_mut() {
                             *shift_held &= press.mods.shift;
                             let keep_ratio = *shift_held;
                             let now = resized_to(&space.view, *rect, *handle, pos, keep_ratio, &snapping(press.mods));
                             if now != *rect || run.began() {
                                 let events = run.follow(now);
-                                self.events.extend(events.into_iter().map(|event| SliceEvent::Resize { number: *number, event }));
+                                self.events.extend(events.into_iter().map(|event| SliceEvent::Resize { number: slice.number, event }));
                             }
                         }
                     }
                     PressPhase::Release { pos, .. } => match held.take() {
-                        Some(Held::Resize { number, rect, handle, shift_held, run }) => {
+                        Some(Held::Resize { slice, rect, handle, shift_held, run }) => {
+                            let number = slice.number;
                             let keep_ratio = shift_held && press.mods.shift;
                             let now = resized_to(&space.view, rect, handle, pos, keep_ratio, &snapping(press.mods));
                             if now != rect || run.began() {
@@ -487,11 +528,7 @@ impl<'a> SliceOverlay<'a> {
                         other => held = other,
                     },
                     PressPhase::Cancel { reason, .. } => match held.take() {
-                        Some(Held::Resize { number, run, .. }) => {
-                            if let Some(event) = run.cancel(reason.into()) {
-                                self.events.push(SliceEvent::Resize { number, event });
-                            }
-                        }
+                        Some(resized @ Held::Resize { .. }) => self.cancel_held(Some(resized), reason.into()),
                         other => held = other,
                     },
                     _ => {}
@@ -504,15 +541,18 @@ impl<'a> SliceOverlay<'a> {
     /// The overlay takes no pointer now (not picking, locked, or no canvas): a move or resize a press had begun ends in
     /// a `Cancel`, so the app's preview or undo step for its `Begin` is closed. The press's own release finds nothing held.
     fn end_held(&mut self, cx: &mut Cx<'_, Self>) {
-        match cx.press_slot::<Held>().take() {
-            Some(Held::Move { number, run, copy, .. }) => {
-                self.events.extend(run.cancel(CancelReason::Dismissed).map(|event| SliceEvent::Move { number, event, copy }));
-            }
-            Some(Held::Resize { number, run, .. }) => {
-                self.events.extend(run.cancel(CancelReason::Dismissed).map(|event| SliceEvent::Resize { number, event }));
-            }
-            Some(Held::Hold) | None => {}
-        }
+        let held = cx.press_slot::<Held>().take();
+        self.cancel_held(held, CancelReason::Dismissed);
+    }
+
+    /// Reports the `Cancel` of the move or resize `held`, if it had begun.
+    fn cancel_held(&mut self, held: Option<Held>, reason: CancelReason) {
+        let event = match held {
+            Some(Held::Move { slice, run, copy, .. }) => run.cancel(reason).map(|event| SliceEvent::Move { number: slice.number, event, copy }),
+            Some(Held::Resize { slice, run, .. }) => run.cancel(reason).map(|event| SliceEvent::Resize { number: slice.number, event }),
+            Some(Held::Hold) | None => None,
+        };
+        self.events.extend(event);
     }
 
     /// The keys of the focused slice: selection follows the focus, the arrows move a user slice, Delete removes a

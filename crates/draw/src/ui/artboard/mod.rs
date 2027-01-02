@@ -62,6 +62,10 @@ pub enum ArtboardBackground {
 pub struct ArtboardItem {
     /// The board's name, as shown on its label.
     pub name: String,
+    /// A number that stays the board's own for as long as the board exists, such as its id in the app's document;
+    /// `None` from [`new`](Self::new). The overlay compares it during a drag to see that an index still names the board
+    /// that was pressed. Without a key it compares the name, which cannot tell apart two boards of one name.
+    pub key: Option<u64>,
     /// In document pixels.
     pub rect: Rect,
     /// A locked board selects but never moves or resizes (Illustrator).
@@ -76,9 +80,9 @@ pub struct ArtboardItem {
 }
 
 impl ArtboardItem {
-    /// An unlocked white board named `name` at `rect`.
+    /// An unlocked white board named `name` at `rect`, without a key.
     pub fn new(name: impl Into<String>, rect: Rect) -> Self {
-        ArtboardItem { name: name.into(), rect, locked: false, background: ArtboardBackground::White, content: Vec::new() }
+        ArtboardItem { name: name.into(), key: None, rect, locked: false, background: ArtboardBackground::White, content: Vec::new() }
     }
 }
 

@@ -114,6 +114,36 @@ fn take_where_reads_text_and_moves_in_arrival_order() {
     }
 }
 
+/// A reader that asks for the place of an intent takes the move after the text and leaves the one before it.
+#[trial]
+fn take_where_at_leaves_an_intent_of_another_place() {
+    let stop = named_id("placed_reader");
+    let log = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        widget(ui, stop);
+        register_stop(ui.ctx(), Stop::new(stop, KeyUse::of(Input::Text)));
+        let mut intents = intents_of(ui.ctx(), Some(stop), false);
+        let Some((_, text)) = intents.take_where_placed(|intent| matches!(intent, Intent::Text(_))) else { return };
+        let after = |intent: &Intent, place: Option<usize>| matches!(intent, Intent::Move(..)) && place > text;
+        while let Some((Intent::Move(mv, _), _)) = intents.take_where_at(after) {
+            log.borrow_mut().push(Seen::Move(mv));
+        }
+        if let Some(Intent::Move(mv, _)) = intents.take_where(|intent| matches!(intent, Intent::Move(..))) {
+            log.borrow_mut().push(Seen::Text(format!("left: {mv:?}")));
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    craft_ui::runtime::focus::request(&frames.ctx, FocusTarget::Id(stop));
+    frames.idle(2, &mut show);
+    log.borrow_mut().clear();
+    frames.frame(
+        vec![key_press(Key::ArrowRight, Modifiers::NONE), egui::Event::Text("b".to_owned()), key_press(Key::ArrowLeft, Modifiers::NONE)],
+        &mut show,
+    );
+    assert_eq!(*log.borrow(), vec![Seen::Move(NavMove::Back), Seen::Text("left: Forward".to_owned())]);
+}
+
 #[trial]
 fn a_release_arrives_once_in_order_with_the_presses_and_the_pointer_at_the_release() {
     let (mut frames, mut show, log) = focused_reader();

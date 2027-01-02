@@ -30,6 +30,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{DataWidth, FocusKind, FocusRing, PaintShape};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{EditSet, KeyUse};
+use craft_ui::runtime::keys::take_first_claimed_placed;
 use craft_ui::runtime::pointer;
 use craft_ui::style::DataColor;
 use craft_ui::style::{Flags, StyleCx};
@@ -405,6 +406,45 @@ enum Kind {
     Anchor,
     Handle(HandleSide),
     Segment,
+}
+
+/// What a key that picks a part or selects anchors left, for the other keys of its pass.
+struct Picked<'i> {
+    /// The key's place among the frame's events, `None` when it is not known.
+    place: Option<usize>,
+    /// The part with the focus after it.
+    item: Option<&'i Item>,
+    /// The selection the overlay reports after it, `None` when it reports none.
+    select: Option<PathSelection>,
+}
+
+/// The part and the selection that a key of a pass acts on: those the picking keys before it left.
+struct Acting<'s, 'i> {
+    /// The part with the focus before any picking key.
+    current: Option<&'i Item>,
+    /// The host's selection.
+    start: &'s PathSelection,
+    /// The selection the pass already reports before any picking key: the pointer's, or that of the focus arriving at
+    /// an anchor.
+    arrived: Option<PathSelection>,
+    /// The picking keys of the pass, in the order they were taken.
+    picks: Vec<Picked<'i>>,
+}
+
+impl<'i> Acting<'_, 'i> {
+    /// The part and the selection that a key at `place` among the frame's events acts on. A key with no known place
+    /// counts as the last one.
+    fn at(&self, place: Option<usize>) -> (Option<&'i Item>, &PathSelection) {
+        let pick = self.picks.iter().rev().find(|pick| place.is_none() || pick.place <= place);
+        let item = pick.map_or(self.current, |pick| pick.item);
+        (item, pick.and_then(|pick| pick.select.as_ref()).or(self.arrived.as_ref()).unwrap_or(self.start))
+    }
+
+    /// The path and its selected anchors that a key at `place` acts on ([`at`](Self::at)); `None` without one.
+    fn anchors(&self, place: Option<usize>) -> Option<(u64, &[KnotRef])> {
+        let selection = self.at(place).1;
+        selection.path.filter(|_| !selection.anchors.is_empty()).map(|path| (path, selection.anchors.as_slice()))
+    }
 }
 
 /// A part the overlay declares in a pass.
@@ -1758,9 +1798,27 @@ impl<'a> BezierOverlay<'a> {
         {
             self.report.select = Some(self.selecting(item.key, vec![item.knot], None));
         }
+        let mut acting = Acting { current, start: self.selection, arrived: self.report.select.clone(), picks: Vec::new() };
         // With Cmd (Ctrl) a page key is the canvas's: it scrolls sideways and picks no part.
         let steps = |mv: NavMove, mods: MoveMods| !(matches!(mv, NavMove::PageDown | NavMove::PageUp) && mods.lead);
-        while let Some((mv, mods)) = cx.intents().take_move_where(steps) {
+        let picks = |intent: &Intent| match intent {
+            Intent::Move(mv, mods) => steps(*mv, *mods),
+            Intent::Edit(_) => true,
+            _ => false,
+        };
+        while let Some((intent, place)) = cx.intents().take_where_placed(picks) {
+            let (mv, mods) = match intent {
+                Intent::Move(mv, mods) => (mv, mods),
+                Intent::Edit(EditCommand::SelectAll) if keyed => {
+                    if let Some(path) = self.focused_path(paths, current) {
+                        self.report.select = Some(self.selecting(path.key, path.knot_refs().collect(), None));
+                        let item = acting.at(place).0;
+                        acting.picks.push(Picked { place, item, select: self.report.select.clone() });
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
             let here = current.and_then(|c| keyboard.iter().position(|item| item.part() == c.part()));
             let picked: Option<&Item> = match mv {
                 NavMove::PageDown | NavMove::PageUp if mods.extend => {
@@ -1782,16 +1840,11 @@ impl<'a> BezierOverlay<'a> {
                 }
                 self.report.select = Some(self.selecting(item.key, anchors, None));
             }
+            acting.picks.push(Picked { place, item: Some(item), select: self.report.select.clone() });
         }
-        while let Some(command) = cx.intents().take_edit() {
-            if command == EditCommand::SelectAll
-                && keyed
-                && let Some(path) = self.focused_path(paths, current)
-            {
-                self.report.select = Some(self.selecting(path.key, path.knot_refs().collect(), None));
-            }
-        }
+        let nudged_at = cx.intents().nudge_place();
         if keyed && let Some((direction, mods)) = cx.intents().take_nudge() {
+            let (current, selection) = acting.at(nudged_at);
             let distance = if mods.shift { NUDGE_FAR } else { NUDGE };
             let by = nudge_vector(&self.view_of(space), direction, distance);
             match current {
@@ -1804,10 +1857,10 @@ impl<'a> BezierOverlay<'a> {
                     }
                 }
                 _ => {
-                    if let Some(path) = self.selection.path
-                        && !self.selection.anchors.is_empty()
+                    if let Some(path) = selection.path
+                        && !selection.anchors.is_empty()
                     {
-                        let anchors = self.selection.anchors.clone();
+                        let anchors = selection.anchors.clone();
                         let edit = if self.tool == BezierTool::Curvature {
                             PathEdit::MoveCurvature { path, anchors, by, corner: false }
                         } else {
@@ -1819,27 +1872,25 @@ impl<'a> BezierOverlay<'a> {
             }
         }
         if self.tool == BezierTool::Curvature
-            && cx.intents().take(Intent::Submit)
-            && let Some(Item { kind: Kind::Anchor, key, knot, .. }) = current
+            && let Some((_, place)) = cx.intents().take_where_placed(|intent| matches!(intent, Intent::Submit))
+            && let Some(Item { kind: Kind::Anchor, key, knot, .. }) = acting.at(place).0
         {
             self.set(cx, paths, PathEdit::ToggleCurvature { path: *key, knot: *knot });
         }
-        if cx.take_claimed(INSERT)
-            && let Some(Item { kind: Kind::Anchor, key, knot, .. }) = current
+        if let Some((_, place)) = take_first_claimed_placed(&cx.ctx, cx.id, &[INSERT])
+            && let Some(Item { kind: Kind::Anchor, key, knot, .. }) = acting.at(place).0
             && Self::path(paths, *key).and_then(|path| path.subpaths.get(knot.subpath)).is_some_and(|sp| sp.segment_ends(knot.knot).is_some())
         {
             self.report.insert = Some((*key, *knot, 0.5));
         }
-        // Delete is the overlay's only under the tools that delete anchors, and only with anchors selected: under
-        // Anchors and Auto Add/Delete it is left for the pen draft.
-        if self.tool.deletes()
-            && let Some(path) = self.selection.path
-            && !self.selection.anchors.is_empty()
-        {
-            let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));
-            let backward = cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));
-            if forward || backward {
-                self.report.delete = Some(AnchorDelete::new(path, self.selection.anchors.clone(), true));
+        // Delete is the overlay's only under the tools that delete anchors, and only with anchors selected when it is
+        // pressed: under Anchors and Auto Add/Delete it is left for the pen draft.
+        if self.tool.deletes() {
+            for key in [true, false].map(|forward| Intent::delete(forward, Granularity::Unit)) {
+                let taken = cx.intents().take_where_at(|intent, place| *intent == key && acting.anchors(place).is_some());
+                if let Some((path, anchors)) = taken.and_then(|(_, place)| acting.anchors(place)) {
+                    self.report.delete = Some(AnchorDelete::new(path, anchors.to_vec(), true));
+                }
             }
         }
     }

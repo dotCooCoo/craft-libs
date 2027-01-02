@@ -331,19 +331,26 @@ impl Intents {
     /// Like [`take_where`](Self::take_where), and also returns the intent's place among the frame's events, which a
     /// claimed chord carries too (`keys::take_first_claimed_placed`); an intent of no one event has none and comes first.
     pub fn take_where_placed(&mut self, wanted: impl Fn(&Intent) -> bool) -> Option<(Intent, Option<usize>)> {
-        let at = self
+        self.take_where_at(|intent, _| wanted(intent))
+    }
+
+    /// Like [`take_where_placed`](Self::take_where_placed), with a `wanted` that is also given the intent's place.
+    #[doc(hidden)]
+    pub fn take_where_at(&mut self, wanted: impl Fn(&Intent, Option<usize>) -> bool) -> Option<(Intent, Option<usize>)> {
+        let place_of = |at: usize| self.sources.get(at).copied().flatten().map(|source| source.place);
+        let (at, place) = self
             .items
             .iter()
             .enumerate()
-            .filter(|(_, (item, taken))| !taken && wanted(item))
-            .min_by_key(|(at, _)| self.sources.get(*at).copied().flatten().map(|source| source.place))
-            .map(|(at, _)| at)?;
+            .map(|(at, item)| (at, place_of(at), item))
+            .filter(|(_, place, (item, taken))| !taken && wanted(item, *place))
+            .min_by_key(|(_, place, _)| *place)
+            .map(|(at, place, _)| (at, place))?;
         self.items[at].1 = true;
         let intent = self.items[at].0.clone();
         if let Intent::Move(mv @ (NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down), _) = &intent {
             self.took_arrows.push(*mv);
         }
-        let place = self.sources.get(at).copied().flatten().map(|source| source.place);
         Some((intent, place))
     }
 
@@ -382,6 +389,13 @@ impl Intents {
     /// events: a key let go after the arrow in the same frame was held with it, and one pressed after it was not.
     pub fn nudge_held(&self) -> &[Key] {
         self.nudge.as_ref().map_or(&[], |nudge| &nudge.held)
+    }
+
+    /// The place among the frame's events of the arrow of the nudge not yet taken, which compares with the places of
+    /// [`take_where_placed`](Self::take_where_placed); `None` without a nudge.
+    #[doc(hidden)]
+    pub fn nudge_place(&self) -> Option<usize> {
+        self.nudge.as_ref().map(|nudge| nudge.place)
     }
 
     /// Takes the chords this pass's presses spell, for a component whose key use is `KeyUse::RECORDER`; empty for any

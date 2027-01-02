@@ -332,6 +332,9 @@ impl BoundsReach {
 }
 
 /// What of the box takes the pointer and the keys ([`TransformOverlay::reach`](super::TransformOverlay::reach)).
+///
+/// A drag that began goes on to its release when the reach changes under it, also when the new reach lacks the pressed
+/// part. A press that has not become a drag by then does nothing more.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub enum TransformReach {
@@ -686,6 +689,8 @@ struct AtPress {
 #[derive(Clone, Copy, Debug)]
 struct Grip {
     part: BoxPart,
+    /// The pressed part, as it was declared.
+    reference: PartRef,
     /// The box the drag works from: the box at the press, its reference point moved by an Alt press.
     start: BoxState,
     /// The press in document space.
@@ -708,6 +713,7 @@ impl Default for Grip {
         let none = BoxState::from_rect(DocRect::ZERO);
         Grip {
             part: BoxPart::Inside,
+            reference: BOX.at(BoxPart::Inside.index()),
             start: none,
             from: Point::ZERO,
             began: false,
@@ -788,7 +794,7 @@ fn slop_sense(part: BoxPart) -> Sense {
 ///   and the arrows reach it before the canvas's tool, and the arrows move the whole box. With
 ///   [`session_arrows`](Self::session_arrows) off the arrows stay the tool's (the Move tool nudges the layer); with
 ///   [`session_commit`](Self::session_commit) off Enter and Escape stay the scope's around the canvas (a dialog's OK
-///   and Cancel). A [`reach`](Self::reach) of [`TransformReach::Shown`] takes no press and no key at all.
+///   and Cancel). A [`reach`](Self::reach) of [`TransformReach::Shown`] takes no new press and no key at all.
 /// - A [centre mark](Self::centre_mark) draws the reference point's glyph at the middle of the box and takes no press.
 ///   A [live line's look](Self::line) declares only the line's two ends, each standing for the box handle it points
 ///   to, and draws the line's controls in place of the frame. With [free ends](LineEnds::Free) each end is a point of
@@ -1488,7 +1494,23 @@ impl<'a> TransformBox<'a> {
         let mut held: Option<Grip> = *cx.press_slot::<Grip>();
         let snap = canvas_snap(&cx.env);
         let suspend = suspend_key(snap.as_ref());
-        for (reference, part) in self.pointer_parts() {
+        let mut parts = self.pointer_parts();
+        // The open press still reads the part it is on when the box no longer offers it, or offers it for another action
+        // (the strips, which move or turn): a drag that began is followed to its release, and a press that did not begin
+        // one does nothing more.
+        let withdrawn = held.filter(|grip| {
+            let offered = |&(reference, part): &(PartRef, BoxPart)| reference == grip.reference && (grip.moves_pivot || part == grip.part);
+            !parts.iter().any(offered)
+        });
+        if let Some(grip) = withdrawn {
+            if grip.began {
+                parts.retain(|(reference, _)| *reference != grip.reference);
+                parts.push((grip.reference, grip.part));
+            } else {
+                held = None;
+            }
+        }
+        for (reference, part) in parts {
             let Some(result) = cx.part_if_declared(reference) else { continue };
             let (press, hover) = (result.press, cx.hover_pos(reference));
             let mods = self.mods.unwrap_or(press.mods);
@@ -1530,6 +1552,7 @@ impl<'a> TransformBox<'a> {
                     let (part, begin) = if moves_pivot { (BoxPart::Pivot, BoxState::new(shown.quad, from)) } else { (part, *shown) };
                     held = Some(Grip {
                         part,
+                        reference,
                         start: begin,
                         from,
                         began: false,
@@ -1576,16 +1599,12 @@ impl<'a> TransformBox<'a> {
                         self.report.at_press = Some(at_press);
                     }
                     // A double click inside applies, whether or not the first press of the release was seen.
-                    if click && start.clicks >= 2 && start.button == PointerButton::Primary && part == BoxPart::Inside && self.move_only().is_none() {
+                    let whole_box = withdrawn.is_none() && self.move_only().is_none();
+                    if click && start.clicks >= 2 && start.button == PointerButton::Primary && part == BoxPart::Inside && whole_box {
                         self.report.apply = Some(ApplyBy::DoubleClick);
                     }
                     let Some(grip) = held.take() else { continue };
-                    if click
-                        && start.button == PointerButton::Primary
-                        && grip.part != BoxPart::Outside
-                        && !grip.moves_pivot
-                        && self.move_only().is_none()
-                    {
+                    if click && start.button == PointerButton::Primary && grip.part != BoxPart::Outside && !grip.moves_pivot && whole_box {
                         self.report.clicked = Some((grip.part, grip.from));
                     }
                     if grip.began && click && grip.last == grip.pressed {
@@ -2405,10 +2424,15 @@ impl Component for TransformBox<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let (Some(space), Some(shown)) = (canvas_space(&cx.env), cx.value().copied()) else { return };
-        if !self.takes_input() {
+        let held = cx.press_slot::<Grip>().is_some() || cx.press_slot::<EndGrip>().is_some();
+        // A box that only shows follows no more than a drag that began before.
+        if !self.takes_input() && !held {
             return;
         }
-        let held = cx.press_slot::<Grip>().is_some() || cx.press_slot::<EndGrip>().is_some();
+        // Neither a shown box nor the strips offer the line's controls: a press on one that is no drag yet is over.
+        if !self.takes_input() || self.move_only().is_some() {
+            cx.press_slot::<EndGrip>().take_if(|grip| !grip.began);
+        }
         self.run_pointer(cx, &space, &shown);
         // These drags go to the host, past the box's value, so a read-only box takes no new one; one already begun
         // ends with a cancel report.
@@ -2425,7 +2449,7 @@ impl Component for TransformBox<'_> {
         self.dragging = cx.press_slot::<Grip>().is_some_and(|grip| grip.began);
         self.report.held = cx.press_slot::<Grip>().map(|grip| grip.part);
         let pressing = held || cx.press_slot::<Grip>().is_some() || cx.press_slot::<EndGrip>().is_some();
-        if self.move_only().is_none() {
+        if self.takes_input() && self.move_only().is_none() {
             self.run_keys(cx, &space, &shown, pressing);
         }
     }

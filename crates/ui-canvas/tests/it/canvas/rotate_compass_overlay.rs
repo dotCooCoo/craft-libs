@@ -373,6 +373,45 @@ fn angle_guide_preserves_sweep_side_through_180_in_plain_and_flipped_views() {
     }
 }
 
+/// Both overlays are drawn in points, so they show at the lowest zoom of a display at 300 % as at any other.
+#[trial]
+fn both_overlays_are_painted_at_the_lowest_zoom_of_a_dense_display() {
+    for overlay in [RotateViewOverlay::Compass, RotateViewOverlay::AngleGuide] {
+        let view = Rc::new(Cell::new(None::<CanvasView>));
+        let shown_view = Rc::clone(&view);
+        let tool = Rc::new(RefCell::new(RotateViewTool::default().overlay(overlay)));
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 0.001 / 3.0));
+            let mut reply = None;
+            let shown = Canvas::new("Document").document(Size::new(1200.0, 900.0)).view(current).show(ui, |ui, body| {
+                if let Some(pass) = tool_pass(&body.env) {
+                    reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+                }
+            });
+            shown_view.set(Some(reply.and_then(|reply| reply.view).or(shown.output.view).unwrap_or(current)));
+        });
+        fixture.pixels_per_point(3.0);
+        fixture.settle();
+        let center = view.get().expect("canvas view").rect.center();
+        let from = center + egui::vec2(100.0, 0.0);
+        fixture.frame(vec![pointer::moved(from)]);
+        fixture.frame_held(vec![pointer::press(from)]);
+        fixture.frame(vec![pointer::moved(from + egui::vec2(0.0, 60.0))]);
+        let shapes = fixture.frame_shapes();
+        let turned = view.get().expect("canvas view");
+        assert!(turned.zoom < 0.0004 && turned.rotation > 0.0, "{overlay:?}: the drag turns the view at the lowest zoom: {turned:?}");
+        let angle = turned.rotation.to_radians();
+        let up = egui::vec2(angle.sin() as f32, -angle.cos() as f32);
+        let tip = match overlay {
+            RotateViewOverlay::AngleGuide => angle_guide_red_segments(&shapes).first().map(|line| line[1]),
+            _ => red_vertices(&shapes).into_iter().max_by(|a, b| a.distance_sq(center).total_cmp(&b.distance_sq(center))),
+        };
+        let tip = tip.unwrap_or_else(|| panic!("{overlay:?}: the red mark of the document's up is painted"));
+        assert!(((tip - center).normalized() - up).length() < 0.02, "{overlay:?}: it points up in the document: {tip:?} for {up:?}");
+    }
+}
+
 #[trial]
 fn angle_guide_hides_degree_label_when_show_readouts_is_false() {
     let view = Rc::new(Cell::new(None::<CanvasView>));

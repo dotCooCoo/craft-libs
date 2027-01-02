@@ -2121,6 +2121,83 @@ fn a_side_drag_ends_when_the_host_removes_the_side_handles() {
     assert!(!phases.contains(&GesturePhase::Commit), "nothing is committed: {phases:?}");
 }
 
+/// The events other than updates that the box reported, with the box the host has, after a drag from `from` by (30, 24)
+/// whose reach changes from `before` to `after` once it began, or after the press when `early`.
+fn reach_changes(from: Point, before: TransformReach, after: TransformReach, early: bool) -> (Vec<Seen>, BoxState) {
+    let mut h = harness(BoxState::from_rect(RECT), |config| config.reach = before);
+    let start = h.screen(from);
+    frame(&mut h, vec![pointer::moved(start)]);
+    frame(&mut h, vec![pointer::press(start)]);
+    if early {
+        h.config.borrow_mut().reach = after;
+    }
+    frame(&mut h, vec![pointer::moved(start + by(15.0, 12.0))]);
+    h.config.borrow_mut().reach = after;
+    frame(&mut h, vec![pointer::moved(start + by(30.0, 24.0))]);
+    frame(&mut h, vec![pointer::release(start + by(30.0, 24.0))]);
+    frame(&mut h, Vec::new());
+    let host = h.host.borrow();
+    assert_eq!((host.applied, host.clicks.len()), (0, 0), "a drag applies nothing and is no click");
+    (host.events.iter().copied().filter(|seen| *seen != Seen::Update).collect(), host.state)
+}
+
+/// A drag that began goes on to its release when the host changes the reach under it, and gives the box that it gives
+/// with the reach kept. A press that has not become a drag by then changes nothing.
+#[trial]
+fn a_drag_ends_with_one_commit_when_the_reach_changes_under_it() {
+    let strips = TransformReach::MoveOnly { points: 38.0 };
+    let turns = TransformReach::rotate_only(38.0);
+    let corner = Point::new(RECT.x1, RECT.y1);
+    for (name, from, before, after) in [
+        ("a corner, then only the strips that turn", corner, TransformReach::Box, turns),
+        ("a corner, then only the strips that move", corner, TransformReach::Box, strips),
+        ("the inside, then shown", INSIDE, TransformReach::Box, TransformReach::Shown),
+        ("a strip, then the whole box", NEAR, strips, TransformReach::Box),
+        ("a strip, then shown", NEAR, turns, TransformReach::Shown),
+        ("a strip that moves, then the strips that turn", NEAR, strips, turns),
+        ("a strip that turns, then the strips that move", NEAR, turns, strips),
+    ] {
+        let (kept, expected) = reach_changes(from, before, before, false);
+        assert_eq!(kept, [Seen::Begin, Seen::Commit], "{name}: the drag with the reach kept");
+        assert_ne!(expected, BoxState::from_rect(RECT), "{name}: that drag changes the box");
+        let (events, state) = reach_changes(from, before, after, false);
+        assert_eq!(events, [Seen::Begin, Seen::Commit], "{name}");
+        assert_eq!(state, expected, "{name}: the same box as with the reach kept");
+        let (events, state) = reach_changes(from, before, after, true);
+        assert_eq!((events, state), (Vec::new(), BoxState::from_rect(RECT)), "{name}, before the drag");
+    }
+}
+
+/// The drag of a line's free end goes on to its commit when the box only shows, or offers only its strips, from then on.
+/// A press that has not become a drag by then drags nothing.
+#[trial]
+fn a_line_end_drag_ends_with_one_commit_when_the_reach_loses_the_end() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let strips = TransformReach::MoveOnly { points: 38.0 };
+    for (after, early) in [(TransformReach::Shown, false), (TransformReach::Shown, true), (strips, false), (strips, true)] {
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.reference_point = false;
+            config.zone = RotateZone::Band;
+            config.line = Some(LineLook::new(from, to).ends(LineEnds::Free));
+        });
+        let start = h.screen(from);
+        frame(&mut h, vec![pointer::moved(start)]);
+        frame(&mut h, vec![pointer::press(start)]);
+        if early {
+            h.config.borrow_mut().reach = after;
+        }
+        frame(&mut h, vec![pointer::moved(start + by(15.0, 12.0))]);
+        h.config.borrow_mut().reach = after;
+        frame(&mut h, vec![pointer::moved(start + by(30.0, 24.0))]);
+        frame(&mut h, vec![pointer::release(start + by(30.0, 24.0))]);
+        frame(&mut h, Vec::new());
+        let host = h.host.borrow();
+        let phases: Vec<GesturePhase> = host.line_ends.iter().map(|drag| drag.phase).filter(|phase| *phase != GesturePhase::Update).collect();
+        let expected: &[GesturePhase] = if early { &[] } else { &[GesturePhase::Begin, GesturePhase::Commit] };
+        assert_eq!(phases, expected, "{after:?}, changed before the drag: {early}");
+    }
+}
+
 /// The host's value and the box at the press come back on every pass of a line-grip drag, the release included, though
 /// the host gives another value meanwhile; after the release nothing is reported.
 #[trial]

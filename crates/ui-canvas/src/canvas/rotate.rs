@@ -30,7 +30,28 @@ pub enum RotateViewOverlay {
     AngleGuide,
 }
 
-/// Signed sweep angle (in radians, screen-clockwise from straight up) for the Rotate View angle guide, using
+/// The length of the angle guide's two lines, in screen points.
+const LINE_LEN: f32 = 72.0;
+
+/// The radius of the arc between the angle guide's two lines, in screen points.
+const ARC_RADIUS: f32 = 38.0;
+
+/// The radius of the dot where the angle guide's two lines meet, in screen points.
+const PIVOT_RADIUS: f32 = 3.0;
+
+/// The number of straight pieces that draw half a turn of the angle guide's arc.
+const ARC_STEPS: usize = 32;
+
+/// The direction in which `view` shows the document's up on screen, as a unit vector that is the same at every zoom;
+/// `None` when the view's rotation is not a finite number.
+fn document_up(view: &CanvasView) -> Option<Vec2> {
+    let mut unzoomed = *view;
+    unzoomed.zoom = 1.0;
+    let up = unzoomed.map_vec(craft_behavior::kurbo::Vec2::new(0.0, -1.0));
+    up.is_finite().then(|| up.normalized())
+}
+
+/// Signed sweep angle (in radians,screen-clockwise from straight up) for the Rotate View angle guide, using
 /// `last_sign` to keep the sign stable at `±180°` and mirroring when `flip_x` is on.
 fn rotate_guide_sweep(rotation: f64, last_sign: f64, flip_x: bool) -> f64 {
     let mut norm = rotation.rem_euclid(360.0);
@@ -65,17 +86,9 @@ pub(super) fn paint_drag_angle_guide(
     let mut preview = *view;
     preview.rotation = rotation;
     let center = preview.rect.center();
-    let up = preview.map_vec(craft_behavior::kurbo::Vec2::new(0.0, -1.0));
-    if !up.is_finite() || up.length_sq() < f32::EPSILON || !center.is_finite() {
-        return;
-    }
-    let up = up.normalized();
+    let Some(up) = document_up(&preview).filter(|_| center.is_finite()) else { return };
     let ref_up = Vec2::new(0.0, -1.0);
     let swept = rotate_guide_sweep(rotation, last_sign, preview.flip_x);
-    const LINE_LEN: f32 = 72.0;
-    const ARC_RADIUS: f32 = 38.0;
-    const PIVOT_RADIUS: f32 = 3.0;
-    const ARC_STEPS: usize = 32;
 
     let white = style.color(style.tokens.color.overlay.marquee);
     let halo = DataColor::new(style.color(style.tokens.color.overlay.halo).egui().to_opaque());
@@ -121,8 +134,9 @@ pub(super) fn paint_drag_angle_guide(
     let layout = draw.layout(&TextRun::new(text.as_str()).role(TypeRole::Caption).color(style.color(style.tokens.color.text.normal)), f32::INFINITY);
     let pad = Vec2::new(style.tokens.space.gap.stack, style.tokens.space.gap.row);
     let size = layout.size() + 2.0 * pad;
-    let label_pos =
-        if swept >= 0.0 { Pos2::new(center.x - 12.0 - size.x, center.y - size.y * 0.5) } else { Pos2::new(center.x + 12.0, center.y - size.y * 0.5) };
+    let gap = style.tokens.space.gap.section;
+    let left = if swept >= 0.0 { center.x - gap - size.x } else { center.x + gap };
+    let label_pos = Pos2::new(left, center.y - size.y * 0.5);
     let pill = Rect::from_min_size(label_pos, size);
     draw.surface(pill, SurfaceKind::Popup, Corners::All);
     draw.galley(pill.min + pad, &layout);
@@ -131,13 +145,9 @@ pub(super) fn paint_drag_angle_guide(
 /// The transient Rotate View rose. Its light face and dark outline stay legible on any image, while the red needle
 /// follows document up through the view's rotation and mirror. Its size stays in screen points at every zoom.
 pub(super) fn paint_drag_compass(draw: &Draw<'_>, style: &StyleCx<'_>, view: &CanvasView) {
-    let up = view.map_vec(craft_behavior::kurbo::Vec2::new(0.0, -1.0));
-    if !up.is_finite() || up.length_sq() < f32::EPSILON || !view.rect.center().is_finite() {
-        return;
-    }
-    let up = up.normalized();
-    let right = Vec2::new(-up.y, up.x);
     let center = view.rect.center();
+    let Some(up) = document_up(view).filter(|_| center.is_finite()) else { return };
+    let right = Vec2::new(-up.y, up.x);
     let radius = style.tokens.size.thumb.lg * 0.5;
     let white = style.color(style.tokens.color.overlay.marquee);
     let black = DataColor::new(style.color(style.tokens.color.overlay.halo).egui().to_opaque());

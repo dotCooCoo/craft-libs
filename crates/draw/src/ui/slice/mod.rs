@@ -316,7 +316,8 @@ pub enum SliceEvent {
     /// The slice `number` (the whole slice, also when the press hit a covered piece of it) moving to a new rectangle.
     #[non_exhaustive]
     Move {
-        /// The slice's display number.
+        /// The slice's display number at the press. Every event of the gesture carries it, also when the app gives the
+        /// slice another number meanwhile: an app that renumbers during a drag keeps the slice it found at the `Begin`.
         number: usize,
         /// The gesture and the new rectangle, in document pixels.
         event: EditEvent<Rect>,
@@ -327,7 +328,7 @@ pub enum SliceEvent {
     /// The user slice `number` resized by a handle.
     #[non_exhaustive]
     Resize {
-        /// The slice's display number.
+        /// The slice's display number at the press, as in [`Move`](Self::Move).
         number: usize,
         /// The gesture and the new rectangle, in document pixels.
         event: EditEvent<Rect>,

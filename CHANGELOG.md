@@ -4,6 +4,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw, craft-ui-canvas: a drag ends once when the app changes the boards, the slices or the reach under it
+
+- `ArtboardOverlay` ends a move in a `Cancel` when the app changes the number of boards, locks a board that moves, or
+  puts another board at its index. Before, the move could commit on another board or end with no event. A resize already
+  ended so.
+- New: `ArtboardItem::key`, a number that stays the board's own. With it the overlay tells apart two boards of one name.
+  Without it (`None`, the default) the overlay compares names as before.
+- `SliceOverlay` ends a move or a resize in a `Cancel` when its slice is removed, or when its number names another slice
+  because a stored slice was added or removed.
+- `TransformBox` follows a drag that began to its release when the app changes the `TransformReach` during it. Before,
+  the app got no closing event. An app that keeps the reach for the whole press sees no change.
+- `BezierOverlay`: an arrow, Delete, Backspace, Insert or Enter acts on the anchor or handle that a key before it in the
+  same frame picked. Before, it acted on the one picked earlier. Select All and the picking keys count in the order they
+  were pressed.
+- The compass and the angle guide of `RotateViewTool` are painted at every zoom. Before, they were missing at the lowest
+  zoom on a display at 300 %. The angle guide's label keeps the `space.gap.section` token's distance from the centre: 12
+  points in the compact size as before, 16 in the comfortable one.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only

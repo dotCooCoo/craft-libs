@@ -15,6 +15,7 @@ use craft_ui::primitives::{HandleShape, cancel_press_of};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::env::with_env;
 use craft_ui::style::{Adjust, StyleColor};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, Id, Pos2, Vec2 as ScreenVec, vec2};
 use std::cell::{Cell, RefCell};
@@ -1519,6 +1520,67 @@ fn a_kept_convert_reach_follows_the_display_scale() {
         "5 px at display scale 0.5 after a pass at 1: {:?}",
         h.last_change()
     );
+}
+
+/// A key acts on the anchor that a picking key before it in the same frame picked, and a key before the picking key on
+/// the anchor that was selected until then.
+#[trial]
+fn a_key_acts_on_the_anchor_picked_before_it_in_the_same_frame() {
+    use egui::Key;
+    /// The tool, the keys of the frame, and whether the state after it is the expected one.
+    type Case<'a> = (BezierTool, &'a [Key], &'a dyn Fn(&State) -> bool);
+    let moved = |st: &State, knots: &[usize]| {
+        let knots: Vec<KnotRef> = knots.iter().copied().map(kr).collect();
+        matches!(st.changes.as_slice(), [PathEdit::MoveAnchors { path: 1, anchors, by, .. }] if *anchors == knots && near(by.to_point(), p(1.0, 0.0)))
+    };
+    let deleted = |st: &State, knot: usize| st.deletes == [AnchorDelete::new(1, vec![kr(knot)], true)];
+    let toggled = |st: &State, knot: usize| st.changes == [PathEdit::toggle_curvature(1, kr(knot))];
+    let inserted = |st: &State, knot: usize| st.inserts == [(1, kr(knot), 0.5)];
+    let (direct, curvature) = (BezierTool::Direct, BezierTool::Curvature);
+    let cases: [Case<'_>; 13] = [
+        (direct, &[Key::PageDown, Key::ArrowRight], &|st| moved(st, &[1])),
+        (direct, &[Key::ArrowRight, Key::PageDown], &|st| moved(st, &[0])),
+        (direct, &[Key::A, Key::ArrowRight], &|st| moved(st, &[0, 1, 2, 3])),
+        (direct, &[Key::A, Key::PageDown, Key::ArrowRight], &|st| moved(st, &[1])),
+        (direct, &[Key::PageDown, Key::A, Key::ArrowRight], &|st| moved(st, &[0, 1, 2, 3])),
+        (direct, &[Key::PageDown, Key::Delete], &|st| deleted(st, 1)),
+        (direct, &[Key::Delete, Key::PageDown], &|st| deleted(st, 0)),
+        (direct, &[Key::PageDown, Key::Backspace], &|st| deleted(st, 1)),
+        (direct, &[Key::PageDown, Key::Insert], &|st| inserted(st, 1)),
+        (direct, &[Key::Insert, Key::PageDown], &|st| inserted(st, 0)),
+        (direct, &[Key::End, Key::Delete], &|st| st.deletes == [AnchorDelete::new(2, vec![KnotRef::new(1, 1)], true)]),
+        (curvature, &[Key::PageDown, Key::Enter], &|st| toggled(st, 1)),
+        (curvature, &[Key::Enter, Key::PageDown], &|st| toggled(st, 0)),
+    ];
+    for (tool, keys, expected) in cases {
+        let mut h = two_paths();
+        h.update(|st| st.tool = tool);
+        // The canvas, then the overlay; Home picks the first anchor of path 1.
+        for key in [Key::Tab, Key::Tab, Key::Home] {
+            h.fixture.key(key, egui::Modifiers::NONE);
+        }
+        h.fixture.settle();
+        assert_eq!(h.state.borrow().selection.anchors, [kr(0)], "{keys:?}: the first anchor is selected");
+        assert!(h.state.borrow().changes.is_empty(), "{keys:?}: nothing has changed yet");
+        let press = |key| key_press(key, if key == Key::A { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE });
+        h.fixture.frame(keys.iter().copied().map(press).collect()).settle();
+        let st = h.state.borrow();
+        assert!(expected(&st), "{tool:?}, {keys:?}: changes {:?}, deletes {:?}, inserts {:?}", st.changes, st.deletes, st.inserts);
+    }
+}
+
+/// A Delete pressed while no anchor is selected is not the overlay's, also when a later key of the frame selects one: the
+/// next Delete deletes that anchor.
+#[trial]
+fn a_delete_before_the_first_picked_anchor_is_left() {
+    use egui::{Key, Modifiers};
+    let mut h = two_paths();
+    h.fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+    h.update(|st| st.selection = PathSelection::default());
+    h.fixture.settle();
+    assert!(h.state.borrow().selection.anchors.is_empty(), "nothing is selected");
+    h.fixture.frame([Key::Delete, Key::Home, Key::Delete].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+    assert_eq!(h.state.borrow().deletes, [AnchorDelete::new(1, vec![kr(0)], true)]);
 }
 
 // Delete reports the selected anchors with `segments` true under the tools that delete anchors; under Anchors and Auto
