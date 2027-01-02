@@ -973,9 +973,13 @@ fn a_recursive_match_follows_each_part_of_a_field_on_its_own() {
 /// The first field of this `Some` is a number, which has a method of the same name.
 #[test]
 fn a_some_of_another_enum_named_option_gives_no_row() {
-    for (declared, option, reported) in
-        [("", "Option", 1), ("enum Option<T> { Some(u32, T), Nothing }", "Option", 0), ("use crate::other;", "other::Option", 0)]
-    {
+    for (declared, option, reported) in [
+        ("", "Option", 1),
+        ("use std::option::Option as Maybe;", "Maybe", 1),
+        ("enum Option<T> { Some(u32, T), Nothing }", "Option", 0),
+        ("use crate::other;", "other::Option", 0),
+        ("use other::Option;", "Option", 0),
+    ] {
         let src = format!(
             "{declared}\nenum Row {{ Leaf, Keyed(Box<Row>), Many({option}<Row>) }}\n\
              impl Row {{ fn count_ones(&self) -> u32 {{ match self {{ Self::Many({option}::Some(code, ..)) => code.count_ones(), _ => 0 }} }} }}\n"
@@ -993,6 +997,7 @@ fn a_field_holds_the_enum_through_an_associated_type_of_an_iterator_alone() {
         ("<Self as Meta>::Value", 0),
         ("Option<<Row as Meta>::Value>", 0),
         ("<Vec<Row> as Meta>::Value", 0),
+        ("<Vec<Row> as meta::Iterator>::Item", 0),
         ("<u32 as Meta<Row>>::Value", 0),
         ("<Row as IntoIterator>::Item", 0),
         ("Box<dyn Iterator<Item = <Row as Meta>::Value>>", 0),

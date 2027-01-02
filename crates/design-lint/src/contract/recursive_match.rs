@@ -40,7 +40,7 @@ use crate::time_bounds::{impl_item_attrs, item_attrs, trait_item_attrs};
 use super::Cx;
 use super::bindings::{Scopes, Source, is_std_macro, matched, visit_evaluated, visit_match, visit_scopes};
 use super::double_press::bare;
-use super::types::{Definition, Held, Holding, Home, Imports, definition, imported, items_of, segments, through_imports};
+use super::types::{Definition, Held, Holding, Home, Imports, definition, imported, is_standard, items_of, segments, through_imports};
 
 /// A recursive function takes a variant that holds the enum by its wildcard arm.
 pub const ID: &str = "contract/recursive-match";
@@ -690,13 +690,8 @@ impl Calls<'_, '_> {
             "Err" => ("Result", "result", held.error()),
             _ => return None,
         };
-        let is_standard = match of.strip_prefix(&["::".to_owned()]).unwrap_or(of) {
-            [] => true,
-            [name] => name == standard && self.place.type_at(of).is_none(),
-            [krate, around, name] => matches!(krate.as_str(), "std" | "core") && around == module && name == standard,
-            _ => false,
-        };
-        if is_standard { inner } else { None }
+        let leads_there = || is_standard(&self.place.spelled_out(of), module, standard) && self.place.type_at(of).is_none();
+        if of.is_empty() || leads_there() { inner } else { None }
     }
 
     fn note_field(&mut self, pat: &Pat, name: &str, fields: &[(String, Held)]) {

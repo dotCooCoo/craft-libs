@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use syn::visit::{self, Visit};
 use syn::{Attribute, Item, ItemImpl, ItemMod, Visibility};
 
-use crate::rules::{flatten_use, is_test_attr, last_two};
+use crate::rules::{flatten_use, is_test_attr};
 
 /// Facts about one type name.
 #[derive(Clone, Debug, Default)]
@@ -115,6 +115,16 @@ pub(crate) enum Home {
 pub(crate) fn segments(path: &syn::Path) -> Vec<String> {
     let start = path.leading_colon.iter().map(|_| "::".to_owned());
     start.chain(path.segments.iter().map(|segment| segment.ident.to_string())).collect()
+}
+
+/// Whether `path` is the type or the trait `name` of the module `module` of the standard library, written alone or in full, as
+/// in `std::option::Option`.
+pub(crate) fn is_standard(path: &[String], module: &str, name: &str) -> bool {
+    match path.strip_prefix(&["::".to_owned()]).unwrap_or(path) {
+        [only] => only == name,
+        [krate, around, last] => matches!(krate.as_str(), "std" | "core") && around == module && last == name,
+        _ => false,
+    }
 }
 
 /// The names that `import` brings in with the path of each, which starts with `::` where the item does. Globs are left out.
@@ -404,12 +414,14 @@ fn item_of(object: &syn::TypeTraitObject) -> Option<&syn::Type> {
 /// The [`shape`] of an associated type such as `<Vec<Row> as IntoIterator>::Item`. Only those of the iterator traits on a type
 /// that [`shows_items`] tell what they are; any other associated type is not known.
 fn projected(ty: &syn::TypePath, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
-    let (of_trait, name) = last_two(&ty.path)?;
-    let of = &*ty.qself.as_ref()?.ty;
+    let names = segments(&ty.path);
+    let (name, of_trait) = names.split_last()?;
+    let of =&*ty.qself.as_ref()?.ty;
     let item = || if shows_items(of) { shape(of, is_item)?.item() } else { None };
-    match (of_trait.as_str(), name.as_str()) {
-        ("IntoIterator" | "Iterator", "Item") => item(),
-        ("IntoIterator", "IntoIter") => item().map(Held::each),
+    let into_iterator = is_standard(of_trait, "iter", "IntoIterator");
+    match name.as_str() {
+        "Item" if into_iterator || is_standard(of_trait, "iter", "Iterator") => item(),
+        "IntoIter" if into_iterator => item().map(Held::each),
         _ => None,
     }
 }
