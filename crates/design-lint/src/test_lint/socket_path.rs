@@ -126,17 +126,19 @@ impl Names {
     fn meaning(&self, path: &[String], around: Around<'_>) -> Option<Meaning> {
         let own = around.own.unwrap_or(self);
         let unknown = Self::default();
-        let (names, path) = match path {
-            [first, rest @ ..] if first == "crate" && around.crate_root => (around.outer.first().unwrap_or(own), rest),
+        // Only a path that starts at no known module can start at a crate that no import names.
+        let (names, path, from_crates) = match path {
+            [first, rest @ ..] if first == "crate" && around.crate_root => (around.outer.first().unwrap_or(own), rest, false),
             [first, ..] if first == "self" || first == "super" => {
                 let path = path.strip_prefix(&["self".to_owned()]).unwrap_or(path);
                 let supers = path.iter().take_while(|segment| *segment == "super").count();
                 let module = around.outer.len().checked_sub(supers);
-                (module.map_or(&unknown, |at| around.outer.get(at).unwrap_or(own)), path.get(supers..)?)
+                let names = module.map_or(&unknown, |at| around.outer.get(at).unwrap_or(own));
+                (names, path.get(supers..)?, module.is_none())
             }
-            path => (self, path),
+            path => (self, path, true),
         };
-        let of_name = |name: &String| names.0.get(name).copied().or_else(|| (name == WINDOWS).then_some(Meaning::WindowsCrate));
+        let of_name = |name: &String| names.0.get(name).copied().or((from_crates && name == WINDOWS).then_some(Meaning::WindowsCrate));
         let (name, parents) = path.split_last()?;
         let of_type = TYPES.contains(&name.as_str()).then_some(Meaning::Unix);
         match parents {

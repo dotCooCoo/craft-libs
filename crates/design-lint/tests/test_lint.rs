@@ -201,6 +201,10 @@ fn a_socket_type_from_the_crate_root_is_the_one_that_the_root_imports() {
         (format!("{windows} #[cfg(test)] mod a {{ {unix} {} }}", module("", bind)), 0),
         (format!("use uds_windows as uds; {}", module("", "crate::uds::UnixListener::bind(p);")), 0),
         (format!("use uds_windows as uds; use crate::uds::UnixListener as L; {}", module("", "crate::L::bind(p);")), 0),
+        // A module of the file can have the name of the crate for Windows.
+        (format!("mod uds_windows {{ pub {unix} }} {}", module("", "crate::uds_windows::UnixListener::bind(p);")), 1),
+        (format!("mod uds_windows {{ pub {unix} }} {}", module("", "super::uds_windows::UnixListener::bind(p);")), 1),
+        (format!("use uds_windows; {}", module("", "crate::uds_windows::UnixListener::bind(p);")), 0),
         // The imports of a block are not those of its module.
         (format!("{windows} #[cfg(test)] fn f() {{ {unix} {bind} }}"), 0),
         (format!("{unix} #[cfg(test)] fn f() {{ {windows} {bind} }}"), 1),
