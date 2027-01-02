@@ -194,7 +194,7 @@ fn doc_summary(attrs: &[Attribute]) -> String {
     drop_rustdoc_links(&summary)
 }
 
-/// Whether a link target is the Rust path of an item, such as `super::Action`, `Edit::propose`, `marks` or
+/// Whether a link target is the Rust path of an item, such as `super::Action`, `Self::open()`, `stays!`, `marks` or
 /// `field@KeyRole::pages`. Web addresses, files with an extension and anchors are none.
 fn is_item_path(target: &str) -> bool {
     let is_name = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
@@ -202,6 +202,7 @@ fn is_item_path(target: &str) -> bool {
         Some((kind, path)) if is_name(kind) => path,
         _ => target,
     };
+    let path = path.strip_suffix("()").or_else(|| path.strip_suffix('!')).unwrap_or(path);
     path.split("::").all(is_name)
 }
 
@@ -214,6 +215,8 @@ fn drop_rustdoc_links(summary: &str) -> String {
         let start = at + 2;
         let Some(end) = rest[start..].find(')') else { break };
         let end = start + end;
+        // The target of `[open](Self::open())` ends at the second parenthesis.
+        let end = if rest[..end].ends_with('(') && rest[end + 1..].starts_with(')') { end + 1 } else { end };
         if is_item_path(&rest[start..end]) {
             out.push_str(&rest[..=at]);
         } else {

@@ -306,6 +306,8 @@ impl Linked {
     pub fn by_module() {}
     /// See [`pages`](field@KeyRole::pages).
     pub fn by_kind() {}
+    /// See [`open`](Self::open()) and [`stays`](stays!).
+    pub fn by_call() {}
     /// See [the guide](https://example.com/a::b).
     pub fn to_the_web() {}
     /// See [the guide](guide.md#links).
@@ -332,6 +334,7 @@ fn a_link_to_an_item_keeps_its_label_only_and_another_link_its_address() {
         "  - `pub fn by_type()`. See [`propose`].",
         "  - `pub fn by_module()`. See [marks].",
         "  - `pub fn by_kind()`. See [`pages`].",
+        "  - `pub fn by_call()`. See [`open`] and [`stays`].",
         "  - `pub fn to_the_web()`. See [the guide](https://example.com/a::b).",
         "  - `pub fn to_a_file()`. See [the guide](guide.md#links).",
         "  - `pub fn to_an_anchor()`. See [the links](#links).",
