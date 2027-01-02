@@ -597,7 +597,8 @@ fn part_transparency_settings_keep_their_element_and_unique_stop_ids() {
     let object_ids = stop_ids(&setting.to_el("u1"));
     assert!(stop_ids(&fill).iter().all(|id| !object_ids.contains(id)), "a part's stops must not reuse the object's ids");
 
-    let group = BlendingGroup { isolate_blending: Some(true), knockout_group: Some(false) };
+    let group = BlendingGroup::default().with_isolate_blending(true).with_knockout_group(false);
+    assert_eq!((group.isolate_blending, group.knockout_group), (Some(true), Some(false)));
     let mut bare = TransparencySetting::default().to_el("u2");
     group.write(&mut bare);
     assert_eq!(bare.elements().next().map(El::local), Some("BlendingSetting"));

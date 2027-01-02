@@ -3942,6 +3942,79 @@ fn a_dangling_link_and_the_file_it_names_share_a_lock() {
     assert_eq!(std::fs::read_dir(&locks).unwrap().count(), 1, "the link and its file took different locks");
 }
 
+/// A locked write through a link that leads to another file after each wait is an error, and both files stay as they are.
+#[cfg(unix)]
+#[test]
+fn a_locked_write_whose_link_changes_at_each_wait_writes_nothing() {
+    let d = TempDir::new("lock_restless_link");
+    let (locks, link) = (d.0.join("locks"), d.0.join("link"));
+    for name in ["a", "b"] {
+        std::fs::write(d.0.join(name), ORIGINAL).unwrap();
+    }
+    std::os::unix::fs::symlink("a", &link).unwrap();
+    let change = |file: &File| {
+        let next = if std::fs::read_link(&link)? == Path::new("a") { "b" } else { "a" };
+        std::fs::remove_file(&link)?;
+        std::os::unix::fs::symlink(next, &link)?;
+        file.lock()
+    };
+    let checks = Cell::new(0);
+    let counted = |_: &Path| {
+        checks.set(checks.get() + 1);
+        Ok(())
+    };
+    write_checked_locked_with(&locks, &link, change, |f| f.write_all(b"new"), counted).unwrap_err();
+    assert_eq!(checks.get(), 0, "the write did not start");
+    for name in ["a", "b"] {
+        assert_eq!(std::fs::read(d.0.join(name)).unwrap(), ORIGINAL, "{name}");
+    }
+}
+
+/// A writer that waits for the lock through a link holds the lock of the file the link leads to after the wait, also
+/// when that file does not exist yet, and no other lock. A link that leads elsewhere after each wait is an error.
+#[cfg(unix)]
+#[test]
+fn a_link_changed_during_the_wait_is_locked_at_the_file_it_leads_to_then() {
+    for (after_each_wait, held) in [
+        (vec!["a"], Some("a")),
+        (vec!["b"], Some("b")),
+        (vec!["new"], Some("new")),
+        (vec!["b", "a"], Some("a")),
+        (vec!["missing folder/file"], None),
+        (["b", "a"].repeat(lock::MAX_DESTINATIONS), None),
+    ] {
+        let d = TempDir::new("lock_changed_link");
+        let folder = std::fs::canonicalize(&d.0).unwrap();
+        let (locks, link) = (folder.join("locks"), folder.join("link"));
+        let point_at = |name: &str| {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(name, &link).unwrap();
+        };
+        for name in ["a", "b"] {
+            std::fs::write(folder.join(name), ORIGINAL).unwrap();
+        }
+        point_at("a");
+
+        let waits = Cell::new(0);
+        let lock = WriteLock::hold_with(&locks, &link, |file| {
+            if let Some(name) = after_each_wait.get(waits.get()) {
+                point_at(name);
+            }
+            waits.set(waits.get() + 1);
+            file.lock()
+        });
+        assert_eq!(lock.is_ok(), held.is_some(), "{after_each_wait:?}: {lock:?}");
+        assert!(!matches!(lock, Err(lock::NotHeld::Unavailable(_))), "{after_each_wait:?}: {lock:?}");
+        assert!(waits.get() <= lock::MAX_DESTINATIONS, "{after_each_wait:?}: {} waits", waits.get());
+        let is_held = |name: &str| open_lock_file(&lock::lock_path(&locks, &folder.join(name))).unwrap().try_lock().is_err();
+        for name in ["a", "b", "new"] {
+            assert_eq!(is_held(name), held == Some(name), "{after_each_wait:?}: the lock of {name}");
+        }
+        drop(lock);
+        assert!(!["a", "b", "new"].into_iter().any(is_held), "{after_each_wait:?}: nothing stays locked");
+    }
+}
+
 /// Puts a symbolic link to `target` at `link`; `false` where Windows does not let this user create one.
 #[cfg(any(unix, windows))]
 fn link_to(target: &Path, link: &Path) -> bool {

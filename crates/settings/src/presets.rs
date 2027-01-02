@@ -211,18 +211,26 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
     }
 
     /// Imports the bytes of a file the user picked: checks the size and the envelope's `format`,
-    /// takes `file_name`'s stem as the name, numbers a taken one, saves it, and returns the name.
+    /// takes `file_name`'s stem as the name, numbers a taken one, saves it, and returns the name. A
+    /// taken name is cut where its number would take it past [`MAX_NAME_CHARS`]. In a folder, a name that anything
+    /// else there already has counts as taken, and no file is replaced.
     pub fn import(&self, file_name: &str, bytes: &[u8]) -> Result<String, PresetFolderError> {
         self.from_bytes(bytes)?;
         let stem = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let base = checked_entry_name(stem)?;
-        let taken: Vec<String> = self.entry_names().iter().map(|n| n.to_lowercase()).collect();
-        let name = std::iter::once(base.clone())
-            .chain((2..).map(|n| format!("{base} {n}")))
-            .find(|candidate| !taken.contains(&candidate.to_lowercase()))
-            .unwrap_or(base);
-        self.put(&name, bytes)?;
-        Ok(name)
+        let taken = self.entry_names();
+        match &self.place {
+            #[cfg(not(target_arch = "wasm32"))]
+            PresetPlace::Folder(dir) => {
+                let dir = dir.as_deref().ok_or_else(unsupported)?;
+                Ok(names::write_new_file(dir, EXTENSION, &base, taken, bytes)?)
+            }
+            PresetPlace::Settings(_) => {
+                let name = names::free_name(&base, &taken);
+                self.put(&name, bytes)?;
+                Ok(name)
+            }
+        }
     }
 
     /// `value` in the file format, for a copy or a host-side export.
@@ -448,5 +456,40 @@ mod tests {
         }
         let clash = PresetFolder::<Clash>::new(Some(tmp.path()), "clash");
         assert!(matches!(clash.save("x", &Clash { version: 3 }), Err(PresetFolderError::Unreadable(_))));
+    }
+
+    #[test]
+    fn importing_a_taken_name_of_the_greatest_length_keeps_both_presets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let presets = folder(tmp.path());
+        let stem = "a".repeat(MAX_NAME_CHARS);
+        let [old, new] = [(0, 0), (9, 9)].map(|point| Curve { points: vec![point] });
+        let import = |curve: &Curve| presets.import(&format!("{stem}.json"), &presets.to_bytes(curve).unwrap()).unwrap();
+        assert_eq!(import(&old), stem);
+        let numbered = import(&new);
+        assert_ne!(numbered, stem);
+        assert_eq!(presets.load(&stem).unwrap(), old);
+        assert_eq!(presets.load(&numbered).unwrap(), new);
+    }
+
+    /// A folder is not listed as a preset, and some file systems take the two spellings of `é` for one name.
+    #[test]
+    fn importing_keeps_what_has_the_file_name_without_being_listed_under_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let presets = folder(tmp.path());
+        let dir = presets.dir().unwrap();
+        std::fs::create_dir_all(dir.join("Curve.json")).unwrap();
+        let [old, new] = [(0, 0), (9, 9)].map(|point| Curve { points: vec![point] });
+        let other_spelling = dir.join("e\u{301}.json");
+        std::fs::write(&other_spelling, presets.to_bytes(&old).unwrap()).unwrap();
+
+        let import = |file_name: &str| presets.import(file_name, &presets.to_bytes(&new).unwrap()).unwrap();
+        assert_eq!(import("Curve.json"), "Curve 2");
+        let accented = import("\u{e9}.json");
+        for name in ["Curve 2", &accented] {
+            assert_eq!(presets.load(name).unwrap(), new, "{name}");
+        }
+        assert_eq!(std::fs::read(&other_spelling).unwrap(), presets.to_bytes(&old).unwrap());
+        assert!(dir.join("Curve.json").is_dir());
     }
 }

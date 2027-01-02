@@ -59,7 +59,8 @@ impl From<io::Error> for ProfileError {
 ///   name.
 /// - [`load`](Self::load) reads one; the app applies it with `store.set(value)`.
 /// - [`export`](Self::export) and [`import`](Self::import) copy a profile to and from a file the
-///   user picked; import takes the file's stem as the name, adding " 2", " 3", … when taken.
+///   user picked; import takes the file's stem as the name, adding " 2", " 3", … when taken (a name
+///   too long for the number is cut).
 /// - [`to_text`](Self::to_text) is the profile as TOML for "Copy as Text" (CadCraft's Copy as JSON).
 ///
 /// Names compare without case; [`list`](Self::list) sorts them ignoring case.
@@ -122,21 +123,13 @@ impl<T: Settings> Profiles<T> {
         Ok(())
     }
 
-    /// Imports a settings file as a profile and returns its name.
+    /// Imports a settings file as a new profile and returns its name: the file's, with a number when something in the
+    /// folder already has it. No file is replaced.
     pub fn import(&self, from: &Path) -> Result<String, ProfileError> {
         let dir = self.dir()?;
         let (_, text) = Self::read_value(from)?;
         let stem = from.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-        let base = checked_name(stem)?;
-        let taken: Vec<String> = self.list().iter().map(|n| n.to_lowercase()).collect();
-        let name = std::iter::once(base.clone())
-            .chain((2..).map(|n| format!("{base} {n}")))
-            .find(|candidate| !taken.contains(&candidate.to_lowercase()))
-            .unwrap_or(base);
-        std::fs::create_dir_all(dir)?;
-        craft_atomic::atomic_write(&file_path(dir, &name), text.as_bytes())
-            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
-        Ok(name)
+        Ok(names::write_new_file(dir, EXTENSION, &checked_name(stem)?, self.list(), text.as_bytes())?)
     }
 
     // cadcraft: crates/ui-egui/src/options.rs:333 profile_json

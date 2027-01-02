@@ -510,13 +510,29 @@ impl TransparencySetting {
 
 /// A group's Isolate Blending and Knockout Group: the `IsolateBlending` and `KnockoutGroup`
 /// attributes on the `BlendingSetting` of its `TransparencySetting`.
+///
+/// Start from [`BlendingGroup::default`], which has neither flag, and set the flags with the
+/// `with_` methods or the fields.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlendingGroup {
     pub isolate_blending: Option<bool>,
     pub knockout_group: Option<bool>,
 }
 
 impl BlendingGroup {
+    /// The same flags with Isolate Blending set to `on`.
+    pub fn with_isolate_blending(mut self, on: bool) -> Self {
+        self.isolate_blending = Some(on);
+        self
+    }
+
+    /// The same flags with Knockout Group set to `on`.
+    pub fn with_knockout_group(mut self, on: bool) -> Self {
+        self.knockout_group = Some(on);
+        self
+    }
+
     /// The flags of a `TransparencySetting` element.
     pub fn from_el(transparency: &El) -> Self {
         let blending = transparency.child(Local("BlendingSetting")).map(Values::of);

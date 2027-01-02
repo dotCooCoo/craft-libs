@@ -70,7 +70,7 @@ def _retry_delay(attempt, error=None):
             except ValueError:
                 try:
                     when = parsedate_to_datetime(retry_after)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     when = None
                 if when is not None:
                     if when.tzinfo is None:

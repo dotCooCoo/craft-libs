@@ -891,12 +891,20 @@ fn the_eraser_has_an_angle_field_before_erase_to_history() {
         }
     }
 
+    // Painted text outside the clip is dropped, so the field has to be in view for the empty check to mean anything. The
+    // platform's bounds are clamped into the bar's view, and the Brush eraser's number is seen at the same place.
+    let in_view = |fixture: &Fixture| {
+        let angle = control(fixture, "Angle");
+        fixture.platform_tree().bounds_of(angle.node) == Some(angle.rect)
+    };
+    let (mut fixture, _) = harness(PaintTool::Eraser, EraserMode::Brush, |v| v.angle = 30.0);
+    page_to_end(&mut fixture);
+    assert!(in_view(&fixture) && shows_digits(&fixture, "Angle"), "the Brush eraser's Angle is wholly in view and shows its number");
+
     let (mut fixture, host) = harness(PaintTool::Eraser, EraserMode::Block, |v| v.angle = 30.0);
     page_to_end(&mut fixture);
     assert!(disabled(&fixture, "Angle"), "the Block eraser closes the Angle");
-    // Painted text outside the clip is dropped, so the field has to be in view for the empty check to mean anything.
-    let angle = control(&fixture, "Angle");
-    assert_eq!(fixture.visible(&angle).map(|seen| seen.rect), Some(angle.rect), "the Angle is wholly in view");
+    assert!(in_view(&fixture), "the Block eraser's Angle is wholly in view");
     assert!(!shows_digits(&fixture, "Angle"), "and shows no number");
     let host = host.borrow();
     assert!(host.values.angle == 30.0 && host.edits.is_empty(), "the stored angle stays");

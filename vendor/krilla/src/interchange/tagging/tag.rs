@@ -157,7 +157,8 @@ impl TagKind {
     /// `role`. The PDF's role map (and, for PDF 2.0, the custom namespace's role
     /// map) maps `name` to the role's standard type, so readers without the
     /// name still understand the element. If two custom types share a name with
-    /// different roles, the role registered first is the one mapped.
+    /// different roles, the role registered first is the one mapped, and the
+    /// checks for alternate text and heading titles use it for both.
     pub fn custom(name: impl Into<String>, role: TagKind) -> Result<TagKind, CustomTagError> {
         let name = name.into();
         if name.is_empty() || name.contains('\0') {

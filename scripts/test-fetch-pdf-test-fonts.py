@@ -91,7 +91,8 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(self.output.getvalue().endswith(f"Attempt 7 of 7 for {URL} failed: <urlopen error unavailable>\n"))
 
     def test_retry_after_header_is_honoured_and_capped(self):
-        for header, floor, ceiling in [("30", 30, 31), ("9999", 120, 121), ("soon", 5, 6)]:
+        far = "Thu, 24 Dec 2147483648 12:01:30 GMT"
+        for header, floor, ceiling in [("30", 30, 31), ("9999", 120, 121), ("soon", 5, 6), (far, 5, 6)]:
             with self.subTest(header=header):
                 error = urllib.error.HTTPError(URL, 429, "rate limit", {"Retry-After": header}, None)
                 self.addCleanup(error.close)
@@ -99,6 +100,16 @@ class FetchTests(unittest.TestCase):
                     with patch.object(fetcher.time, "sleep") as sleep:
                         self.assertEqual(fetcher.fetch(URL), b"font")
                         self.assertTrue(floor <= sleep.call_args.args[0] <= ceiling)
+
+    def test_a_retry_after_date_that_overflows_is_ignored(self):
+        error = urllib.error.HTTPError(URL, 429, "rate limit", {"Retry-After": "a date"}, None)
+        self.addCleanup(error.close)
+        with patch.object(fetcher, "parsedate_to_datetime", side_effect=OverflowError("year is out of range")) as parse:
+            with patch.object(fetcher.urllib.request, "urlopen", side_effect=[error, io.BytesIO(b"font")]):
+                with patch.object(fetcher.time, "sleep") as sleep:
+                    self.assertEqual(fetcher.fetch(URL), b"font")
+                    self.assertTrue(5 <= sleep.call_args.args[0] <= 6)
+        parse.assert_called_once_with("a date")
 
     def test_response_read_remains_bounded(self):
         class Response(io.BytesIO):

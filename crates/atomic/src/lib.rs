@@ -569,18 +569,37 @@ pub fn atomic_write_checked(
 /// same `locks_dir` waits until this one has renamed, so its `check` sees the file this one wrote.
 /// See [`WriteLock`] for what the lock does not cover.
 ///
-/// When the lock cannot be taken (`locks_dir` cannot be created or written, or the system has no
-/// file locks), the write goes ahead unlocked, as [`atomic_write_checked`]. A caller that would
+/// When the lock cannot be taken (see [`WriteLock::hold`]: `locks_dir` cannot be created or
+/// written, or the system has no file locks, for example), the write goes ahead unlocked, as [`atomic_write_checked`]. A caller that would
 /// rather fail holds [`WriteLock::hold`] itself around [`atomic_write_checked`].
+///
+/// When the folder that holds `path` cannot be resolved after the wait, or `path` leads to another file after each
+/// wait, nothing is written and the error of [`WriteLock::hold`] is returned.
 pub fn atomic_write_checked_locked(
     locks_dir: &Path,
     path: &Path,
     write_fn: impl FnOnce(&mut File) -> io::Result<()>,
     check: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let _lock = WriteLock::hold(locks_dir, path).ok();
+    write_checked_locked_with(locks_dir, path, File::lock, write_fn, check)
+}
+
+/// [`atomic_write_checked_locked`] with `lock` as the call that waits for the lock of an open lock file.
+fn write_checked_locked_with(
+    locks_dir: &Path,
+    path: &Path,
+    lock: impl FnMut(&File) -> io::Result<()>,
+    write_fn: impl FnOnce(&mut File) -> io::Result<()>,
+    check: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let _lock = match WriteLock::hold_with(locks_dir, path, lock) {
+        Ok(lock) => Some(lock),
+        Err(lock::NotHeld::Unavailable(_)) => None,
+        Err(lock::NotHeld::Moved(e)) => return Err(e),
+    };
     atomic_write_checked(path, write_fn, check)
 }
+
 /// The replace path behind every `atomic_write*` function: stage the new content beside the
 /// target, then rename it over the target.
 fn replace(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {

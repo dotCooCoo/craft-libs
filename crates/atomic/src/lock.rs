@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 /// - A writer names the destination when it takes the lock. If the folder moves while that writer
 ///   still writes into it (its check approved the new place), a writer that starts after the move
 ///   names the destination by the new path and takes another lock, so the two are not serialised.
+///   The same holds for a link that is changed after the lock is taken and before the write
+///   follows it.
 /// - A thread that already holds the lock on a destination and asks for it again waits forever.
 ///
 /// The lock files are empty, named by the SHA-256 of the canonical path, and never deleted:
@@ -36,15 +38,57 @@ impl WriteLock {
     /// Wait until no other writer holds the lock on `path`, then hold it. `locks_dir` is the
     /// folder for the lock files, created when missing; an app passes a folder of its own.
     ///
+    /// When `path` leads to another file after the wait, because a link was changed meanwhile, the
+    /// lock is released and the one of that file is taken.
+    ///
     /// Fails when `locks_dir` cannot be created or written, when the folder that holds `path`
-    /// cannot be resolved, and where the system has no file locks ([`io::ErrorKind::Unsupported`],
-    /// as on `wasm32`).
+    /// cannot be resolved (before or after the wait), when `path` leads to another file after each
+    /// of 16 waits, and where the system has no file locks ([`io::ErrorKind::Unsupported`], as on
+    /// `wasm32`).
     pub fn hold(locks_dir: &Path, path: &Path) -> io::Result<WriteLock> {
-        std::fs::create_dir_all(locks_dir)?;
-        let file = open_lock_file(&locks_dir.join(lock_name(&canonical(path)?)))?;
-        file.lock()?;
-        Ok(WriteLock { _file: file })
+        Self::hold_with(locks_dir, path, File::lock).map_err(|e| match e {
+            NotHeld::Unavailable(e) | NotHeld::Moved(e) => e,
+        })
     }
+
+    /// [`Self::hold`] with `lock` as the call that waits for the lock of an open lock file.
+    pub(crate) fn hold_with(locks_dir: &Path, path: &Path, mut lock: impl FnMut(&File) -> io::Result<()>) -> Result<WriteLock, NotHeld> {
+        std::fs::create_dir_all(locks_dir)?;
+        let mut destination = canonical(path)?;
+        for _ in 0..MAX_DESTINATIONS {
+            let file = open_lock_file(&lock_path(locks_dir, &destination))?;
+            lock(&file)?;
+            let now = canonical(path).map_err(NotHeld::Moved)?;
+            if now == destination {
+                return Ok(WriteLock { _file: file });
+            }
+            destination = now;
+        }
+        Err(NotHeld::Moved(io::Error::other(format!("the file that {} leads to kept changing", path.display()))))
+    }
+}
+
+/// Why [`WriteLock::hold_with`] holds no lock.
+#[derive(Debug)]
+pub(crate) enum NotHeld {
+    /// The lock cannot be taken here: no lock file, no file locks, or a path that cannot be resolved before the wait.
+    Unavailable(io::Error),
+    /// The path led to another file after each wait, or could not be resolved after one.
+    Moved(io::Error),
+}
+
+impl From<io::Error> for NotHeld {
+    fn from(e: io::Error) -> Self {
+        Self::Unavailable(e)
+    }
+}
+
+/// How many destinations [`WriteLock::hold`] locks one after the other while the path leads to another one each time.
+pub(crate) const MAX_DESTINATIONS: usize = 16;
+
+/// The lock file in `locks_dir` of the destination with the canonical path `canonical`.
+pub(crate) fn lock_path(locks_dir: &Path, canonical: &Path) -> PathBuf {
+    locks_dir.join(lock_name(canonical))
 }
 
 /// Opens the lock file at `path` to write, creating it when missing and keeping what is in it.

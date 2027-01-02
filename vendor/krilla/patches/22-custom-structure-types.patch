@@ -47,10 +47,10 @@ index c4c2371..8af235d 100644
      }
  
 diff --git a/src/interchange/tagging/mod.rs b/src/interchange/tagging/mod.rs
-index 6096228..d1b10c8 100644
+index 6096228..9af2e0e 100644
 --- a/src/interchange/tagging/mod.rs
 +++ b/src/interchange/tagging/mod.rs
-@@ -600,9 +600,52 @@ impl TagKind {
+@@ -600,9 +600,53 @@ impl TagKind {
                      struct_elem.kind_2(StructRole2::Em, sc.pdf2_ns.ssn_ref);
                  }
              }
@@ -74,7 +74,8 @@ index 6096228..d1b10c8 100644
 +            Self::Section(_) => StructRole2::Sect,
 +            Self::Div(_) => StructRole2::Div,
 +            Self::Caption(_) => StructRole2::Caption,
-+            Self::P(_) | Self::Title(_) => StructRole2::P,
++            Self::P(_) => StructRole2::P,
++            Self::Title(_) => StructRole2::Title,
 +            Self::Hn(tag) => StructRole2::Heading(tag.level()),
 +            Self::L(_) => StructRole2::L,
 +            Self::LI(_) => StructRole2::LI,
@@ -103,7 +104,7 @@ index 6096228..d1b10c8 100644
      pub(crate) fn minimum_version(&self) -> PdfVersion {
          match self {
              Self::Part(_) => PdfVersion::Pdf14,
-@@ -647,15 +690,22 @@ impl TagKind {
+@@ -647,6 +691,7 @@ impl TagKind {
              Self::Title(_) => PdfVersion::Pdf14,
              Self::Strong(_) => PdfVersion::Pdf14,
              Self::Em(_) => PdfVersion::Pdf14,
@@ -111,28 +112,35 @@ index 6096228..d1b10c8 100644
          }
      }
  
-     pub(crate) fn should_have_alt(&self) -> bool {
--        matches!(self, TagKind::Figure(_) | TagKind::Formula(_))
-+        match self {
-+            Self::Custom(tag) => tag.role().should_have_alt(),
-+            _ => matches!(self, TagKind::Figure(_) | TagKind::Formula(_)),
-+        }
-     }
- 
-     pub(crate) fn can_have_title(&self) -> bool {
--        matches!(self, Self::Hn(_))
-+        match self {
-+            Self::Custom(tag) => tag.role().can_have_title(),
-+            _ => matches!(self, Self::Hn(_)),
-+        }
-     }
- }
- 
+@@ -826,11 +871,21 @@ impl TagGroup {
+             *note_id += 1;
+         }
+
+-        if self.tag.can_have_title() && tag.title().is_none_or(str::is_empty) {
++        // A custom type is checked as the role that the role map gives its name.
++        let custom_role = match &self.tag {
++            TagKind::Custom(custom) => sc.global_objects.custom_roles.get(custom.name()).copied(),
++            _ => None,
++        };
++        let can_have_title =
++            self.tag.can_have_title() || matches!(custom_role, Some(StructRole2::Heading(_)));
++        let should_have_alt = self.tag.should_have_alt()
++            || matches!(custom_role, Some(StructRole2::Figure | StructRole2::Formula));
++
++        if can_have_title && tag.title().is_none_or(str::is_empty) {
+             sc.register_validation_error(ValidationError::MissingHeadingTitle);
+         }
+
+-        if self.tag.should_have_alt() && tag.alt_text().is_none_or(str::is_empty) {
++        if should_have_alt && tag.alt_text().is_none_or(str::is_empty) {
+             sc.register_validation_error(ValidationError::MissingAltText(tag.location));
+         }
+
 diff --git a/src/interchange/tagging/tag.rs b/src/interchange/tagging/tag.rs
-index 7d03ed4..e0e0802 100644
+index 7d03ed4..e72c3b2 100644
 --- a/src/interchange/tagging/tag.rs
 +++ b/src/interchange/tagging/tag.rs
-@@ -89,6 +89,107 @@ impl<T> Tag<T> {
+@@ -89,6 +89,108 @@ impl<T> Tag<T> {
      }
  }
  
@@ -204,7 +212,8 @@ index 7d03ed4..e0e0802 100644
 +    /// `role`. The PDF's role map (and, for PDF 2.0, the custom namespace's role
 +    /// map) maps `name` to the role's standard type, so readers without the
 +    /// name still understand the element. If two custom types share a name with
-+    /// different roles, the role registered first is the one mapped.
++    /// different roles, the role registered first is the one mapped, and the
++    /// checks for alternate text and heading titles use it for both.
 +    pub fn custom(name: impl Into<String>, role: TagKind) -> Result<TagKind, CustomTagError> {
 +        let name = name.into();
 +        if name.is_empty() || name.contains('\0') {

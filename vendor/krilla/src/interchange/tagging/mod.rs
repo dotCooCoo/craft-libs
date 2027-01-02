@@ -620,7 +620,8 @@ impl TagKind {
             Self::Section(_) => StructRole2::Sect,
             Self::Div(_) => StructRole2::Div,
             Self::Caption(_) => StructRole2::Caption,
-            Self::P(_) | Self::Title(_) => StructRole2::P,
+            Self::P(_) => StructRole2::P,
+            Self::Title(_) => StructRole2::Title,
             Self::Hn(tag) => StructRole2::Heading(tag.level()),
             Self::L(_) => StructRole2::L,
             Self::LI(_) => StructRole2::LI,
@@ -695,17 +696,11 @@ impl TagKind {
     }
 
     pub(crate) fn should_have_alt(&self) -> bool {
-        match self {
-            Self::Custom(tag) => tag.role().should_have_alt(),
-            _ => matches!(self, TagKind::Figure(_) | TagKind::Formula(_)),
-        }
+        matches!(self, TagKind::Figure(_) | TagKind::Formula(_))
     }
 
     pub(crate) fn can_have_title(&self) -> bool {
-        match self {
-            Self::Custom(tag) => tag.role().can_have_title(),
-            _ => matches!(self, Self::Hn(_)),
-        }
+        matches!(self, Self::Hn(_))
     }
 }
 
@@ -876,11 +871,21 @@ impl TagGroup {
             *note_id += 1;
         }
 
-        if self.tag.can_have_title() && tag.title().is_none_or(str::is_empty) {
+        // A custom type is checked as the role that the role map gives its name.
+        let custom_role = match &self.tag {
+            TagKind::Custom(custom) => sc.global_objects.custom_roles.get(custom.name()).copied(),
+            _ => None,
+        };
+        let can_have_title =
+            self.tag.can_have_title() || matches!(custom_role, Some(StructRole2::Heading(_)));
+        let should_have_alt = self.tag.should_have_alt()
+            || matches!(custom_role, Some(StructRole2::Figure | StructRole2::Formula));
+
+        if can_have_title && tag.title().is_none_or(str::is_empty) {
             sc.register_validation_error(ValidationError::MissingHeadingTitle);
         }
 
-        if self.tag.should_have_alt() && tag.alt_text().is_none_or(str::is_empty) {
+        if should_have_alt && tag.alt_text().is_none_or(str::is_empty) {
             sc.register_validation_error(ValidationError::MissingAltText(tag.location));
         }
 

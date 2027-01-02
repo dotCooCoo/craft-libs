@@ -539,7 +539,9 @@ element is written as `/S /<name>`; a PDF before 2.0 gets `/RoleMap <</<name> /S
 PDF 2.0 gets the element in the krilla namespace with a `RoleMapNS` entry to the standard
 structure namespace, the way `Datetime` and `Terms` already are. Names that are standard or
 built-in types, and roles with no PDF 2.0 type (`Article`, `TOC`, ...), are refused with
-`CustomTagError`. Nothing changes for documents that don't use `TagKind::custom`.
+`CustomTagError`. When two custom types share a name, the name is mapped to the role
+registered first, and the checks for alternate text and heading titles use that role for
+both. Nothing changes for documents that don't use `TagKind::custom`.
 
 `generated.rs` has no generator in this vendored copy, so the `Custom` variant is added by
 hand beside the generated ones.

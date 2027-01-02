@@ -183,6 +183,8 @@ fn a_key_names_one_button_while_the_panel_is_open() {
     assert!(fixture.by_label("Cut").is_some(), "the panel is still open");
     assert_eq!(owners(&fixture), [1, 1, 1], "narrowed with the panel open");
     fixture.room(Vec2::new(300.0, 300.0)).settle();
+    // The strip shows every item again, so only the panel's heading tells that the panel is open.
+    assert!(fixture.texts().iter().any(|run| run.text == "Edit"), "the panel is still open");
     assert_eq!(owners(&fixture), [1, 1, 1], "widened with the panel open");
 }
 
