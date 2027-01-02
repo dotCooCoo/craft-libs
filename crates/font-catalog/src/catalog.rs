@@ -242,13 +242,14 @@ impl Index {
         let mut faces: Vec<Face> = Vec::new();
         let mut versions = HashMap::new();
         for group in &groups {
-            let mut group = group.iter().filter_map(|i| all.get(*i));
+            let mut group = group.iter().filter_map(|i| all.get(*i).copied());
             let Some(listed) = group.next() else { continue };
-            let others: Vec<_> = group.map(|f| f.info.clone()).collect();
+            let mut others: Vec<&Face> = group.collect();
+            others.sort_by_key(|f| rank(f));
             if !others.is_empty() {
-                versions.insert(faces.len(), others);
+                versions.insert(faces.len(), others.into_iter().map(|f| f.info.clone()).collect());
             }
-            faces.push((*listed).clone());
+            faces.push(listed.clone());
         }
         let mut by_family: HashMap<String, Vec<usize>> = HashMap::new();
         let mut aliases: HashMap<String, Vec<Alias>> = HashMap::new();
@@ -1752,7 +1753,8 @@ impl Catalog {
     }
 
     /// Every cataloged face from one snapshot, including versions omitted from [`Catalog::faces`].
-    /// The listed faces come first in their usual order, followed by their other versions.
+    /// The listed faces come first in their usual order, followed by their other versions: of one face, those in the
+    /// font store first, a file the store's manifest lists before an earlier build left beside it.
     pub fn faces_with_versions(&self) -> Vec<FaceInfo> {
         let index = self.snapshot();
         let others = (0..index.infos.len()).filter_map(|i| index.versions.get(&i)).flatten();
@@ -1773,10 +1775,19 @@ impl Catalog {
         index.family_of(family).unwrap_or_default().iter().filter_map(|i| index.face(*i)).map(|f| f.info.clone()).collect()
     }
 
+    /// The versions of each face that has more than one, from one snapshot: for each, what
+    /// [`Catalog::versions`] gives.
+    pub fn version_groups(&self) -> Vec<Vec<FaceInfo>> {
+        let index = self.snapshot();
+        let groups = index.infos.iter().enumerate().filter_map(|(i, listed)| Some((listed, index.versions.get(&i)?)));
+        groups.map(|(listed, others)| std::iter::once(listed).chain(others).cloned().collect()).collect()
+    }
+
     /// Every cataloged version of `face`: the faces with its family, style, PostScript name and
     /// variations, from every file that has it. The one the catalog lists ([`Catalog::faces`])
-    /// comes first, then the others: added faces, then installed files by path. Empty when `face`
-    /// is no longer cataloged.
+    /// comes first, then the others: those in the font store (a file the store's manifest lists
+    /// before an earlier build left beside it), then added faces, then installed files by path,
+    /// hidden ones last. Empty when `face` is no longer cataloged.
     pub fn versions(&self, face: &FaceInfo) -> Vec<FaceInfo> {
         let index = self.snapshot();
         let same = |f: &FaceInfo| {

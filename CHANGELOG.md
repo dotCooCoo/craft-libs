@@ -4,6 +4,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager, craft-font-store, craft-font-catalog: an install asks only about the styles it adds
+
+- In the Fonts panel, the install of one style compares the PostScript name of that style with the installed fonts.
+  Before, it compared the names of all styles of the family, and Replace could remove a family that shared no name with
+  the installed style.
+- A further style of an installed family is refused when a font outside the font store has its PostScript name, and the
+  panel asks before it replaces a family of another collection that has it. Before, it was installed without a question.
+- Replace names and removes each family of the font store that has one of the PostScript names. Before, it took one.
+  When a family of another name goes, the question names it and says that all its styles are removed.
+- An install waits for a queued install of another collection that adds the same PostScript name. Before, both ran.
+- A family that is installed from two collections shows as installed, with Remove, for both.
+- New `Catalog::version_groups`: the versions of each face that has more than one.
+- `Catalog::versions` and `Catalog::faces_with_versions` list a file that the font store's manifest names before an
+  older file of the same face.
+- `FontStore::fetch_indexes` keeps each index that was downloaded when another one fails. Before, a failed index also
+  lost a later one.
+- `FontStore::save_key_list` keeps a saved record that the new key list trusts, also when the keys in force before did
+  not trust it.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only

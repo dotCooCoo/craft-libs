@@ -2873,6 +2873,254 @@ fn a_system_font_of_the_same_name_refuses_the_install() {
     assert!(rig.store.calls().is_empty(), "nothing was installed");
 }
 
+const STUDIO: &str = "studio/fonts";
+const WORKSHOP: &str = "workshop/fonts";
+
+/// The files of a family: whether each is the italic, and its PostScript name.
+type StyleFiles<'a> = &'a [(bool, &'a str)];
+
+/// An index with a source for each of `families`: the source's ID and name, the family's name and its files.
+fn styles_index(families: &[(&str, &str, StyleFiles<'_>)]) -> Index {
+    let commit = "45e3d5269e4a17d823f6d84470bc084dc5ae46f6";
+    Index::merge(families.iter().map(|(source, family, styles)| {
+        let files: Vec<String> = styles
+            .iter()
+            .map(|(italic, postscript)| {
+                let (style, name) = if *italic { ("italic", "Italic") } else { ("normal", "Regular") };
+                let path = format!("fonts/{family}/{family}-{name}.ttf");
+                format!(
+                    r#"{{"path":"{path}","size":1000,"sha256":"{}","style":"{style}","weight":400,"axes":[],"postscript":["{postscript}"]}}"#,
+                    "0c".repeat(32)
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{"schema":1,"version":"1.3","source":"{source}","commit":"{commit}",
+            "source_info":{{"id":"{source}","name":"{source}","curated":true,"file_urls":["https://cdn.jsdelivr.net/gh/{source}@{commit}/{{path}}"]}},
+            "languages":[{{"id":"en_Latn","name":"English","script":"Latn","population":1}}],
+            "scripts":[{{"id":"Latn","name":"Latin"}}],
+            "families":[{{"family":"{family}","categories":["MONOSPACE"],"languages":[0],"scripts":["Latn"],"license":"OFL","files":[{}]}}]}}"#,
+            files.join(",")
+        );
+        Index::from_json(json.as_bytes()).unwrap()
+    }))
+}
+
+/// The panel over `index`, which [`styles_index`] made, with downloads allowed and the faces `system` on the system. The
+/// store has `installed`: families by source and name, whole or only the file with the given end of its path.
+fn styles_rig(name: &str, index: Index, system: &[Vec<u8>], installed: &[(&str, &str, Option<&str>)]) -> Rig {
+    let older = index.clone();
+    styles_jobs(name, index, &older, system, installed, Arc::new(InlineJobs))
+}
+
+/// [`styles_rig`] with `installed` from the index `older`, whose PostScript names the font files have, and with the
+/// panel's installs run by `jobs`.
+fn styles_jobs(name: &str, index: Index, older: &Index, system: &[Vec<u8>], installed: &[(&str, &str, Option<&str>)], jobs: Arc<dyn Jobs>) -> Rig {
+    let root = root(name);
+    let folder = root.join("usr/share/fonts");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (n, face) in system.iter().enumerate() {
+        std::fs::write(folder.join(format!("system-{n}.ttf")), face).unwrap();
+    }
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    let files = older.families().iter().flat_map(|family| {
+        family.files.iter().map(|file| {
+            let style = if file.is_italic() { "Italic" } else { "Regular" };
+            (file.path.clone(), super::picker::named_face(&family.family, style, &file.postscript[0], 400, [0; 10]))
+        })
+    });
+    let store = Arc::new(FakeStore::new(root.join("store"), files.collect()));
+    store.allow_downloads(true).unwrap();
+    for (source, family, end) in installed {
+        let family = older.family_from(source, family).unwrap();
+        match end {
+            Some(end) => {
+                let file = family.files.iter().find(|file| file.path.ends_with(end)).unwrap();
+                store.install_file(older, family, &file.path, &mut |_| {}).unwrap();
+            }
+            None => store.install(older, family, &mut |_| {}).unwrap(),
+        }
+    }
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(index)));
+    show(panel, store, host_with(Arc::new(MemorySections::default()), jobs))
+}
+
+/// The sources of the store's families, sorted.
+fn store_sources(rig: &Rig) -> Vec<String> {
+    let mut sources: Vec<String> = rig.store.installed_families().into_iter().map(|family| family.source).collect();
+    sources.sort();
+    sources
+}
+
+/// The install of one style asks about the PostScript name of that style only.
+#[trial]
+fn a_style_install_asks_about_its_own_postscript_name_only() {
+    let index =
+        styles_index(&[(CRAFT_SOURCE, "Beta", &[(false, "Beta-Regular")]), (STUDIO, "Alpha", &[(false, "Alpha-Regular"), (true, "Beta-Regular")])]);
+    let mut rig = styles_rig("style-postscript", index, &[], &[(CRAFT_SOURCE, "Beta", None)]);
+    rig.only(STUDIO);
+    rig.open("Alpha");
+    rig.click_in_sheet("Install Regular");
+    assert!(!rig.says("Replace "), "the regular style shares no name with Beta");
+    assert_eq!(rig.installed_of(STUDIO), 1);
+    assert_eq!(store_sources(&rig), [CRAFT_SOURCE, STUDIO]);
+
+    // The family has its own folder now, and its italic still has Beta's PostScript name.
+    let before = rig.store.calls().len();
+    rig.click_in_sheet("Install Italic");
+    assert!(rig.present("Replace Beta (storytold/craft-fonts)?"), "{:?}", rig.shown_texts());
+    assert!(rig.present(
+        "Replace removes Beta (storytold/craft-fonts) with all styles and installs Alpha Italic from studio/fonts. These fonts have a PostScript name in common."
+    ));
+    assert_eq!(rig.store.calls().len(), before, "nothing changes before the answer");
+}
+
+/// A style that shares its PostScript name with a family whose install is still queued waits for that install, and then
+/// asks. Another style of its family is queued without a question.
+#[trial]
+fn a_style_install_waits_for_a_queued_install_with_its_postscript_name() {
+    let index =
+        styles_index(&[(STUDIO, "Alpha", &[(false, "Shared-Regular")]), (WORKSHOP, "Beta", &[(false, "Beta-Regular"), (true, "Shared-Regular")])]);
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = styles_jobs("queued-postscript", index.clone(), &index, &[], &[], deferred.clone());
+    rig.only(STUDIO);
+    rig.click("Install");
+    rig.only(WORKSHOP);
+    rig.open("Beta");
+    rig.click_in_sheet("Install Italic");
+    assert!(rig.present("Beta can't be installed"));
+    assert!(
+        rig.present("Alpha (studio/fonts) is being installed and has a PostScript name in common with Beta Italic. Try again when that finishes.")
+    );
+    rig.click("OK");
+    rig.click_in_sheet("Install Regular");
+    assert!(!rig.present("Beta can't be installed"));
+
+    deferred.runner()();
+    rig.fx.settle();
+    assert_eq!(store_sources(&rig), [STUDIO, WORKSHOP]);
+    rig.click_in_sheet("Install Italic");
+    assert!(rig.present("Replace Alpha (studio/fonts)?"), "{:?}", rig.shown_texts());
+}
+
+/// Install All replaces an installed file that the index has under another PostScript name, so that name is checked. The
+/// install of the other style alone leaves the file as it is.
+#[trial]
+fn install_all_checks_the_new_postscript_name_of_an_installed_file() {
+    let families =
+        |regular| styles_index(&[(CRAFT_SOURCE, "Beta", &[(false, "Beta-Regular")]), (STUDIO, "Alpha", &[(false, regular), (true, "Alpha-Italic")])]);
+    let installed = [(CRAFT_SOURCE, "Beta", None), (STUDIO, "Alpha", Some("-Regular.ttf"))];
+    let (index, older) = (families("Beta-Regular"), families("Alpha-Regular"));
+    let mut rig = styles_jobs("renamed-postscript", index, &older, &[], &installed, Arc::new(InlineJobs));
+    rig.only(STUDIO);
+    rig.open("Alpha");
+    rig.click_in_sheet("Install All");
+    assert!(rig.present("Replace Beta (storytold/craft-fonts)?"), "{:?}", rig.shown_texts());
+    rig.click("Cancel");
+
+    rig.click_in_sheet("Install Italic");
+    assert!(!rig.says("Replace "));
+    let install = Call::InstallFile("Alpha".into(), "fonts/Alpha/Alpha-Italic.ttf".into());
+    assert!(rig.store.calls().contains(&install));
+}
+
+/// A further style of an installed family is refused when a font outside the store has its PostScript name. The names of
+/// the styles already installed and of the family refuse nothing.
+#[trial]
+fn a_further_style_is_refused_for_a_system_font_with_its_postscript_name() {
+    let face = super::picker::named_face;
+    let rows = [
+        ("none", None, false),
+        ("italic", Some(face("Other", "Italic", "Alpha-Italic", 400, [0; 10])), true),
+        ("regular", Some(face("Other", "Regular", "Alpha-Regular", 400, [0; 10])), false),
+        ("family", Some(face("Alpha", "Bold", "Alpha-Bold", 700, [0; 10])), false),
+    ];
+    for (row, system, refused) in rows {
+        let index = styles_index(&[(STUDIO, "Alpha", &[(false, "Alpha-Regular"), (true, "Alpha-Italic")])]);
+        let system: Vec<Vec<u8>> = system.into_iter().collect();
+        let mut rig = styles_rig(&format!("further-style-{row}"), index, &system, &[(STUDIO, "Alpha", Some("-Regular.ttf"))]);
+        let before = rig.store.calls().len();
+        rig.open("Alpha");
+        rig.click_in_sheet("Install Italic");
+        assert_eq!(rig.present("Alpha can't be installed"), refused, "{row}");
+        let install = Call::InstallFile("Alpha".into(), "fonts/Alpha/Alpha-Italic.ttf".into());
+        assert_eq!(rig.store.calls()[before..].contains(&install), !refused, "{row}");
+    }
+}
+
+/// Replace names and removes each store family that has the PostScript name, and a font outside the store that has it too
+/// refuses the install.
+#[trial]
+fn replace_takes_every_store_family_with_the_postscript_name() {
+    let shared: &[(bool, &str)] = &[(false, "Shared-Regular")];
+    let index = styles_index(&[(CRAFT_SOURCE, "Alpha", shared), (STUDIO, "Beta", shared), (WORKSHOP, "Gamma", shared)]);
+    let installed = [(CRAFT_SOURCE, "Alpha", None), (STUDIO, "Beta", None)];
+    let mut rig = styles_rig("replace-two-holders", index.clone(), &[], &installed);
+    rig.only(WORKSHOP);
+    rig.click("Install");
+    assert!(rig.present("Replace Alpha (storytold/craft-fonts), Beta (studio/fonts)?"), "{:?}", rig.shown_texts());
+    rig.click("Replace");
+    assert_eq!(store_sources(&rig), [WORKSHOP]);
+
+    let system = [super::picker::named_face("Other", "Regular", "Shared-Regular", 400, [0; 10])];
+    let mut rig = styles_rig("replace-outside-holder", index, &system, &installed);
+    rig.only(WORKSHOP);
+    rig.click("Install");
+    assert!(rig.present("Gamma can't be installed"));
+    assert_eq!(store_sources(&rig), [CRAFT_SOURCE, STUDIO]);
+}
+
+/// The same family installed from two sources counts as installed for both. Each can be removed, which leaves the other.
+#[trial]
+fn one_family_installed_from_two_sources_is_installed_for_both() {
+    let styles: &[(bool, &str)] = &[(false, "Alpha-Regular"), (true, "Alpha-Italic")];
+    for (row, removed, kept) in [("first", CRAFT_SOURCE, STUDIO), ("second", STUDIO, CRAFT_SOURCE)] {
+        let index = styles_index(&[(CRAFT_SOURCE, "Alpha", styles), (STUDIO, "Alpha", styles)]);
+        let installed = [(CRAFT_SOURCE, "Alpha", None), (STUDIO, "Alpha", None)];
+        let mut rig = styles_rig(&format!("two-copies-{row}"), index, &[], &installed);
+        let listed: Vec<_> = rig.panel.borrow().installed().iter().map(|f| (f.name.clone(), f.faces.len())).collect();
+        assert_eq!(listed, [("Alpha".to_owned(), 2)], "the Installed tab lists each face once");
+
+        for source in [kept, removed] {
+            rig.only(source);
+            assert_eq!(rig.installed_of(source), 1, "{source}");
+            assert!(rig.offers("Alpha", "Remove…"), "{source}");
+            rig.open("Alpha");
+            assert!(rig.present("Remove All"), "{source}");
+            assert!(!rig.present("Install All"), "{source}");
+            rig.key(Key::Escape);
+        }
+        rig.remove("Alpha");
+        assert_eq!(store_sources(&rig), [kept]);
+        assert_eq!((rig.installed_of(removed), rig.installed_of(kept)), (0, 1));
+    }
+}
+
+/// A family installed from two sources shows each style once for both, also when each folder has an older file of the
+/// style.
+#[trial]
+fn an_older_file_beside_a_second_copy_adds_no_style_row() {
+    let styles: &[(bool, &str)] = &[(false, "Alpha-Regular")];
+    let index = styles_index(&[(CRAFT_SOURCE, "Alpha", styles), (STUDIO, "Alpha", styles), (WORKSHOP, "Gamma", &[(false, "Gamma-Regular")])]);
+    let installed = [(CRAFT_SOURCE, "Alpha", None), (STUDIO, "Alpha", None), (WORKSHOP, "Gamma", None)];
+    let mut rig = styles_rig("two-copies-leftover", index, &[], &installed);
+    for family in rig.store.installed_families().into_iter().filter(|family| family.family == "Alpha") {
+        std::fs::copy(family.dir.join("Alpha-Regular.ttf"), family.dir.join("Alpha-Was.ttf")).unwrap();
+    }
+    // The removal scans the folders again.
+    rig.only(WORKSHOP);
+    rig.remove("Gamma");
+
+    for source in [CRAFT_SOURCE, STUDIO] {
+        rig.only(source);
+        rig.open("Alpha");
+        let rows = rig.fx.by_role(Role::BUTTON).into_iter();
+        let rows = rows.filter(|button| craft_ui::testing::access::name(rig.fx.tree(), button.node) == Some("Remove Regular"));
+        assert_eq!(rows.count(), 1, "{source}");
+        rig.key(Key::Escape);
+    }
+}
+
 impl Rig {
     /// Finds the button `name` in the open details sheet, after the buttons on the cards behind it: the last style's
     /// where styles have one.

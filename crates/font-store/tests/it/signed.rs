@@ -210,6 +210,41 @@ fn the_store_saves_the_newest_and_checks_it_again_on_every_read() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A saved record that the keys in force don't trust is checked under the new key list: one that the list trusts stays,
+/// one that it doesn't trust or that is below the floor is removed, and one that can't be read stays.
+#[test]
+fn a_new_key_list_decides_about_a_record_dropped_before_it() {
+    // Another app on the store folder, whose own keys trust both CI keys, saved the record.
+    let newer_app = Trust::new(REPO, vec![signer(&["ci-a"]), signer(&["ci-b"])], vec![signer(&["root"])]);
+    // An app that trusts neither CI key until it has the list.
+    let trust_from = |floor| Trust::new(REPO, vec![], vec![signer(&["root"])]).with_floor(floor);
+    let rows = [(&RECORD_300, 0, Some(BASE + 300)), (&RECORD_200, 0, Some(BASE + 200)), (&RECORD_200, BASE + 201, None), (&RECORD_100, 0, None)];
+    for (record, floor, issued) in rows {
+        let trust = trust_from(floor);
+        let (dir, store) = temp_store("dropped-before");
+        store.save_record(&newer_app, record.bytes, record.sig, NOW).expect("the newer app trusts it");
+        let (index, problems) = store.signed_index(&trust);
+        assert!(index.record().is_none());
+        assert_eq!(problems, [SignedError::NotSigned]);
+
+        assert_eq!(store.save_key_list(&trust, KEY_LIST.bytes, KEY_LIST.sig).expect("saved"), Accepted::Newer);
+        let (index, problems) = store.signed_index(&trust);
+        assert_eq!(index.record().map(|r| r.value.issued), issued);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(dir.join("indexes").join("index-pin.json.saved").exists(), issued.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    let trust = trust_from(0);
+    let (dir, store) = temp_store("unreadable-before");
+    store.save_record(&newer_app, RECORD_300.bytes, RECORD_300.sig, NOW).expect("the newer app trusts it");
+    let saved = dir.join("indexes").join("index-pin.json.saved");
+    std::fs::write(&saved, "{").expect("written");
+    store.save_key_list(&trust, KEY_LIST.bytes, KEY_LIST.sig).expect("saved");
+    assert!(saved.exists(), "the key list didn't retire a file that can't be read");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_key_list_removes_the_record_it_retires_on_disk_also_on_a_retry() {
     let (dir, store) = temp_store("retire");

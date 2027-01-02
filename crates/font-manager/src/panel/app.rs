@@ -38,7 +38,7 @@ use egui::{Context, Response, Ui};
 
 use crate::axes::AxisValues;
 use crate::panel::browse::{CardKey, ConsentQuestion, FontsBrowseWords, Texts, loading_panel};
-use crate::panel::details::{Details, DetailsSheet, DetailsWords, Place, copies_left_in_place_text, system_font_issue_text};
+use crate::panel::details::{Details, DetailsSheet, DetailsWords, Place, copies_left_in_place_text, file_label, system_font_issue_text};
 use crate::panel::i18n::LANGUAGES;
 use crate::panel::installs::{Clash, Installs, StoreKey};
 use crate::panel::jobs::{self, Completed, Finished, Jobs, Kind, Request, Running, SystemFontChange};
@@ -128,9 +128,11 @@ craft_ui::words! {
         font_installed: template "fontsPanel.fontInstalled" = "{family} is installed.";
         replace_title: template "fontsPanel.replaceTitle" = "Replace {family}?";
         replace_text: template "fontsPanel.replaceText" = "{family} is already installed from {installed}. Replace it with the {source} version?";
+        replace_other_text: template "fontsPanel.replaceOtherText" = "Replace removes {installed} with all styles and installs {family} from {source}. These fonts have a PostScript name in common.";
         replace: "fontsPanel.replace" = "Replace";
         same_name_title: template "fontsPanel.sameNameTitle" = "{family} can't be installed";
         same_name_busy_text: template "fontsPanel.sameNameBusyText" = "{family} from {installed} is being installed. When that is done, you can replace it with the {source} version.";
+        same_name_busy_other_text: template "fontsPanel.sameNameBusyOtherText" = "{installed} is being installed and has a PostScript name in common with {family}. Try again when that finishes.";
         same_name_removing_text: template "fontsPanel.sameNameRemovingText" = "A font from {installed} is being removed. Try again when that finishes.";
         same_name_text: template "fontsPanel.sameNameText" = "A font installed outside the font store already has the name of {family} or of one of its styles, and the font store can't replace it. To install the {source} version, first remove that font with your system's font tools.";
     }
@@ -320,8 +322,8 @@ pub(crate) enum SameName {
     Replace { install: Pending, others: Vec<StoreKey> },
     /// Fonts outside the store have it, which the store can't replace: nothing is installed.
     Outside(Pending),
-    /// A conflicting family has a pending job. The string is its source ID.
-    Busy(Pending, String, Kind),
+    /// This conflicting family has a pending job.
+    Busy(Pending, StoreKey, Kind),
 }
 
 /// The family the details sheet shows.
@@ -1599,7 +1601,7 @@ impl FontsPanel {
         self.pending_copies = None;
         let faces = self.catalog.faces();
         self.installed = group(&faces);
-        self.installs = Installs::new(&self.installed, self.installer.installed_families());
+        self.installs = Installs::new(&self.installed, &self.catalog.version_groups(), self.installer.installed_families());
     }
 
     fn refresh_results(&mut self) {
@@ -1733,21 +1735,22 @@ impl FontsPanel {
         if matches!(pending, Pending::Install(..) | Pending::InstallFile(..)) {
             let family = self.index().and_then(|index| index.families().get(pending.family()).cloned());
             if let Some(family) = family {
-                // An install of another source's family of the name that hasn't ended isn't in `installs` yet.
-                if let Some(job) = self.jobs.installing_elsewhere(&family.source, &family.family) {
-                    self.same_name = Some((SameName::Busy(pending, job.source.clone(), Kind::Install), injected));
+                let file = if let Pending::InstallFile(_, path) = &pending { Some(path.as_str()) } else { None };
+                // An install that hasn't ended isn't in `installs` yet.
+                if let Some(other) = self.installing_same_name(&family, file) {
+                    self.same_name = Some((SameName::Busy(pending, other, Kind::Install), injected));
                     return;
                 }
-                if let Some(clash) = self.installs.clash(&family) {
+                if let Some(clash) = self.installs.clash(&family, file) {
                     let question = match clash {
                         Clash::Outside => SameName::Outside(pending),
                         Clash::Store(others) => match self.jobs.installing_any(&others) {
-                            Some(job) => SameName::Busy(pending, job.source.clone(), Kind::Install),
+                            Some(job) => SameName::Busy(pending, StoreKey { source: job.source.clone(), family: job.family.clone() }, Kind::Install),
                             None => {
                                 let removing =
                                     others.iter().find(|key| self.installs.removal(key).is_some_and(|removal| self.jobs.pending_removal(&removal)));
                                 if let Some(key) = removing {
-                                    SameName::Busy(pending, key.source.clone(), Kind::Remove)
+                                    SameName::Busy(pending, key.clone(), Kind::Remove)
                                 } else if let Some(removals) = agreed
                                     && removals == self.removals(&others)
                                 {
@@ -1797,6 +1800,14 @@ impl FontsPanel {
         self.consent(host, Pending::Replace(Box::new(install), removals), injected || self.injected || automation_command);
     }
 
+    /// The family of another source whose install hasn't ended and that has the name of `family`, or adds a PostScript
+    /// name that `family`, or only its file at the index path `file`, adds too.
+    fn installing_same_name(&self, family: &Family, file: Option<&str>) -> Option<StoreKey> {
+        let names = self.installs.new_names(family, file);
+        let job = self.jobs.installing_elsewhere(&family.source, &family.family).or_else(|| self.jobs.installing_names(&family.source, &names))?;
+        Some(StoreKey { source: job.source.clone(), family: job.family.clone() })
+    }
+
     /// What a replacement of the store families `others` removes.
     fn removals(&self, others: &[StoreKey]) -> Vec<RemoveRequest> {
         others.iter().filter_map(|key| self.installs.removal(key)).collect()
@@ -1806,6 +1817,11 @@ impl FontsPanel {
     fn source_name_of(&self, id: &str) -> String {
         let index = self.index();
         index.as_deref().and_then(|index| index.source(id)).map_or_else(|| id.to_owned(), |s| s.name.clone())
+    }
+
+    /// "Family (Source)", with the source's name as the panel shows it.
+    fn named_with_source(&self, key: &StoreKey) -> String {
+        format!("{} ({})", key.family, self.source_name_of(&key.source))
     }
 
     fn download(&mut self, host: Option<&Arc<Host>>, pending: Pending, injected: bool) {
@@ -2270,24 +2286,32 @@ impl FontsPanel {
         let source = self.source_name_of(&family.source);
         let common = env.words::<CommonWords>();
         let name = family.family.as_str();
+        // What is to be installed: the family, or the family and the style.
+        let file = if let Pending::InstallFile(_, path) = pending { family.files.iter().find(|file| &file.path == path) } else { None };
+        let installing = file.map_or_else(|| name.to_owned(), |file| format!("{name} {}", file_label(file)));
         // The question decides whether the prompt shows, so it opens again for the next install.
         let mut open = true;
         let out = match &question {
             SameName::Replace { others, .. } => {
-                // Everything Replace removes: a source's name for a family of this name, else "Family (Source)".
+                // Everything Replace removes: the sources' names when all families have this name, else "Family (Source)".
+                let same = others.iter().all(|key| same_family_name(&key.family, name));
                 let mut named: Vec<String> = Vec::new();
                 for key in others {
-                    let source_name = self.source_name_of(&key.source);
-                    let entry = if same_family_name(&key.family, name) { source_name } else { format!("{} ({source_name})", key.family) };
+                    let entry = if same { self.source_name_of(&key.source) } else { self.named_with_source(key) };
                     if !named.contains(&entry) {
                         named.push(entry);
                     }
                 }
                 let installed = named.join(", ");
-                let text = words.replace_text.fill(&[("family", name), ("installed", &installed), ("source", &source)]);
+                let (replaced, text) = if same {
+                    (name, words.replace_text.fill(&[("family", name), ("installed", &installed), ("source", &source)]))
+                } else {
+                    let text = words.replace_other_text.fill(&[("family", &installing), ("installed", &installed), ("source", &source)]);
+                    (installed.as_str(), text)
+                };
                 let answers =
                     [FooterButton::new(words.replace.clone(), DialogRole::Accept), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
-                Prompt::new(Label::from(words.replace_title.fill(&[("family", name)])), Label::from(text))
+                Prompt::new(Label::from(words.replace_title.fill(&[("family", replaced)])), Label::from(text))
                     .answers(answers)
                     .opened(Bind::bound(&mut open))
                     .show(ui)
@@ -2295,11 +2319,15 @@ impl FontsPanel {
             SameName::Outside(_) | SameName::Busy(..) => {
                 let text = match &question {
                     SameName::Busy(_, other, Kind::Remove) => {
-                        let installed = self.source_name_of(other);
+                        let installed = self.source_name_of(&other.source);
                         words.same_name_removing_text.fill(&[("installed", &installed)])
                     }
+                    SameName::Busy(_, other, _) if !same_family_name(&other.family, name) => {
+                        let installed = self.named_with_source(other);
+                        words.same_name_busy_other_text.fill(&[("family", &installing), ("installed", &installed)])
+                    }
                     SameName::Busy(_, other, _) => {
-                        let installed = self.source_name_of(other);
+                        let installed = self.source_name_of(&other.source);
                         words.same_name_busy_text.fill(&[("family", name), ("installed", &installed), ("source", &source)])
                     }
                     _ => words.same_name_text.fill(&[("family", name), ("source", &source)]),

@@ -284,6 +284,43 @@ fn canceling_a_user_source_download_cancels_the_call() {
     }
 }
 
+/// Of two built-in indexes, the one that downloads is in the result and the cache, whichever of them fails.
+#[test]
+fn an_index_that_fails_to_download_loses_no_other_index() {
+    const IDS: [&str; 2] = ["studio/one", "studio/two"];
+    let path = |id: &str| format!("indexes/{}.json", id.trim_start_matches("studio/"));
+    let entries: Vec<_> = IDS
+        .iter()
+        .map(|id| {
+            let bytes = user_index(id);
+            serde_json::json!({"source": id, "name": id, "path": path(id), "size": bytes.len(), "sha256": crate::sha256_hex(&bytes)})
+        })
+        .collect();
+    let sources = serde_json::json!({"schema": 1, "version": "1.1", "indexes": entries}).to_string().into_bytes();
+    let pin = crate::IndexPin { sha256: Box::leak(crate::sha256_hex(&sources).into_boxed_str()), ..pin() };
+    for (failed, good) in [(IDS[0], IDS[1]), (IDS[1], IDS[0])] {
+        let server = Server::start();
+        let (dir, store) = server.store("one-index-fails");
+        let at = format!("cdn/gh/{REPO}@{}", commit("a"));
+        server.serve(&format!("{at}/sources.json"), Reply::Ok(sources.clone()));
+        server.serve(&format!("{at}/{}", path(good)), Reply::Ok(user_index(good)));
+
+        let index = store.fetch_indexes(&pin, &Cancel::new()).unwrap();
+        assert_eq!(index.sources().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [good], "{failed} fails");
+        assert_eq!(index.problems().iter().map(|p| p.source.as_str()).collect::<Vec<_>>(), [failed]);
+        let saved: Vec<_> = std::fs::read_dir(dir.join("indexes")).unwrap().filter_map(|e| std::fs::read(e.unwrap().path()).ok()).collect();
+        assert!(saved.contains(&user_index(good)), "the index of {good} is saved");
+
+        // Only the index that is missing was the problem.
+        server.serve(&format!("{at}/{}", path(failed)), Reply::Ok(user_index(failed)));
+        let index = store.fetch_indexes(&pin, &Cancel::new()).unwrap();
+        assert_eq!(index.sources().len(), 2);
+        assert!(index.problems().is_empty(), "{:?}", index.problems());
+        assert_eq!(store.cached_indexes(&pin).map(|index| index.sources().len()), Some(2));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 #[test]
 fn an_older_or_bad_record_keeps_the_current_list_and_is_reported() {
     let server = Server::start();

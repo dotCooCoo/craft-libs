@@ -127,6 +127,8 @@ pub struct Running {
     pub kind: Kind,
     /// One file's index path or store path, when the job is for one style.
     pub file: Option<String>,
+    /// The PostScript names of the files an install asks for; empty for other jobs.
+    postscript: Vec<String>,
     /// An install's choice of the OS user font folder (see [`Request::Install`]).
     pub share: Option<bool>,
     /// Exact paths named by removals and replacements.
@@ -360,6 +362,12 @@ impl Jobs {
         self.running.values().find(|r| r.kind == Kind::Install && !r.source.is_empty() && r.source != source && same_family_name(&r.family, family))
     }
 
+    /// The install, queued or running, from a source other than `source` of a file with one of the PostScript names
+    /// `names`, if any.
+    pub(crate) fn installing_names(&self, source: &str, names: &[&String]) -> Option<&Running> {
+        self.running.values().find(|job| job.source != source && job.postscript.iter().any(|name| names.contains(&name)))
+    }
+
     pub(crate) fn installing_any(&self, families: &[StoreKey]) -> Option<&Running> {
         self.running.values().find(|job| job.kind == Kind::Install && families.iter().any(|key| job.matches(&key.source, &key.family)))
     }
@@ -428,6 +436,13 @@ impl Jobs {
             Request::AvailableToAll(key, ..) => (key.source.clone(), key.family.clone(), Kind::SystemFonts, None, 0),
             Request::ShareAtStart | Request::Replace(..) => (String::new(), String::new(), Kind::SystemFonts, None, 0),
         };
+        let postscript = match install {
+            Request::Install(index, i, ..) | Request::InstallFile(index, i, ..) => {
+                let files = index.families().get(*i)?.files.iter().filter(|f| file.as_ref().is_none_or(|path| f.path == *path));
+                files.flat_map(|f| f.postscript.iter().cloned()).collect()
+            }
+            _ => Vec::new(),
+        };
         let id = self.next;
         self.next += 1;
         // Canceling a replacement could leave the family it removed first missing, so it runs to its end.
@@ -473,6 +488,7 @@ impl Jobs {
                 family,
                 kind,
                 file,
+                postscript,
                 share,
                 removes,
                 removes_families,
@@ -790,6 +806,7 @@ pub(crate) mod runner_tests {
             family: "Hack".to_owned(),
             kind: Kind::Install,
             file: None,
+            postscript: Vec::new(),
             share: None,
             removes: Vec::new(),
             removes_families: Vec::new(),

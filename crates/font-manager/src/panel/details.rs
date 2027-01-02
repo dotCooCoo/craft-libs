@@ -192,7 +192,7 @@ fn weight_name(weight: u16) -> &'static str {
 
 /// "Bold Italic", or "Variable 100–900" for a variable file. Style and weight names are the font's own English
 /// names in every language.
-fn file_label(file: &FontFile) -> String {
+pub(crate) fn file_label(file: &FontFile) -> String {
     let base = match file.axes.iter().find(|a| a.tag == "wght") {
         Some(a) => format!("Variable {}–{}", a.min.round() as u32, a.max.round() as u32),
         None => weight_name(file.weight).to_owned(),

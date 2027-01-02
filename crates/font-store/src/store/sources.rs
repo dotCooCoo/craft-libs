@@ -345,7 +345,9 @@ impl FontStore {
         let mut files = fetched.files.into_iter();
         for (index, problem) in fetched.parts {
             problems.extend(problem);
-            let (Some(index), Some(file)) = (index, files.next()) else { continue };
+            // Only an index that was downloaded has a file.
+            let Some(index) = index else { continue };
+            let Some(file) = files.next() else { continue };
             match self.write_file(&format!("{INDEX_CACHE}/{}", file.cache_name), &file.bytes) {
                 Ok(()) => parts.push(index),
                 Err(e) => problems.push(SourceProblem { source: file.source, name: file.name, error: e.to_string(), kind: ProblemKind::Source }),

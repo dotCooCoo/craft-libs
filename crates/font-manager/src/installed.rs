@@ -1,9 +1,16 @@
 //! The installed fonts the catalog sees, grouped by family.
 
+use std::cmp::Ordering;
+
 use craft_font_catalog::{FaceInfo, Source, is_private_family};
 
 pub(crate) fn same_family_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
+}
+
+/// Upright before italic, then by weight and width.
+pub(crate) fn by_style(a: &FaceInfo, b: &FaceInfo) -> Ordering {
+    (a.italic, a.weight, a.width).partial_cmp(&(b.italic, b.weight, b.width)).unwrap_or(Ordering::Equal)
 }
 
 /// One family from one source: a family installed on the system and in the font store is two
@@ -40,7 +47,7 @@ pub fn group(faces: &[FaceInfo]) -> Vec<InstalledFamily> {
         }
     }
     for family in &mut families {
-        family.faces.sort_by(|a, b| (a.italic, a.weight, a.width).partial_cmp(&(b.italic, b.weight, b.width)).unwrap_or(std::cmp::Ordering::Equal));
+        family.faces.sort_by(by_style);
         family.faces.dedup_by(|a, b| a.path == b.path && a.index == b.index && a.variations == b.variations);
     }
     families

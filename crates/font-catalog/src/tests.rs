@@ -2918,6 +2918,32 @@ fn a_zero_byte_inside_a_macintosh_legacy_record_gives_no_name() {
     assert_eq!(names(vec![0x82, 0xA0, 0x00, 0x00], "mac-trailing-zero"), ["\u{3042}"]);
 }
 
+/// Of the versions left out of the lists, a build that the store's manifest lists comes before one left beside it,
+/// whichever file sorts first.
+#[test]
+fn a_listed_build_comes_first_among_the_other_versions() {
+    let root = temp("other-versions");
+    let store = root.join("home/.local/share/craft-fonts");
+    let bytes = font(&spec("Made Sans", "Regular", 400));
+    for path in ["a/Made.ttf", "b/Made-1.ttf", "b/Made-2.ttf"] {
+        write(&store.join(path), &bytes);
+    }
+    write(&store.join("c/Single.ttf"), font(&spec("Single Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    for (listed, left) in [("Made-1.ttf", "Made-2.ttf"), ("Made-2.ttf", "Made-1.ttf")] {
+        let manifest =
+            format!(r#"{{"version":1,"families":[{{"dir":"a","files":[{{"name":"Made.ttf"}}]}},{{"dir":"b","files":[{{"name":"{listed}"}}]}}]}}"#);
+        write(&store.join("manifest.json"), manifest);
+        cat.rescan();
+        let paths: Vec<_> = cat.faces_with_versions().into_iter().filter(|face| face.family == "Made Sans").filter_map(|face| face.path).collect();
+        assert_eq!(paths, [store.join("a/Made.ttf"), store.join("b").join(listed), store.join("b").join(left)]);
+        let groups = cat.version_groups();
+        assert_eq!(groups.len(), 1, "only a face with several versions has a group");
+        assert_eq!(groups[0], cat.versions(&groups[0][2]));
+        assert_eq!(groups[0].iter().filter_map(|face| face.path.clone()).collect::<Vec<_>>(), paths);
+    }
+}
+
 /// A face installed from two files is listed once, and each file's version is found from either, as rescans add and
 /// remove the second file.
 #[test]

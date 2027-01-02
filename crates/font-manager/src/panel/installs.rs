@@ -1,11 +1,13 @@
 //! Which collection each installed face belongs to, so a catalogue family counts as installed only for its own
 //! collection, and an install that would put a second family of the same name beside another is noticed first.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::index::Family;
-use crate::installed::{InstalledFamily, same_family_name};
+use craft_font_catalog::is_private_family;
+
+use crate::index::{Family, FontFile};
+use crate::installed::{InstalledFamily, by_style, same_family_name};
 use crate::panel::jobs::{Kind, Running};
 use crate::store::{RemoveRequest, StoreFamily};
 use crate::{FaceInfo, Source};
@@ -46,8 +48,10 @@ pub(crate) struct Installs {
     unknown: HashMap<String, Vec<FaceInfo>>,
     /// The store's families by lower-case name: their names in the index and in the fonts.
     store_names: HashMap<String, Vec<StoreKey>>,
-    /// Who has each PostScript name: a store family, or `None` for a font outside the store.
-    postscript: HashMap<String, Option<StoreKey>>,
+    /// The store families that have each PostScript name.
+    postscript: HashMap<String, Vec<StoreKey>>,
+    /// The PostScript names of the fonts outside the store.
+    outside_postscript: HashSet<String>,
 }
 
 fn lower(source: &str, family: &str) -> (String, String) {
@@ -55,40 +59,63 @@ fn lower(source: &str, family: &str) -> (String, String) {
 }
 
 impl Installs {
-    /// The faces of `installed`, each store face given to the family of `families` whose folder holds it.
-    pub(crate) fn new(installed: &[InstalledFamily], families: Vec<StoreFamily>) -> Installs {
+    /// The faces of `installed`, each store face given to the family of `families` whose folder holds it. `installed`
+    /// has one version of each face; `versions` has all versions of each face that has several
+    /// ([`Catalog::version_groups`]), and each store family gets the first one in its folder.
+    ///
+    /// [`Catalog::version_groups`]: crate::Catalog::version_groups
+    pub(crate) fn new(installed: &[InstalledFamily], versions: &[Vec<FaceInfo>], families: Vec<StoreFamily>) -> Installs {
         let mut me = Installs { families, ..Installs::default() };
         for family in &me.families {
             let key = StoreKey::from(family);
             me.store_names.entry(family.family.to_lowercase()).or_default().push(key);
         }
         for face in installed.iter().flat_map(|f| f.faces.iter()) {
-            let owner = if face.source == Source::Store { me.owner(face) } else { None };
-            // A store face of no recorded family belongs to no source either way.
-            if let Some(ps) = face.postscript_name.as_ref().filter(|ps| !ps.is_empty())
-                && (owner.is_some() || face.source != Source::Store)
-            {
-                if owner.is_none() {
-                    // A font outside the store holds the name whatever else does: the refusal wins.
-                    me.postscript.insert(ps.clone(), None);
-                } else {
-                    me.postscript.entry(ps.clone()).or_insert_with(|| owner.clone());
+            let name = face.family.to_lowercase();
+            match me.owner(face) {
+                Some(key) => me.add_own(key, face),
+                // A store face of no recorded family belongs to no source, so its PostScript name isn't kept.
+                None if face.source == Source::Store => me.unknown.entry(name).or_default().push(face.clone()),
+                None => {
+                    me.outside_postscript.extend(face.postscript_name.clone().filter(|ps| !ps.is_empty()));
+                    me.outside.entry(name).or_default().push(face.clone());
                 }
             }
-            let name = face.family.to_lowercase();
-            match owner {
-                Some(key) => {
-                    let names = me.store_names.entry(name).or_default();
-                    if !names.contains(&key) {
-                        names.push(key.clone());
-                    }
-                    me.own.entry(lower(&key.source, &key.family)).or_default().push(face.clone());
+        }
+        let mut gained = Vec::new();
+        for versions in versions {
+            let mut holders = Vec::new();
+            for face in versions.iter().filter(|face| !is_private_family(&face.family) && !face.is_hidden()) {
+                let Some(key) = me.owner(face).filter(|key| !holders.contains(key)) else { continue };
+                holders.push(key.clone());
+                let own = me.own.get(&lower(&key.source, &key.family)).map(Vec::as_slice).unwrap_or_default();
+                if !own.iter().any(|f| f.path == face.path && f.index == face.index && f.variations == face.variations) {
+                    me.add_own(key.clone(), face);
+                    gained.push(key);
                 }
-                None if face.source == Source::Store => me.unknown.entry(name).or_default().push(face.clone()),
-                None => me.outside.entry(name).or_default().push(face.clone()),
+            }
+        }
+        for key in &gained {
+            if let Some(own) = me.own.get_mut(&lower(&key.source, &key.family)) {
+                own.sort_by(|a, b| a.family.to_lowercase().cmp(&b.family.to_lowercase()).then_with(|| by_style(a, b)));
             }
         }
         me
+    }
+
+    /// Records `face` as one in the store folder of the family `key`.
+    fn add_own(&mut self, key: StoreKey, face: &FaceInfo) {
+        let names = self.store_names.entry(face.family.to_lowercase()).or_default();
+        if !names.contains(&key) {
+            names.push(key.clone());
+        }
+        self.own.entry(lower(&key.source, &key.family)).or_default().push(face.clone());
+        if let Some(ps) = face.postscript_name.as_ref().filter(|ps| !ps.is_empty()) {
+            let holders = self.postscript.entry(ps.clone()).or_default();
+            if !holders.contains(&key) {
+                holders.push(key);
+            }
+        }
     }
 
     /// The store family whose folder holds `face`: the innermost one.
@@ -150,21 +177,32 @@ impl Installs {
         names.filter(|key| key.source != source).cloned().collect()
     }
 
-    /// What installing `family` would put beside: fonts outside the store first, as nothing can replace them, then
-    /// other sources' store families with its name or one of its PostScript names. Nothing, when `family` has store
-    /// faces of its own already.
-    pub(crate) fn clash(&self, family: &Family) -> Option<Clash> {
-        // A family already in its own folder puts nothing new beside anything by gaining styles.
-        if self.own.contains_key(&lower(&family.source, &family.family)) {
-            return None;
-        }
-        let holders: Vec<&Option<StoreKey>> =
-            family.files.iter().flat_map(|f| f.postscript.iter()).filter_map(|ps| self.postscript.get(ps)).collect();
-        if self.outside.contains_key(&family.family.to_lowercase()) || holders.iter().any(|h| h.is_none()) {
+    /// The PostScript names that installing `family`, or only its file at the index path `file`, adds to the store: those
+    /// of the files that its folder lacks, and of a file there when the index gives it none of the names of its installed
+    /// faces, as an update replaces that file.
+    pub(crate) fn new_names<'a>(&self, family: &'a Family, file: Option<&str>) -> Vec<&'a String> {
+        let own = self.own.get(&lower(&family.source, &family.family)).map(Vec::as_slice).unwrap_or_default();
+        let here = |f: &FontFile| {
+            let mut faces = own.iter().filter(|face| face.path.as_deref().and_then(Path::file_name).is_some_and(|name| name == f.file_name()));
+            // The index can name instances that the catalog doesn't, so a face without a name leaves the file as it is.
+            faces.any(|face| f.postscript.is_empty() || face.postscript_name.as_ref().is_none_or(|ps| f.postscript.contains(ps)))
+        };
+        let to_install = family.files.iter().filter(|f| file.is_none_or(|path| f.path == path) && !here(f));
+        to_install.flat_map(|f| f.postscript.iter()).collect()
+    }
+
+    /// What installing `family`, or only its file at the index path `file`, would put beside: fonts outside the store
+    /// first, as nothing can replace them, then other sources' store families with its name or one of its
+    /// [`Installs::new_names`]. A family with store faces of its own has its name already, so only those names count.
+    pub(crate) fn clash(&self, family: &Family, file: Option<&str>) -> Option<Clash> {
+        let has_own = self.own.contains_key(&lower(&family.source, &family.family));
+        let names = self.new_names(family, file);
+        let name_outside = !has_own && self.outside.contains_key(&family.family.to_lowercase());
+        if name_outside || names.iter().any(|ps| self.outside_postscript.contains(*ps)) {
             return Some(Clash::Outside);
         }
-        let mut others = self.others(&family.source, &family.family);
-        for key in holders.into_iter().flatten() {
+        let mut others = if has_own { Vec::new() } else { self.others(&family.source, &family.family) };
+        for key in names.into_iter().filter_map(|ps| self.postscript.get(ps)).flatten() {
             if key.source != family.source && !others.contains(key) {
                 others.push(key.clone());
             }
