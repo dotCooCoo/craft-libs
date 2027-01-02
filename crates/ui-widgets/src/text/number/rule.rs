@@ -493,7 +493,10 @@ impl<V: NumberValue> Ruled<V> {
         let samples: Vec<String> = if current.named().is_none() && ranged {
             // Cap ordinary samples at the commit precision. A display override keeps its own precision.
             let cap = self.decimals.map(|places| places.max(self.shown_places.unwrap_or(0)));
-            let codec = cap.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
+            let codec = match cap {
+                Some(places) if places < self.inner.decimals() => Cow::Owned(self.inner.clone().at_most(places)),
+                _ => Cow::Borrowed(&self.inner),
+            };
             let range = self.rule.low..=self.rule.high;
             match format {
                 Some(format) => codec.range_numbers(&range).map(|number| format.text(number)).collect(),

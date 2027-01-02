@@ -7,6 +7,10 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
+mod kept_samples;
+
+use kept_samples::RangeSamples;
+
 /// The text is not a value of the codec's type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NotAValue;
@@ -765,18 +769,27 @@ impl NumberCodec {
     /// the last decimal inside it ("100" and "99.9" over 0 to 100 at one decimal), so a field over the range is sized
     /// for any value it shows in it.
     pub fn widest(&self, range: &RangeInclusive<f64>) -> String {
-        self.range_samples(range).max_by_key(|text| text.chars().count()).unwrap_or_default()
+        RangeSamples::of(self, range).texts(self).iter().max_by_key(|text| text.chars().count()).cloned().unwrap_or_default()
     }
 
-    /// The formatted candidates for sizing a range. Callers can measure these in the field's own font.
+    /// The formatted candidates for sizing a range. Callers can measure these in the field's own font. The texts are
+    /// kept, so a field can ask for them in every frame.
     pub fn range_samples(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = String> + '_ {
-        self.range_numbers(range).map(move |number| self.format(&Some(number)))
+        let samples = RangeSamples::of(self, range);
+        (0..).map_while(move |at: usize| samples.texts(self).get(at).cloned())
     }
 
     /// The numbers [`range_samples`](Self::range_samples) writes: both ends of the range and the number one shown
     /// place just inside each. An end too large to hold that place adds a number of the range with a longer
-    /// text, whose fraction it can hold. A caller that writes numbers its own way sizes from these.
+    /// text, whose fraction it can hold. A caller that writes numbers its own way sizes from these. They are kept as
+    /// the texts are.
     pub fn range_numbers(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = f64> + use<> {
+        let samples = RangeSamples::of(self, range);
+        (0..).map_while(move |at: usize| samples.numbers.get(at).copied())
+    }
+
+    /// Works out the numbers of [`range_numbers`](Self::range_numbers).
+    fn find_range_numbers(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = f64> + use<> {
         let (low, high) = (*range.start(), *range.end());
         let decimals = if self.round_trip_f32 { self.decimals } else { self.truncate_display.unwrap_or(self.decimals) };
         let place = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
@@ -937,6 +950,8 @@ impl Codec for NumberCodec {
 
     fn format(&self, v: &Option<f64>) -> String {
         let Some(number) = v else { return String::new() };
+        #[cfg(test)]
+        kept_samples::count_written();
         if self.round_trip_f32 {
             let number = *number as f32;
             if !number.is_finite() {
