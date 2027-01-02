@@ -834,7 +834,8 @@ impl Component for Rulers<'_> {
                 }
                 nudged = Some(at);
             }
-            if let Some(at) = nudged.filter(|at| *at != zero) {
+            // Steps that cancel out can leave the zero point rounded, where it had more decimals.
+            if let Some(at) = nudged.filter(|at| at.distance(zero) > 1.0 / ZERO_ROUND) {
                 cx.set(at);
             }
         }

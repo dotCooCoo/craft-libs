@@ -93,6 +93,7 @@ impl GradientOverlay<'_> {
         if let Some(degrees) = turn {
             value.line = turned(value.line, degrees);
         }
+        drop_rounding(&mut value, shown);
         // An untouched host NaN keeps its bits when cloned but is not equal to itself. Compare
         // this optional geometry field stably so focus/idle passes cannot manufacture a Set.
         let ratio_changed = value.aspect_ratio != shown.aspect_ratio && value.aspect_ratio.to_bits() != shown.aspect_ratio.to_bits();
@@ -147,6 +148,18 @@ impl GradientOverlay<'_> {
             _ => {}
         }
         part
+    }
+}
+
+/// Gives the line and the aspect ratio of `value` their values in `shown` where steps that cancel out left them only a
+/// rounding error away.
+fn drop_rounding(value: &mut LineGradient, shown: &LineGradient) {
+    let (line, was) = (value.line, shown.line);
+    if line.start.distance(was.start) <= 1e-9 && line.end.distance(was.end) <= 1e-9 {
+        value.line = was;
+    }
+    if (value.aspect_ratio - shown.aspect_ratio).abs() <= 1e-5 {
+        value.aspect_ratio = shown.aspect_ratio;
     }
 }
 

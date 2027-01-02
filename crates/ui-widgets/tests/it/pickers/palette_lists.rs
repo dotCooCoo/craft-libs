@@ -517,6 +517,21 @@ fn letters_typed_while_a_searchable_list_opens_are_in_its_search_field() {
     }
 }
 
+/// A character that Option types with a key no command has, in the frame of the key that opens a searchable select, is in
+/// its search field.
+#[trial]
+fn a_character_typed_with_option_while_a_searchable_list_opens_is_in_its_search_field() {
+    let bed = Palette::new(Os::Mac, Control::Searchable);
+    bed.key(Key::Tab, Modifiers::NONE);
+    let mut events = vec![key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)];
+    events.extend([key_press(Key::S, Modifiers::ALT), text("ß"), key_release(Key::S, Modifiers::ALT)]);
+    bed.windows.send(bed.palette.get(), events);
+    bed.frames(PAST_THE_WAIT);
+    let popup = bed.popup().expect("the list is open");
+    assert!(bed.text_at(popup, "ß").is_some(), "the search field shows the character");
+    assert_eq!((bed.ran.get(), bed.font().as_str()), (0, "Georgia"), "no command runs, and the value stays");
+}
+
 /// A paste right behind the key that opens a searchable select is in its search field, whichever of the two frames has the
 /// chord's modifiers and its clipboard event. A chord with Shift that the app binds to a command runs that command, once.
 /// The command closes the list, as a key command does by default, and the select keeps its value.
@@ -601,20 +616,6 @@ fn a_paste_for_a_list_that_goes_away_runs_the_command_of_its_chord() {
         assert_eq!((bed.ran.get(), bed.pasted.get()), (1, 0), "{os:?}: the commands that ran, and the plain Pastes among them");
     }
 }
-
-/// A character that Option types with a key no command has, in the frame of the key that opens a searchable select, is in
-/// its search field.
-#[trial]
-fn a_character_typed_with_option_while_a_searchable_list_opens_is_in_its_search_field() {
-    let bed = Palette::new(Os::Mac, Control::Searchable);
-    bed.key(Key::Tab, Modifiers::NONE);
-    let mut events = vec![key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)];
-    events.extend([key_press(Key::S, Modifiers::ALT), text("ß"), key_release(Key::S, Modifiers::ALT)]);
-    bed.windows.send(bed.palette.get(), events);
-    bed.frames(PAST_THE_WAIT);
-    let popup = bed.popup().expect("the list is open");
-    assert!(bed.text_at(popup, "ß").is_some(), "the search field shows the character");
-    assert_eq!((bed.ran.get(), bed.font().as_str()), (0, "Georgia"), "no command runs, and the value stays");}
 
 /// The release of the key that opened the list goes to the palette, which read its press, and the letter in the same frame
 /// goes to the search field. The palette's own keys work again after the list closes.

@@ -330,7 +330,8 @@ impl ConnectorHandles<'_> {
             let toward = space.view.unmap_vec(direction);
             by += if toward.hypot() > 0.0 { toward / toward.hypot() * step } else { toward * step };
         }
-        if by.hypot() == 0.0 {
+        // Steps that cancel out can leave a rounding error in a turned view.
+        if by.hypot() <= 1e-9 {
             return;
         }
         let portion = index as usize;

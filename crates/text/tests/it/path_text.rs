@@ -236,6 +236,24 @@ fn coincident_markers_pick_their_end_by_the_first_motion() {
     }
 }
 
+/// Arrows that bring a mark back in one frame leave the range as it is, also where a step on and back from 0.1 gives
+/// another number, and an arrow alone moves the mark.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_leave_a_mark_as_it_was() {
+    let start = PathRange::new(0.1, 60.0, false);
+    let mut h = harness(Config::line(100.0, start));
+    let mark = h.at(0.1);
+    h.fixture.click_at(mark).settle();
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let tap = |key| [press(key, egui::Modifiers::NONE), release(key, egui::Modifiers::NONE)];
+    h.frame([egui::Key::ArrowRight, egui::Key::ArrowLeft].into_iter().flat_map(tap).collect());
+    h.fixture.settle();
+    assert_eq!(h.range(), start);
+    h.frame(tap(egui::Key::ArrowRight).to_vec());
+    h.fixture.settle();
+    assert!(h.range().start > 0.5 && h.range().end == 60.0, "{:?}", h.range());
+}
+
 #[trial]
 fn a_body_drag_at_an_open_end_keeps_the_paragraph_anchor() {
     // The body's glyph box covers arc lengths 25 to 55 of a path 100 long; the text spans 20 to 60.

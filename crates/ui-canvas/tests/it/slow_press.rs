@@ -147,10 +147,28 @@ fn arrows_that_cancel_out_in_one_frame_move_no_zero_point() {
     fixture.room(vec2(600.0, 400.0)).settle();
     fixture.click_at(content.get().min - Vec2::splat(4.0)).settle();
     edits.set(0);
-    fixture.frame(taps([Key::ArrowRight, Key::ArrowLeft])).settle();
-    assert_eq!((*zero.borrow(), edits.get()), (Point::ZERO, 0));
+    // A step writes the zero point with three decimals, so one on and one back from the last two gives another number.
+    for at in [Point::ZERO, Point::new(-0.0005, 0.0), Point::new(0.12345, 0.0)] {
+        *zero.borrow_mut() = at;
+        fixture.settle().frame(taps([Key::ArrowRight, Key::ArrowLeft])).settle();
+        assert_eq!((*zero.borrow(), edits.get()), (at, 0));
+    }
     fixture.frame(taps([Key::ArrowRight])).settle();
-    assert!(zero.borrow().x > 0.0);
+    assert!(zero.borrow().x > 0.5);
+    assert_eq!(edits.get(), 1);
+}
+
+/// Arrows that bring the crop frame back in one frame are no edit, also where a step on and back from 255.6 gives another
+/// number, and an arrow alone is one.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_move_no_crop_frame() {
+    let start = CropBox::upright(DocRect::new(0.1, 80.0, 255.6, 220.0));
+    let Crop { mut fixture, value, edits, middle } = crop(start, false);
+    fixture.click_at(middle).settle();
+    assert_eq!(edits.get(), 0);
+    fixture.frame(taps([Key::ArrowRight, Key::ArrowLeft])).settle();
+    assert_eq!((*value.borrow(), edits.get()), (start, 0));
+    fixture.frame(taps([Key::ArrowRight])).settle();
     assert_eq!(edits.get(), 1);
 }
 

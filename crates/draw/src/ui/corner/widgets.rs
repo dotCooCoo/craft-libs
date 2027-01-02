@@ -237,6 +237,10 @@ impl CornerWidgets<'_> {
             radius = (radius.min(geometry::cap_of(&targets, widget.corner)) + f64::from(direction.x - direction.y) * step).max(0.0);
             nudged = Some(mods.alt);
         }
+        // Steps that cancel out can leave the radius a rounding error away from where it was.
+        if (radius - widget.radius).abs() <= 1e-9 {
+            radius = widget.radius;
+        }
         if let Some(one_corner) = nudged {
             let edit = geometry::drag_edit(&targets, widget.corner, radius, one_corner);
             if !edit.targets.is_empty() {

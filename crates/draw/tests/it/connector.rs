@@ -69,3 +69,39 @@ fn arrows_that_cancel_out_in_one_frame_leave_an_end_attached() {
     fixture.frame(tap(Key::ArrowRight).to_vec()).settle();
     assert_eq!((item.borrow().to, reports.get()), (glued(3), (1, 1)));
 }
+
+/// Arrows that bring a bend back in one frame are no edit and report nothing, also in a turned view, where the four steps
+/// can add up to a rounding error, and an arrow alone is one edit.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_leave_a_bend_as_it_was() {
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let tap = |key| [press(key, Modifiers::NONE), release(key, Modifiers::NONE)];
+    for degrees in [0.0, 10.0, 20.0, 30.0, 40.0] {
+        let glued = |target| ConnectorEnd::glued(target, ConnectionSide::Auto);
+        let start = ConnectorItem::new(9, glued(1), glued(2), Routing::Curved);
+        let item = Rc::new(RefCell::new(start.clone()));
+        let (id, reports) = (Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new((0, 0))));
+        let (shown, owner, count) = (Rc::clone(&item), Rc::clone(&id), Rc::clone(&reports));
+        let targets = boxes();
+        let mut fixture = Fixture::new(move |ui| {
+            let view = room_view(ui.available_rect_before_wrap()).rotation(degrees);
+            let mut item = shown.borrow_mut();
+            let canvas = Canvas::new("Document")
+                .view(view)
+                .show(ui, |ui, body| ConnectorHandles::new("Connector", Bind::bound(&mut *item), &targets).show_at(ui, body.rect));
+            let Some(out) = canvas.inner else { return };
+            owner.set(out.edit.response.id);
+            let (edits, events) = count.get();
+            count.set((edits + out.edit.events.len(), events + usize::from(out.event.is_some())));
+        });
+        fixture.settle();
+        let bend = (0..4).find_map(|portion| fixture.part_rect(id.get(), PartKey::new("bend").at(portion))).expect("a bend").center();
+        fixture.click_at(bend).settle();
+        reports.set((0, 0));
+        let keys = [Key::ArrowRight, Key::ArrowUp, Key::ArrowLeft, Key::ArrowDown];
+        fixture.frame(keys.into_iter().flat_map(tap).collect()).settle();
+        assert_eq!((&*item.borrow(), reports.get()), (&start, (0, 0)), "{degrees} degrees");
+        fixture.frame(tap(Key::ArrowRight).to_vec()).settle();
+        assert_eq!(reports.get(), (1, 1), "{degrees} degrees");
+    }
+}

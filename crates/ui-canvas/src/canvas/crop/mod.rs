@@ -589,7 +589,9 @@ impl CropOverlay<'_> {
             }
             now = self.limited(frame, swapped);
         }
-        if now != *frame {
+        // Steps that cancel out can leave the frame a rounding error away from where it was.
+        let sides = |of: &CropBox| [of.rect.x0, of.rect.y0, of.rect.x1, of.rect.y1, of.angle];
+        if sides(&now).iter().zip(sides(frame)).any(|(to, from)| (to - from).abs() > 1e-9) {
             cx.set(now);
         }
     }

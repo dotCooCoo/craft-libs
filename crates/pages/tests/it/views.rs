@@ -789,6 +789,9 @@ fn wheel_zoom_keeps_a_point_on_a_wide_page_under_the_pointer() {
     }
 }
 
+/// The point of the page under the middle of the fingers as they go down is under their middle after they moved and
+/// spread. At the new zoom that point lies as far from the one under the final middle as the fingers moved, so the offset
+/// of a pinch that also moves differs from that of a pinch in place by the movement at the new zoom.
 #[trial]
 fn a_pinch_with_two_finger_translation_pans_the_zoomed_page_once() {
     let run = |pan: egui::Vec2| {
