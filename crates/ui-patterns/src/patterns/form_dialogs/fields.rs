@@ -378,7 +378,9 @@ impl DialogFields {
         for key in &self.opening_mixed {
             if self.mixed.insert(key.clone()) {
                 self.values.remove(key);
-                self.defaulted.remove(key);
+                if self.defaulted.remove(key) {
+                    self.replaced.insert(key.clone());
+                }
                 changed = true;
             }
         }

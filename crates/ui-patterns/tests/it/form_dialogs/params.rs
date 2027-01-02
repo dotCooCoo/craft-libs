@@ -4145,9 +4145,14 @@ fn escape_in_a_row_puts_back_a_value_that_its_change_rule_took_away() {
         ("mark as mixed and set", mark_and_set, 2.0),
         ("reset and set", reset_and_set, 2.0),
     ];
-    for (case, app, left) in cases {
+    for ((case, app, left), opens_mixed) in cases.into_iter().flat_map(|case| [(case, false), (case, true)]) {
+        let case = format!("{case}, the other row opens mixed: {opens_mixed}");
         let mut start = DialogFields::from_pairs([("row", FieldValue::Number(3.0)), ("linked", FieldValue::Number(8.0))]);
+        if opens_mixed {
+            start.set_mixed("linked");
+        }
         start.snapshot();
+        start.set("linked", FieldValue::Number(8.0));
         let values = Rc::new(RefCell::new(start));
         let params = vec![Param::number("row", "Row", 1.0, 1.0, 0).on_change(clear_linked), Param::number("linked", "Linked", 2.0, 1.0, 0)];
         let (mut fixture, _) = logged_rows(params, &values, false);
