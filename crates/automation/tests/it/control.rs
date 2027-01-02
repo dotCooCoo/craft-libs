@@ -233,8 +233,9 @@ fn is_closed(reader: &mut impl BufRead) -> bool {
 /// Whether the server closed the connection when it refused the line before: a request sent now gets no answer. A server
 /// that still reads answers it, so the end of the idle timeout does not count as the close.
 fn is_closed_to_a_request(stream: &mut TcpStream, reader: &mut impl BufRead) -> bool {
-    // The server may already have closed.
-    let _ = stream.write_all(format!("{}\n", json!({"id": 9, "method": "test.after"})).as_bytes());
+    // The newline before the request ends a refused line that had none, so a server that reads on finds the request on a
+    // line of its own. The server may already have closed.
+    let _ = stream.write_all(format!("\n{}\n", json!({"id": 9, "method": "test.after"})).as_bytes());
     is_closed(reader)
 }
 
@@ -454,9 +455,11 @@ fn an_over_long_request_is_refused_and_closes_the_connection() {
 #[trial]
 fn a_request_at_the_apps_cap_is_served_and_one_past_it_is_refused() {
     let cap = MAX_REQUEST_BYTES + 256;
-    let (rx, server) =
-        server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), ServerLimits::default().max_request(cap))
-            .expect("started");
+    // The server's clock stands still, so the authentication deadline closes no connection.
+    let start = motion::now();
+    let limits = ServerLimits::default().max_request(cap).auth_deadline(Duration::from_secs(60));
+    let options = ServeOptions::from(limits).clock(Arc::new(move || start));
+    let (rx, server) = server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), options).expect("started");
     let handler = std::thread::spawn(move || {
         let req = rx.recv_timeout(HANG).expect("the request at the cap reaches the app");
         assert_eq!(req.method, "test.boundary");

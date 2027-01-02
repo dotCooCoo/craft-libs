@@ -483,10 +483,16 @@ mod wire_tests {
                 }
             });
             let conn = Connection::from_socket(client).unwrap();
-            // The limit only ends a test whose compositor does not answer.
-            let result = read_connection(&conn, MIME, MARKER, 64, Instant::now() + Duration::from_secs(60));
+            // A read that reaches its own limit gives `None`, like the refusal of the replacement. So that limit is an
+            // hour, and a compositor that does not answer fails the test after a minute.
+            let (sender, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(read_connection(&conn, MIME, MARKER, 64, Instant::now() + Duration::from_secs(3600)));
+            });
+            let result = finished.recv_timeout(Duration::from_secs(60));
             stop.store(true, Ordering::Relaxed);
             worker.join().unwrap();
+            let result = result.expect("the compositor answered the read");
             assert_eq!(result.unwrap(), if replace { None } else { Some(b"original".to_vec()) });
         }
     }
