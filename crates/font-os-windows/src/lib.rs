@@ -2,7 +2,7 @@
 //! on Windows 10 1809 and later: the per-user font registry (`HKCU\Software\Microsoft\Windows
 //! NT\CurrentVersion\Fonts`), `AddFontResourceW` and `RemoveFontResourceW` for the running
 //! session, and the `WM_FONTCHANGE` broadcast. It also lists the files of the fonts GDI has
-//! loaded ([`gdi_font_files`]), hears that the session's fonts changed (`watch_font_changes`, on
+//! loaded ([`gdi_font_files`]) and of DirectWrite's system fonts ([`directwrite_font_files`]), hears that the session's fonts changed (`watch_font_changes`, on
 //! Windows only), and gives a file's change time ([`change_time`]).
 //!
 //! This is one of the crates in `crates/` that may use `unsafe` (AGENTS.md): the session calls, the
@@ -55,9 +55,10 @@ pub fn broadcast_font_change() {
 }
 
 /// The local files of the fonts GDI has loaded, fonts a font service loads from its own folders
-/// included, which DirectWrite's system font collection doesn't always hold. A face's files are remembered
-/// while it stays listed and its files exist; with `refresh` every face is asked for anew. Empty
-/// when DirectWrite or GDI fails, and on other systems.
+/// included, which DirectWrite's system font collection doesn't always hold. The files of installed fonts come from
+/// DirectWrite's font set, and GDI is asked only for the other fonts. When several installed files have the same font
+/// name, all of them are listed. The files GDI gave for a font are remembered while it stays listed and they exist;
+/// with `refresh` GDI is asked for them anew. Empty when DirectWrite or GDI fails, and on other systems.
 pub fn gdi_font_files(refresh: bool) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -67,6 +68,23 @@ pub fn gdi_font_files(refresh: bool) -> Vec<PathBuf> {
     {
         let _ = refresh;
         Vec::new()
+    }
+}
+
+/// The local files of the fonts in DirectWrite's system font collection, sorted and without repeats: the fonts
+/// installed for all users and for this user. It makes no font face and opens no font file. With `check` DirectWrite
+/// first looks for fonts added or removed since its last look, and the list then has no font that is loaded for the
+/// session only, as font services load theirs. Without `check` it can have such fonts, a moment after they are loaded.
+/// [`gdi_font_files`] always lists them. `None` when DirectWrite gives no such list, as before Windows 10, and on other systems.
+pub fn directwrite_font_files(check: bool) -> Option<Vec<PathBuf>> {
+    #[cfg(windows)]
+    {
+        directwrite::font_files(check)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = check;
+        None
     }
 }
 
@@ -81,7 +99,11 @@ pub fn change_time(path: &Path) -> Option<i64> {
 #[cfg(windows)]
 mod changes;
 #[cfg(windows)]
+mod directwrite;
+#[cfg(windows)]
 mod gdi;
+#[cfg(any(windows, test))]
+mod listed;
 
 #[cfg(windows)]
 pub use changes::{FontChanges, watch_font_changes};
