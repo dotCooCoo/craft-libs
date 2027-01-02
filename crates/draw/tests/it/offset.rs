@@ -133,6 +133,23 @@ fn an_offset_handle_drag_along_its_normal_is_one_gesture_and_escape_restores() {
     assert!(host.events.contains(&EditKind::Cancel));
 }
 
+/// Arrows that bring a handle back to the value the frame found are no edit, and an arrow alone is one.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_leave_an_offset_handle() {
+    let (mut fixture, host) = rig(1.0, 10.0, false);
+    let at = fixture.by_label("Feather").expect("handle").center();
+    fixture.click_at(at).settle();
+    host.borrow_mut().events.clear();
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let tap = |key| [press(key, Modifiers::NONE), release(key, Modifiers::NONE)];
+    fixture.frame([Key::ArrowUp, Key::ArrowDown].into_iter().flat_map(tap).collect()).settle();
+    assert_eq!(host.borrow().handles[0].value, 20.0);
+    assert!(host.borrow().events.is_empty(), "{:?}", host.borrow().events);
+    fixture.frame(tap(Key::ArrowUp).to_vec()).settle();
+    assert!(host.borrow().handles[0].value > 20.0);
+    assert_eq!(host.borrow().events, [EditKind::Set]);
+}
+
 #[trial]
 fn the_offset_contour_lies_outside_for_either_winding() {
     for reversed in [false, true] {

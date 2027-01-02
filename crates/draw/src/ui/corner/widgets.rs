@@ -228,22 +228,19 @@ impl CornerWidgets<'_> {
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, widgets: &[Widget]) {
         let Some(at) = cx.active_part().filter(|part| part.key == WIDGET).and_then(|part| part.index) else { return };
         let Some(widget) = widgets.get(at as usize) else { return };
-        let before = cx.value().cloned().unwrap_or_default();
+        let targets = cx.value().cloned().unwrap_or_default();
         let (mut radius, mut nudged) = (widget.radius, None);
         while let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-            let targets = nudged.as_ref().unwrap_or(&before);
             // Up and right grow the radius; the screen's y axis points down.
             // A second arrow starts from the radius the corner took, which its cap may have kept below the step.
-            radius = (radius.min(geometry::cap_of(targets, widget.corner)) + f64::from(direction.x - direction.y) * step).max(0.0);
-            // Each arrow changes the corners that its own Alt says.
-            let edit = geometry::drag_edit(targets, widget.corner, radius, mods.alt);
-            nudged = Some(geometry::apply(targets, &edit));
+            radius = (radius.min(geometry::cap_of(&targets, widget.corner)) + f64::from(direction.x - direction.y) * step).max(0.0);
+            nudged = Some(mods.alt);
         }
-        if let Some(next) = nudged {
-            let edit = geometry::edit_between(&before, &next);
+        if let Some(one_corner) = nudged {
+            let edit = geometry::drag_edit(&targets, widget.corner, radius, one_corner);
             if !edit.targets.is_empty() {
-                cx.set(next);
+                cx.set(geometry::apply(&targets, &edit));
                 self.report.change = Some(edit);
             }
         }

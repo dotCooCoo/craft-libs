@@ -1,9 +1,15 @@
 //! The Connector tool, its handles and its bar. The view maps one document unit to one screen point.
 
-use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{Point, Rect};
-use craft_draw::ui::connector::{ConnectionTarget, ConnectorTool};
-use craft_ui::testing::{ToolFixture, trial};
+use craft_behavior::{CanvasView, PartKey};
+use craft_draw::geometry::connector::{ConnectionSide, Routing};
+use craft_draw::ui::connector::{ConnectionTarget, ConnectorEnd, ConnectorHandles, ConnectorItem, ConnectorTool};
+use craft_ui::canvas::Canvas;
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::testing::{Fixture, ToolFixture, trial};
+use egui::{Id, Key, Modifiers};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 const A: Rect = Rect::new(20.0, 100.0, 100.0, 200.0);
 
@@ -30,4 +36,36 @@ fn tool(targets: Vec<ConnectionTarget>) -> ConnectorTool {
 #[trial]
 fn the_connector_tool_owes_the_canvas_what_every_tool_owes() {
     ToolFixture::with_view("Connector", tool(boxes()), room_view, |_, _| {}).check();
+}
+
+/// Arrows that bring an end back to the object it is attached to are no edit and report nothing, and an arrow alone is one
+/// edit.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_leave_an_end_attached() {
+    let glued = |target| ConnectorEnd::glued(target, ConnectionSide::Auto);
+    let item = Rc::new(RefCell::new(ConnectorItem::new(9, glued(1), glued(2), Routing::Straight)));
+    let (id, reports) = (Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new((0, 0))));
+    let (shown, owner, count) = (Rc::clone(&item), Rc::clone(&id), Rc::clone(&reports));
+    let targets = boxes();
+    let mut fixture = Fixture::new(move |ui| {
+        let view = room_view(ui.available_rect_before_wrap());
+        let mut item = shown.borrow_mut();
+        let canvas = Canvas::new("Document")
+            .view(view)
+            .show(ui, |ui, body| ConnectorHandles::new("Connector", Bind::bound(&mut *item), &targets).show_at(ui, body.rect));
+        let Some(out) = canvas.inner else { return };
+        owner.set(out.edit.response.id);
+        let (edits, events) = count.get();
+        count.set((edits + out.edit.events.len(), events + usize::from(out.event.is_some())));
+    });
+    fixture.settle();
+    let end = fixture.part_rect(id.get(), PartKey::new("end").at(1)).expect("the finish end").center();
+    fixture.click_at(end).settle();
+    reports.set((0, 0));
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let tap = |key| [press(key, Modifiers::NONE), release(key, Modifiers::NONE)];
+    fixture.frame([Key::ArrowRight, Key::ArrowLeft].into_iter().flat_map(tap).collect()).settle();
+    assert_eq!((item.borrow().to, reports.get()), (glued(2), (0, 0)));
+    fixture.frame(tap(Key::ArrowRight).to_vec()).settle();
+    assert_eq!((item.borrow().to, reports.get()), (glued(3), (1, 1)));
 }

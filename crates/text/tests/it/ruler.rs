@@ -15,7 +15,7 @@ use craft_ui::popover::Popover;
 use craft_ui::primitives::RulerFace;
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::env::with_env;
-use craft_ui::testing::focus::key_release;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on, key_release};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -53,11 +53,23 @@ fn the_ruler_is_one_tab_stop_whose_page_keys_pick_and_arrows_move() {
     assert_ne!(*values.borrow(), before_move, "Right moves the focused marker");
     assert_eq!(focused(&fixture, &labels), Some("Hanging Indent"), "Right keeps the focus on the marker");
     // Each arrow of a frame stops at the column's edge: two to the left of the edge and one to the right are one step.
-    let one_step = values.replace(before_move);
+    let one_step = values.replace(before_move.clone());
     fixture.idle(2);
     let taps = [Key::ArrowLeft, Key::ArrowLeft, Key::ArrowRight].into_iter();
     fixture.frame(taps.flat_map(|key| [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)]).collect()).idle(2);
     assert_eq!(*values.borrow(), one_step, "the arrows of one frame move the marker as arrows of separate frames do");
+    // A step that assistive technology asks for behind an arrow starts where the arrow left the marker.
+    values.replace(before_move.clone());
+    fixture.idle(2);
+    let marker = fixture.by_label("Hanging Indent").expect("the focused marker");
+    let (right, mods) = (Key::ArrowRight, Modifiers::NONE);
+    fixture.frame(vec![key_press(right, mods), access_request_on(AccessActionKind::Decrement, &marker), key_release(right, mods)]).idle(2);
+    assert_eq!(*values.borrow(), before_move, "Right and Decrement in one frame bring the marker back to the edge");
+    fixture.frame(vec![access_request_on(AccessActionKind::Increment, &marker), key_press(Key::ArrowLeft, mods), key_release(Key::ArrowLeft, mods)]);
+    fixture.idle(2);
+    assert_eq!(*values.borrow(), before_move, "so do Increment and Left");
+    fixture.frame(vec![access_request_on(AccessActionKind::Increment, &marker)]).idle(2);
+    assert_eq!(*values.borrow(), one_step, "Increment alone moves the marker as Right does");
     fixture.key(Key::Tab, Modifiers::NONE).idle(2);
     assert_eq!(focused(&fixture, &labels), Some("After"), "Tab leaves the ruler: its markers and stops are one stop");
 }

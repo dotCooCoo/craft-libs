@@ -2662,6 +2662,40 @@ fn arrow_keys_nudge_the_selected_anchors_and_shift_nudges_farther() {
     }
 }
 
+// The arrows of one frame move a smooth knot's handle as arrows of separate frames do, here onto its anchor: the first
+// one turns the other handle, and the second leaves that handle where it is. The one reported edit gives the same path.
+#[trial]
+fn arrows_of_one_frame_turn_the_opposite_handle_as_arrows_of_separate_frames_do() {
+    let knots = vec![Knot::corner(p(60.0, 60.0)), Knot::smooth(p(160.0, 160.0), p(170.0, 170.0)), Knot::corner(p(260.0, 60.0))];
+    let path = EditPath::new(1, vec![EditSubpath::new(knots, false)]);
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let tap = |key| [press(key, egui::Modifiers::SHIFT), release(key, egui::Modifiers::SHIFT)];
+    let (left, up) = (egui::Key::ArrowLeft, egui::Key::ArrowUp);
+    let after = |frames: Vec<Vec<egui::Event>>| {
+        let mut h = harness(vec![path.clone()]);
+        h.update(|st| st.selection = sel(1, &[(0, 1)]));
+        let handle = h.screen(p(170.0, 170.0));
+        h.fixture.click_at(handle).settle();
+        h.update(|st| st.changes.clear());
+        for events in frames {
+            h.fixture.frame(events).settle();
+        }
+        let st = h.state.borrow();
+        (st.paths[0].clone(), st.changes.clone())
+    };
+    let (apart, changes) = after(vec![tap(left).to_vec(), tap(up).to_vec()]);
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    let (together, changes) = after(vec![[tap(left), tap(up)].concat()]);
+    let (start, apart, knot) = (path.subpaths[0].knots[1], apart.subpaths[0].knots[1], together.subpaths[0].knots[1]);
+    assert!(near(apart.out_ctrl, apart.anchor) && !near(apart.in_ctrl, start.in_ctrl), "{apart:?}");
+    assert!(near(knot.in_ctrl, apart.in_ctrl) && near(knot.out_ctrl, apart.out_ctrl), "{knot:?} instead of {apart:?}");
+
+    let [change] = &changes[..] else { panic!("the arrows of one frame are one edit: {changes:?}") };
+    let mut replayed = path.clone();
+    assert!(change.apply(&mut replayed));
+    assert_eq!(replayed, together);
+}
+
 // Escape on a focused anchor leaves the anchor selection and the targeted path under Direct, Convert and Curvature; it
 // goes on to the window. A key still reaches the overlay afterwards.
 #[trial]
