@@ -118,10 +118,14 @@ fn arrows_that_cancel_out_in_one_frame_turn_no_compass() {
     });
     fixture.settle().click_at(RIM.center() + vec2(40.0, 0.0)).settle();
     edits.set(0);
-    fixture.frame(taps([Key::ArrowRight, Key::ArrowLeft])).settle();
-    assert_eq!((*turn.borrow(), edits.get()), (40.0, 0));
+    // One degree on and one back from 0.1 gives another number than 0.1.
+    for angle in [40.0, 0.1] {
+        *turn.borrow_mut() = angle;
+        fixture.settle().frame(taps([Key::ArrowRight, Key::ArrowLeft])).settle();
+        assert_eq!((*turn.borrow(), edits.get()), (angle, 0));
+    }
     fixture.frame(taps([Key::ArrowRight])).settle();
-    assert_ne!(*turn.borrow(), 40.0);
+    assert_ne!(*turn.borrow(), 0.1);
     assert_eq!(edits.get(), 1);
 }
 

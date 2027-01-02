@@ -340,7 +340,8 @@ impl Component for RotateView<'_> {
                 let sign = if direction.x > 0.0 || direction.y < 0.0 { 1.0 } else { -1.0 };
                 turned = Some(normalized_angle(turned.unwrap_or(shown) + sign * step * if flip { -1.0 } else { 1.0 }));
             }
-            if let Some(next) = turned.filter(|next| *next != shown) {
+            // Steps that cancel out can leave the angle a rounding error away from where it was.
+            if let Some(next) = turned.filter(|next| (*next - shown).abs() > 1e-9) {
                 cx.set(next);
             }
         }

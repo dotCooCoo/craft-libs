@@ -1754,7 +1754,12 @@ impl<'a> TransformBox<'a> {
                 next = Some(self.nudged(next.as_ref().unwrap_or(shown), part, doc * (step / length)));
             }
         }
-        if let Some(next) = next.filter(|next| next != shown) {
+        // Steps that cancel out can leave a point a rounding error away from where it was.
+        let shifted = |next: &BoxState| {
+            let corners = next.quad.iter().zip(&shown.quad);
+            corners.chain([(&next.pivot, &shown.pivot)]).any(|(after, before)| after.distance(*before) > 1e-9)
+        };
+        if let Some(next) = next.filter(shifted) {
             cx.set(next);
         }
         if self.session_commit && cx.intents().take(Intent::Submit) {

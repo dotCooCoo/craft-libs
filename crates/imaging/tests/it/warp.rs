@@ -1246,6 +1246,9 @@ fn the_bend_handle_follows_the_pointer_along_its_axis() {
     assert_eq!(h.count(Seen::Set), 2);
     h.fixture.frame(there_and_back(Key::ArrowUp, Key::ArrowDown));
     assert_eq!((h.bend(), h.count(Seen::Set)), (41.0, 2), "arrows that cancel out in one frame are no edit");
+    *h.bend.borrow_mut() = 63.4;
+    h.fixture.settle().frame(there_and_back(Key::ArrowUp, Key::ArrowDown));
+    assert_eq!((h.bend(), h.count(Seen::Set)), (63.4, 2), "a step on and back from 63.4 gives another number");
 }
 
 // -- the thin guide lines inside the cells (photocraft #12501) --

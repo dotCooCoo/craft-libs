@@ -568,7 +568,7 @@ impl<'a> WarpGrid<'a> {
         let (mut moved, mut total, mut steps) = (None, craft_behavior::kurbo::Vec2::ZERO, Vec::new());
         while let Some((direction, mods)) = cx.intents().take_nudge() {
             let by = space.view.unmap_vec(direction) * if mods.shift { NUDGE_FAR } else { NUDGE };
-            if by == craft_behavior::kurbo::Vec2::ZERO {
+            if dragging || by == craft_behavior::kurbo::Vec2::ZERO {
                 continue;
             }
             let group = &cx.memory::<Slot>().selected_anchors;
@@ -581,7 +581,12 @@ impl<'a> WarpGrid<'a> {
                 steps.push(WarpEdit::Point { index, by });
             }
         }
-        if let Some(moved) = moved.filter(|moved| !dragging && moved != mesh) {
+        // Steps that cancel out can leave a point a rounding error away from where it was.
+        let shifted = |moved: &WarpMesh| {
+            let mut points = moved.points.iter().zip(&mesh.points);
+            moved.us != mesh.us || moved.vs != mesh.vs || points.any(|(after, before)| after.distance(*before) > 1e-9)
+        };
+        if let Some(moved) = moved.filter(shifted) {
             cx.set(moved);
             self.report.edits.append(&mut steps);
             self.report.edit = Some(WarpEdit::Point { index, by: total });

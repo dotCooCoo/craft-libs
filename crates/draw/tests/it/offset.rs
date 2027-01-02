@@ -142,11 +142,15 @@ fn arrows_that_cancel_out_in_one_frame_leave_an_offset_handle() {
     host.borrow_mut().events.clear();
     let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
     let tap = |key| [press(key, Modifiers::NONE), release(key, Modifiers::NONE)];
-    fixture.frame([Key::ArrowUp, Key::ArrowDown].into_iter().flat_map(tap).collect()).settle();
-    assert_eq!(host.borrow().handles[0].value, 20.0);
-    assert!(host.borrow().events.is_empty(), "{:?}", host.borrow().events);
+    // One step up and one down from 0.1 gives another number than 0.1.
+    for value in [20.0, 0.1] {
+        host.borrow_mut().handles[0].value = value;
+        fixture.settle().frame([Key::ArrowUp, Key::ArrowDown].into_iter().flat_map(tap).collect()).settle();
+        assert_eq!(host.borrow().handles[0].value, value);
+        assert!(host.borrow().events.is_empty(), "{:?}", host.borrow().events);
+    }
     fixture.frame(tap(Key::ArrowUp).to_vec()).settle();
-    assert!(host.borrow().handles[0].value > 20.0);
+    assert!(host.borrow().handles[0].value > 0.5);
     assert_eq!(host.borrow().events, [EditKind::Set]);
 }
 

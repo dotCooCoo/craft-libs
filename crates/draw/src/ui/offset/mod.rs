@@ -291,7 +291,8 @@ impl Component for OffsetHandles<'_> {
                     target.value = target.min.map_or(value, |min| value.max(min));
                 }
             }
-            if let Some(next) = next.filter(|next| next[at].value != shown[at].value) {
+            // Steps that cancel out can leave the value a rounding error away from where it was.
+            if let Some(next) = next.filter(|next| (next[at].value - shown[at].value).abs() > 1e-9) {
                 cx.set(next);
             }
         }

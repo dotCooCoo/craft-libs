@@ -266,11 +266,12 @@ fn alt_held_over_a_pin_shows_the_not_allowed_cursor_its_press_deletes() {
     assert_eq!(cursor(&h), Some(Cursor::System(CursorIcon::Move)));
 }
 
-/// Arrows that bring the pins back to where the frame found them are no edit, and an arrow alone is one.
+/// Arrows that bring the pins back to where the frame found them are no edit, and an arrow alone is one. A step on and
+/// back from 127.7 gives another number than 127.7.
 #[trial]
 fn arrows_that_cancel_out_in_one_frame_move_no_pin() {
-    let mut h = harness(vec![pin(200.0, 150.0)], vec![0]);
-    let at = h.at(200.0, 150.0);
+    let mut h = harness(vec![pin(127.7, 150.0)], vec![0]);
+    let at = h.at(127.7, 150.0);
     h.fixture.click_at(at).settle();
     h.state.borrow_mut().seen.clear();
     let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);

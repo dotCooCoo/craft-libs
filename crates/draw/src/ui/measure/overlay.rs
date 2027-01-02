@@ -324,7 +324,9 @@ impl Component for RulerOverlay<'_> {
                 nudged = Some(moved(now, part, at + by, false));
             }
         }
-        if let Some(next) = nudged.filter(|next| *next != line) {
+        // Steps that cancel out can leave the point a rounding error away from where it was.
+        let shifted = |next: &RulerLine| focused.and_then(|part| Some(next.point(part)?.distance(line.point(part)?))).is_some_and(|by| by > 1e-9);
+        if let Some(next) = nudged.filter(shifted) {
             cx.set(Some(next));
         }
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));
