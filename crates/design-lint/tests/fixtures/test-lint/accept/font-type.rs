@@ -243,6 +243,20 @@ impl KeptAgain {
     pub fn by_two_aliases(font: &skrifa::FontRef) {}
 }
 
+// The alias is public on one system and leads to another type there.
+mod systems {
+    pub struct Unix;
+    pub struct Windows;
+
+    impl Windows {
+        pub fn of_a_system(font: &skrifa::FontRef) {}
+    }
+}
+#[cfg(unix)]
+pub type Platform = systems::Unix;
+#[cfg(windows)]
+type Platform = systems::Windows;
+
 // Two aliases that lead to each other.
 type Here = There;
 type There = Here;
