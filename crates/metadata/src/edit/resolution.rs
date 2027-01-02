@@ -215,7 +215,8 @@ pub fn exif_resolution(exif: &[u8]) -> Option<(f32, f32)> {
 ///
 /// The value of another tag can also lie inside IFD0's table. When an edit of the table would change
 /// it, the table stays and the block gets a new IFD0, without the three resolution tags if there is
-/// no well-formed XResolution. `exif` is returned as it is when a new IFD0 is not possible either.
+/// no room for them or no well-formed XResolution. Only the header's offset of IFD0 changes then.
+/// `exif` is returned as it is when the new IFD0 would be past the 4 GiB that a classic offset reaches.
 pub fn exif_with_resolution(exif: &[u8], ppi: (f32, f32)) -> Cow<'_, [u8]> {
     exif_with_resolution_inner(exif, ppi, Add::Partner).unwrap_or(Cow::Borrowed(exif))
 }
@@ -316,23 +317,22 @@ fn resolution_in_place(body: &[u8], ifd: &Ifd0, ppi: (f32, f32), drop_xy: bool) 
     }
     let table = Tiff { order, big: ifd.big, body }.table(ifd.start(), ifd.count);
     let (old, new) = (body.get(table.clone())?, out.get(table.clone())?);
-    let differs = |(a, b): (&u8, &u8)| a != b;
-    if let Some(first) = old.iter().zip(new).position(differs)
-        && let Some(last) = old.iter().zip(new).rposition(differs)
-        && changes_kept_value(body, ifd, &removed, &(table.start + first..table.start + last + 1))
-    {
-        return None;
+    if old == new {
+        return Some(out);
     }
-    Some(out)
-}
-
-/// Whether `range` covers part of an out-of-line value of an IFD0 entry, or of IFD0's Exif, GPS or
-/// Interoperability IFD. The values of the IFD0 entries at the offsets `dropped` do not count. The
-/// answer is also `true` past [`MAX_OVERLAP_ENTRIES`] checks.
-fn changes_kept_value(body: &[u8], ifd: &Ifd0, dropped: &[usize], range: &Range<usize>) -> bool {
-    let kept = without_values(body, dropped);
+    // How many bytes of the table change before each position, so that a range is checked in two reads.
+    let mut total = 0usize;
+    let mut changed_before = vec![0];
+    changed_before.extend(old.iter().zip(new).map(|(a, b)| {
+        total += usize::from(a != b);
+        total
+    }));
+    let before = |at: usize| changed_before.get(at.clamp(table.start, table.end) - table.start);
+    let changes = |value: &Range<usize>| before(value.start) != before(value.end);
+    let kept = without_values(body, &removed);
     let mut budget = MAX_OVERLAP_ENTRIES;
-    overlaps_ifd0_data(Tiff { order: ifd.order, big: ifd.big, body: &kept }, ifd.start(), ifd.count, range, &mut budget)
+    let conflict = overlaps_ifd0_data(Tiff { order, big: ifd.big, body: &kept }, ifd.start(), ifd.count, &changes, &mut budget);
+    (!conflict).then_some(out)
 }
 
 /// `body` with type 0 in the entries at the offsets `entries`, so that they have no value of their
@@ -384,20 +384,17 @@ fn values_are_shared(body: &[u8], ifd: &Ifd0, ppi: (f32, f32)) -> bool {
     let others = without_values(body, &ifd.entries());
     let tiff = Tiff { order: ifd.order, big: ifd.big, body: &others };
     let mut budget = MAX_OVERLAP_ENTRIES;
-    values.iter().any(|&(at, _)| at < 8 || overlaps_ifd0(tiff, ifd.start(), ifd.count, &(at..at.saturating_add(8)), &mut budget))
+    values.iter().any(|&(at, _)| {
+        let value = at..at.saturating_add(8);
+        at < 8 || overlaps_ifd0(tiff, ifd.start(), ifd.count, &|other| ranges_meet(other, &value), &mut budget)
+    })
 }
 
 /// Append a replacement IFD0 with fresh resolution tags for `ppi`, or with none of the three when
 /// `ppi` is `None`. Every other entry keeps its original bytes and offsets, since the TIFF block's
-/// existing data remains where it was. `None` when the new IFD0 has no room or when the value of
-/// another entry covers the header's offset of IFD0.
+/// existing data remains where it was. `None` when the new IFD0 has no room.
 fn append_resolution_ifd(body: &[u8], ifd: &Ifd0, ppi: Option<(f32, f32)>) -> Option<Vec<u8>> {
     let (count_bytes, next_bytes, alignment) = if ifd.big { (8usize, 8usize, 8usize) } else { (2usize, 4usize, 2usize) };
-    // The header's offset of IFD0 is at byte 4 and 4 bytes wide; in BigTIFF it is at byte 8 and 8 bytes wide.
-    let offset_at: usize = if ifd.big { 8 } else { 4 };
-    if changes_kept_value(body, ifd, &ifd.entries(), &(offset_at..offset_at * 2)) {
-        return None;
-    }
     let mut entries = Vec::with_capacity(ifd.count.saturating_add(3));
     for index in 0..ifd.count {
         let entry = ifd.first.checked_add(index.checked_mul(ifd.entry_bytes)?)?;
@@ -456,6 +453,7 @@ fn append_resolution_ifd(body: &[u8], ifd: &Ifd0, ppi: Option<(f32, f32)>) -> Op
         out.extend_from_slice(&values);
     }
 
+    let offset_at: usize = if ifd.big { 8 } else { 4 };
     if ifd.big {
         out.get_mut(offset_at..offset_at.checked_add(8)?)?.copy_from_slice(&put_u64(ifd.order, new_ifd as u64));
     } else {
@@ -727,7 +725,8 @@ fn exif_without_thumbnail(exif: &[u8]) -> Option<Vec<u8>> {
     let thumb = (!big_tiff).then(|| thumbnail_range(order, body, next - prefix)).flatten().filter(|&(off, len)| {
         let mut budget = MAX_OVERLAP_ENTRIES;
         let tiff = Tiff { order, big: false, body };
-        off >= 8 && !overlaps_ifd0(tiff, first - 2, count, &(off..off.saturating_add(len)), &mut budget)
+        let jpeg = off..off.saturating_add(len);
+        off >= 8 && !overlaps_ifd0(tiff, first - 2, count, &|other| ranges_meet(other, &jpeg), &mut budget)
     });
     let mut out = exif.to_vec();
     out.get_mut(next..next + width)?.fill(0);
@@ -900,29 +899,32 @@ fn ranges_meet(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
-/// Whether `range` covers part of IFD0 (`ifd0` is its entry count's offset) or of its Exif / GPS
+/// Whether a range of the block covers one of the bytes that an overlap check looks for.
+type Hits<'a> = &'a dyn Fn(&Range<usize>) -> bool;
+
+/// Whether `hits` is true for part of IFD0 (`ifd0` is its entry count's offset) or of its Exif / GPS
 /// sub-IFDs. Each entry examined is charged to `budget`, which starts at [`MAX_OVERLAP_ENTRIES`];
-/// when it runs out the answer is `true`, so the range's bytes stay.
-fn overlaps_ifd0(tiff: Tiff<'_>, ifd0: usize, count: usize, range: &Range<usize>, budget: &mut usize) -> bool {
-    ranges_meet(&tiff.table(ifd0, count), range) || overlaps_ifd0_data(tiff, ifd0, count, range, budget)
+/// when it runs out the answer is `true`, so the bytes that `hits` looks for stay.
+fn overlaps_ifd0(tiff: Tiff<'_>, ifd0: usize, count: usize, hits: Hits<'_>, budget: &mut usize) -> bool {
+    hits(&tiff.table(ifd0, count)) || overlaps_ifd0_data(tiff, ifd0, count, hits, budget)
 }
 
 /// [`overlaps_ifd0`] without IFD0's own table.
-fn overlaps_ifd0_data(tiff: Tiff<'_>, ifd0: usize, count: usize, range: &Range<usize>, budget: &mut usize) -> bool {
-    overlaps_values(tiff, ifd0, count, range, budget)
+fn overlaps_ifd0_data(tiff: Tiff<'_>, ifd0: usize, count: usize, hits: Hits<'_>, budget: &mut usize) -> bool {
+    overlaps_values(tiff, ifd0, count, hits, budget)
         || (0..count).any(|i| {
             let e = tiff.entry(ifd0, i);
             // A pointer (tag 0x8769 ExifIFD, 0x8825 GPSIFD) to a sub-IFD, whose own count says its size.
             matches!(tiff.order.u16(tiff.body, e), Some(0x8769 | 0x8825))
-                && tiff.pointer(e).is_some_and(|sub| overlaps_sub_ifd(tiff, sub, range, budget))
+                && tiff.pointer(e).is_some_and(|sub| overlaps_sub_ifd(tiff, sub, hits, budget))
         })
 }
 
 /// [`overlaps_ifd`] for the Exif / GPS sub-IFD at `sub`, and for the Interoperability IFD (tag
 /// 0xA005) it points to, which `jpeg.fill(0)` would otherwise erase from under its pointer.
-fn overlaps_sub_ifd(tiff: Tiff<'_>, sub: usize, range: &Range<usize>, budget: &mut usize) -> bool {
+fn overlaps_sub_ifd(tiff: Tiff<'_>, sub: usize, hits: Hits<'_>, budget: &mut usize) -> bool {
     let Some(n) = tiff.count(sub) else { return false };
-    if overlaps_ifd(tiff, sub, n, range, budget) {
+    if overlaps_ifd(tiff, sub, n, hits, budget) {
         return true;
     }
     (0..n).any(|i| {
@@ -930,23 +932,23 @@ fn overlaps_sub_ifd(tiff: Tiff<'_>, sub: usize, range: &Range<usize>, budget: &m
         *budget = left;
         let e = tiff.entry(sub, i);
         matches!(tiff.order.u16(tiff.body, e), Some(0xA005))
-            && tiff.pointer(e).is_some_and(|interop| tiff.count(interop).is_some_and(|m| overlaps_ifd(tiff, interop, m, range, budget)))
+            && tiff.pointer(e).is_some_and(|interop| tiff.count(interop).is_some_and(|m| overlaps_ifd(tiff, interop, m, hits, budget)))
     })
 }
 
-/// Whether `range` covers the table of the IFD at `ifd` (its entry count's offset) with the
-/// next-IFD pointer, or an out-of-line value of one of its entries (see [`overlaps_values`]).
-fn overlaps_ifd(tiff: Tiff<'_>, ifd: usize, count: usize, range: &Range<usize>, budget: &mut usize) -> bool {
-    ranges_meet(&tiff.table(ifd, count), range) || overlaps_values(tiff, ifd, count, range, budget)
+/// Whether `hits` is true for the table of the IFD at `ifd` (its entry count's offset) with the
+/// next-IFD pointer, or for an out-of-line value of one of its entries (see [`overlaps_values`]).
+fn overlaps_ifd(tiff: Tiff<'_>, ifd: usize, count: usize, hits: Hits<'_>, budget: &mut usize) -> bool {
+    hits(&tiff.table(ifd, count)) || overlaps_values(tiff, ifd, count, hits, budget)
 }
 
-/// Whether `range` covers part of an out-of-line value of an entry of the IFD at `ifd`. Each entry
+/// Whether `hits` is true for an out-of-line value of an entry of the IFD at `ifd`. Each entry
 /// examined is charged to `budget`; when it runs out the answer is `true`.
-fn overlaps_values(tiff: Tiff<'_>, ifd: usize, count: usize, range: &Range<usize>, budget: &mut usize) -> bool {
+fn overlaps_values(tiff: Tiff<'_>, ifd: usize, count: usize, hits: Hits<'_>, budget: &mut usize) -> bool {
     (0..count).any(|i| {
         let Some(left) = budget.checked_sub(1) else { return true };
         *budget = left;
-        tiff.value(tiff.entry(ifd, i)).is_some_and(|value| ranges_meet(&value, range))
+        tiff.value(tiff.entry(ifd, i)).is_some_and(|value| hits(&value))
     })
 }
 
