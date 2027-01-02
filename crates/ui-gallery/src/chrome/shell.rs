@@ -13,8 +13,8 @@ use craft_ui::docking::DockConfig;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::commands::{CommandInput, CommandStates};
 use craft_ui::runtime::env::WindowKey;
-use craft_ui::runtime::frame::{FrameInput, FrameOutput};
-use craft_ui::runtime::toast::{self, Toast};
+use craft_ui::runtime::frame::{FrameInput, FrameOutput, request_repaint_after};
+use craft_ui::runtime::toast::{self, Toast, ToastEnd, ToastId};
 use craft_ui::shell::AppShell;
 use craft_ui::shell::app::ShellApp;
 use craft_ui::shell::embed::CloseDecision;
@@ -27,8 +27,7 @@ use web_time::Instant;
 pub struct Gallery {
     viewer: Viewer,
     persisted: Persisted,
-    /// How many toasts each note was shown in.
-    noted: HashMap<String, usize>,
+    notices: Notices,
     /// The app-scope command states of the front component's stories, and that component: rebuilt only when another
     /// component comes to the front, so an idle frame keeps one revision.
     command_states: (Option<&'static str>, Tracked<CommandStates>),
@@ -43,24 +42,67 @@ impl Gallery {
     /// The viewer of `catalog` over `persisted`.
     pub fn new(catalog: Catalog, persisted: Persisted) -> Self {
         let viewer = Viewer::new(catalog, persisted.get());
-        Gallery { viewer, persisted, noted: HashMap::new(), command_states: (None, Tracked::default()) }
+        Gallery { viewer, persisted, notices: Notices::default(), command_states: (None, Tracked::default()) }
     }
+}
 
-    /// Shows what the settings have to say, once each, as toasts. A note that is in the list twice, as after two saves
-    /// that each reset a setting, is shown twice.
-    fn announce(&mut self, ctx: &egui::Context) {
-        let mut listed: HashMap<String, usize> = HashMap::new();
-        for note in self.persisted.notes() {
-            let listed = listed.entry(note.clone()).or_default();
-            *listed += 1;
-            let shown = self.noted.entry(note.clone()).or_default();
-            if *listed > *shown {
-                *shown = *listed;
-                toast::post(ctx, &WindowKey::main(), Toast::new(note));
+/// How often the gallery looks for room among the toasts while a note waits for it, in seconds.
+const WAITING_CHECK_SECONDS: f64 = 1.0;
+
+/// The toasts that tell what the settings have to say.
+#[derive(Default)]
+struct Notices {
+    /// How many toasts that were drawn each note had.
+    shown: HashMap<String, usize>,
+    /// The toasts that no pass has drawn yet, with their notes.
+    posted: Vec<(ToastId, String)>,
+    /// The number of notes, and of those not shown, when they last held a close.
+    held: Option<(usize, usize)>,
+}
+
+impl Notices {
+    /// Shows each of `notes` once as a toast, after the shell drew the queued toasts of this pass. A note that is in the
+    /// list twice, as after two saves that each reset a setting, is shown twice. Notes that find the queue full wait for
+    /// a card to leave, and a note whose toast was dropped before a pass drew it is posted again.
+    fn announce(&mut self, ctx: &egui::Context, notes: &[String]) {
+        let window = WindowKey::main();
+        let cards = toast::cards(ctx, &window);
+        for (id, note) in std::mem::take(&mut self.posted) {
+            let drawn = cards.iter().any(|card| card.id == id) || toast::end(ctx, id).is_some_and(|end| end != ToastEnd::Dropped);
+            if drawn {
+                *self.shown.entry(note).or_default() += 1;
             }
         }
-        // Every note is on screen now, so none of them holds a close.
-        self.persisted.take_untold();
+        let room = toast::MAX_CARDS.saturating_sub(cards.len());
+        let unshown = self.unshown(notes);
+        if unshown.len() > room {
+            // A card that expires asks for no pass of its own.
+            request_repaint_after(ctx, WAITING_CHECK_SECONDS);
+        }
+        for note in unshown.into_iter().take(room) {
+            self.posted.push((toast::post(ctx, &window, Toast::new(note.as_str())), note.clone()));
+        }
+    }
+
+    /// The entries of `notes` that no pass has drawn, in order.
+    fn unshown<'a>(&self, notes: &'a [String]) -> Vec<&'a String> {
+        let mut listed: HashMap<&str, usize> = HashMap::new();
+        let mut unshown = Vec::new();
+        for note in notes {
+            let listed = listed.entry(note).or_default();
+            *listed += 1;
+            if *listed > self.shown.get(note).copied().unwrap_or_default() {
+                unshown.push(note);
+            }
+        }
+        unshown
+    }
+
+    /// Whether `notes` keep the window open: some are not shown, and a note was added or shown since they last did.
+    fn hold_close(&mut self, notes: &[String]) -> bool {
+        let unshown = self.unshown(notes).len();
+        let now = Some((notes.len(), unshown));
+        unshown > 0 && std::mem::replace(&mut self.held, now) != now
     }
 }
 
@@ -170,11 +212,11 @@ impl ShellApp for Gallery {
     }
 
     fn close_requested(&mut self) -> CloseDecision {
-        // A window that closes cannot show a note, so it stays open once for the notes that no pass has shown. They can
-        // come from this save, from a tick just before it or from opening the settings. A hidden window runs no pass, so
-        // the next close goes through even if the notes are still not shown.
+        // A window that closes cannot show a note, so it stays open for the notes that no pass has shown. They can come
+        // from this save, from a tick just before it or from opening the settings. A hidden window runs no pass, so a
+        // close goes through if no note was added or shown since the last one.
         self.persisted.save();
-        if self.persisted.take_untold() {
+        if self.notices.hold_close(self.persisted.lasting_notes()) {
             if let Some(settings) = self.persisted.take_merged_change() {
                 self.viewer.restore(&settings);
             }
@@ -190,7 +232,7 @@ impl ShellApp for Gallery {
             .body_label("Gallery")
             .body(body)
             .show(ui, &mut self.viewer);
-        self.announce(ui.ctx());
+        self.notices.announce(ui.ctx(), &self.persisted.notes());
         // The controls change the viewer only on input. Commands are staged in `output`.
         let edited = ui.ctx().input(|input| input.events.iter().any(is_edit));
         if edited && self.persisted.set(GallerySettings::of(&self.viewer)) {

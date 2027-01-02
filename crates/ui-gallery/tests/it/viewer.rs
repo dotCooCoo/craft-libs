@@ -215,6 +215,73 @@ fn each_reset_of_a_setting_shows_its_own_toast() {
     assert_eq!(messages, [RESET_NOTE, RESET_NOTE]);
 }
 
+/// A note that finds no room among the toasts, or whose toast is dropped before a pass draws it, is shown as soon as
+/// cards leave, and the gallery stays open for it until then.
+#[trial]
+fn a_note_without_room_for_its_toast_is_shown_later_and_holds_the_close() {
+    use craft_settings::{Location, OpenOptions, SettingsStore, testing::MemoryFiles};
+    use craft_ui::runtime::{env::WindowKey, toast};
+    use craft_ui::shell::{app::ShellApp as _, embed::CloseDecision};
+    use craft_ui::testing::Fixture;
+    use craft_ui_gallery::chrome::{Gallery, Persisted};
+    use craft_ui_gallery::viewer::GallerySettings;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    type Texts = &'static [&'static str];
+
+    // The settings that saves reset, the toasts that the app posts right after the gallery's first pass, the cards drawn
+    // first, and the cards after those leave.
+    let cases: [(Texts, Texts, Texts, Texts); 2] = [
+        (
+            &["theme = 7", "theme = 7\nmode = 7", "theme = 7\nmode = 7\nset = 7", RESET_FOUR],
+            &[],
+            &[RESET_NOTE, "2 settings were reset to their defaults", "3 settings were reset to their defaults"],
+            &["4 settings were reset to their defaults"],
+        ),
+        (&["theme = 7"], &["Saved", "Exported", "Copied"], &["Saved", "Exported", "Copied"], &[RESET_NOTE]),
+    ];
+    for (resets, others, first, later) in cases {
+        let files = Arc::new(MemoryFiles::new());
+        files.put_bytes("/m/config.toml", "schema_version = 2\n");
+        let options = OpenOptions::new(Location::Dir("/m".into())).files(files.clone());
+        let (store, report) = SettingsStore::<GallerySettings>::open_with(options);
+        let mut persisted = Persisted::new(store, &report);
+        for (at, reset) in resets.iter().enumerate() {
+            let mut settings = persisted.get().clone();
+            settings.filter = format!("button {at}");
+            assert!(persisted.set(settings), "{reset}");
+            files.put_bytes("/m/config.toml", format!("schema_version = 2\n{reset}\n"));
+            persisted.save();
+        }
+        assert_eq!(persisted.notes().len(), resets.len(), "{resets:?}");
+
+        let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::listing(Vec::new()), persisted)));
+        let (shown, mut waiting) = (Rc::clone(&gallery), others);
+        let mut fixture = Fixture::new(move |ui| {
+            shown.borrow_mut().ui(ui);
+            for other in std::mem::take(&mut waiting) {
+                toast::post(ui.ctx(), &WindowKey::main(), toast::Toast::new(*other));
+            }
+        });
+        let messages = |fixture: &Fixture| {
+            let cards = toast::cards(fixture.ctx(), &WindowKey::main());
+            cards.iter().map(|card| card.toast.message.as_str().to_owned()).collect::<Vec<_>>()
+        };
+        fixture.room(egui::Vec2::new(1400.0, 900.0)).settle();
+        assert_eq!(messages(&fixture), first);
+        assert_eq!(gallery.borrow_mut().close_requested(), CloseDecision::Hold, "{later:?} was not drawn yet");
+
+        fixture.advance(f64::from(toast::TIMEOUT) + 1.0).idle(4);
+        assert_eq!(messages(&fixture), later);
+        assert_eq!(gallery.borrow_mut().close_requested(), CloseDecision::Close, "{later:?} was drawn");
+    }
+}
+
+/// Four settings of the wrong type.
+const RESET_FOUR: &str = "theme = 7\nmode = 7\nset = 7\nmotion = 7";
+
 /// A crate with no registrations here was linked out, which in a release web build loses its stories.
 #[trial]
 fn every_linked_crate_registers() {
