@@ -125,7 +125,7 @@ pub struct DialogFields {
     /// ([`DialogFields::fill_default`]).
     #[serde(skip)]
     defaulted: BTreeSet<String>,
-    /// The keys that something set after their rows had filled in the defaults ([`DialogFields::is_default_replaced`]).
+    /// The keys that something set or removed after their rows had filled in the defaults ([`DialogFields::is_default_replaced`]).
     #[serde(skip)]
     replaced: BTreeSet<String>,
 }
@@ -171,15 +171,15 @@ impl DialogFields {
         self.defaulted.insert(key.to_owned());
     }
 
-    /// Notes that something sets `key`, when its value is the default that its row filled in.
+    /// Notes that something sets or removes `key`, when its value is the default that its row filled in.
     fn note_replaced(&mut self, key: &str) {
         if self.defaulted.remove(key) {
             self.replaced.insert(key.to_owned());
         }
     }
 
-    /// Whether something set `key` after its row had filled in the default, also to the same value. Values that are built
-    /// anew from their pairs note no such write.
+    /// Whether something set or removed `key` after its row had last filled in the default, also when the key holds the
+    /// same value again. Values that are built anew from their pairs note no such write.
     pub(super) fn is_default_replaced(&self, key: &str) -> bool {
         self.replaced.contains(key)
     }
@@ -194,7 +194,7 @@ impl DialogFields {
     pub fn set_mixed(&mut self, key: impl Into<String>) {
         let key = key.into();
         self.values.remove(&key);
-        self.defaulted.remove(&key);
+        self.note_replaced(&key);
         self.mixed.insert(key);
     }
 
@@ -217,7 +217,7 @@ impl DialogFields {
     /// Removes `key` and returns its value; the key is no longer marked mixed.
     pub fn remove(&mut self, key: &str) -> Option<FieldValue> {
         self.mixed.remove(key);
-        self.defaulted.remove(key);
+        self.note_replaced(key);
         self.values.remove(key)
     }
 
@@ -369,7 +369,9 @@ impl DialogFields {
             if self.values.get(key) != Some(value) {
                 self.values.insert(key.clone(), value.clone());
                 self.mixed.remove(key);
-                self.defaulted.remove(key);
+                if self.defaulted.remove(key) {
+                    self.replaced.insert(key.clone());
+                }
                 changed = true;
             }
         }

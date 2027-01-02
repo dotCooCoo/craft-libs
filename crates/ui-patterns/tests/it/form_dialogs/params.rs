@@ -4124,8 +4124,30 @@ fn escape_in_a_row_puts_back_a_value_that_its_change_rule_took_away() {
     };
     let set: fn(&mut DialogFields) = |fields| fields.set("linked", FieldValue::Number(2.0));
     let set_in_place: fn(&mut DialogFields) = |fields| *fields.get_mut("linked").expect("the default") = FieldValue::Number(2.0);
-    for (case, app, left) in [("nothing", nothing, 8.0), ("rebuild", rebuild, 8.0), ("set", set, 2.0), ("set in place", set_in_place, 2.0)] {
-        let start = DialogFields::from_pairs([("row", FieldValue::Number(3.0)), ("linked", FieldValue::Number(8.0))]);
+    let remove_and_set: fn(&mut DialogFields) = |fields| {
+        fields.remove("linked");
+        fields.set("linked", FieldValue::Number(2.0));
+    };
+    let mark_and_set: fn(&mut DialogFields) = |fields| {
+        fields.set_mixed("linked");
+        fields.set("linked", FieldValue::Number(2.0));
+    };
+    let reset_and_set: fn(&mut DialogFields) = |fields| {
+        assert!(fields.reset(), "the reset changes the values");
+        fields.set("linked", FieldValue::Number(2.0));
+    };
+    let cases = [
+        ("nothing", nothing, 8.0),
+        ("rebuild", rebuild, 8.0),
+        ("set", set, 2.0),
+        ("set in place", set_in_place, 2.0),
+        ("remove and set", remove_and_set, 2.0),
+        ("mark as mixed and set", mark_and_set, 2.0),
+        ("reset and set", reset_and_set, 2.0),
+    ];
+    for (case, app, left) in cases {
+        let mut start = DialogFields::from_pairs([("row", FieldValue::Number(3.0)), ("linked", FieldValue::Number(8.0))]);
+        start.snapshot();
         let values = Rc::new(RefCell::new(start));
         let params = vec![Param::number("row", "Row", 1.0, 1.0, 0).on_change(clear_linked), Param::number("linked", "Linked", 2.0, 1.0, 0)];
         let (mut fixture, _) = logged_rows(params, &values, false);
