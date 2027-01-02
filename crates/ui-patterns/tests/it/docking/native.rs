@@ -104,17 +104,41 @@ impl DockPanels<u32> for MoveProbe {
     }
 }
 
-/// Palette panels whose body reads the place of `window`, the float it shows in, in each pass of its window.
+/// Palette panels whose body reads the place of `window`, the float it shows in, in the first pass of its window. It
+/// then gives the window each of the places that `edits` makes of the one it read, and reads each back.
 struct PlaceReader {
     window: Floating<u32>,
-    places: Vec<Option<Placement>>,
+    edits: fn(Rect) -> [Rect; 3],
+    read: Option<Rect>,
+    /// Each place the body gave the window, and the place it read back.
+    edited: Vec<(Rect, Rect)>,
+}
+
+impl PlaceReader {
+    fn new(window: Floating<u32>, edits: fn(Rect) -> [Rect; 3]) -> Self {
+        Self { window, edits, read: None, edited: Vec::new() }
+    }
 }
 
 impl DockPanels<u32> for PlaceReader {
     fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        if self.window.panels().any(|shown| shown == panel) {
-            let ctx = ui.ctx();
-            self.places.push(native::native_place(ctx, &self.window, ctx.viewport_id()));
+        if self.read.is_some() || !self.window.panels().any(|shown| shown == panel) {
+            return;
+        }
+        let ctx = ui.ctx();
+        let place = |window: &Floating<u32>| native::native_place(ctx, window, ctx.viewport_id()).expect("the palette is known");
+        let rect = |place: &Placement| Rect::from_min_size(place.position().expect("the corner is known").into(), place.normal.size.into());
+        let read = place(&self.window);
+        let at = rect(&read);
+        self.read = Some(at);
+        for asked in (self.edits)(at) {
+            let mut next = read.clone();
+            next.normal.pos = asked.min.into();
+            next.position_px = Some([asked.min.x.round() as i32, asked.min.y.round() as i32]);
+            next.normal.size = asked.size().into();
+            let mut window = self.window.clone();
+            window.native = Some(next);
+            self.edited.push((asked, rect(&place(&window))));
         }
     }
 }
@@ -3288,7 +3312,8 @@ fn a_strip_at_the_right_that_expands_in_the_pass_of_an_os_restore_keeps_its_new_
 /// A collapsed native palette at the right of its rect expands to a width above its maximum, in the pass of an OS restore
 /// or while the OS still holds it. The window takes the maximum width at the right edge of its strip. A width the app
 /// gives it after it expanded keeps the left edge instead. Where the strip expanded before the restore, the panel's body
-/// reads that place in the pass of the restore, before the dock sends it.
+/// reads that place in the pass of the restore, before the dock sends it. A move or a width that the app then gives the
+/// window reads back as given, also a move to the left edge that the window would have without a maximum width.
 #[trial]
 fn a_strip_at_the_right_that_expands_past_the_maximum_width_keeps_its_right_edge() {
     let wide = Rect::from_min_size(FLOAT_AT.min, Vec2::new(PALETTE_MOST.x + 100.0, FLOAT_AT.height()));
@@ -3333,13 +3358,23 @@ fn a_strip_at_the_right_that_expands_past_the_maximum_width_keeps_its_right_edge
         dock.windows.child_listed(Some(held));
         let expected = Rect::from_min_size(Pos2::new(left, wide.top() + by.y), Vec2::new(PALETTE_MOST.x, wide.height()));
         let viewport = dock.palette.expect("the palette opened");
-        let mut reader = PlaceReader { window: dock.workspace.layout().floating[0].clone(), places: Vec::new() };
+        // The left edge at the unlimited width, a smaller width, and a move down.
+        let edits: fn(Rect) -> [Rect; 3] = |read| {
+            let narrower = Vec2::new(read.width() - 50.0, read.height());
+            [
+                Rect::from_min_size(Pos2::new(FLOAT_AT.left(), read.top()), read.size()),
+                Rect::from_min_size(read.min, narrower),
+                read.translate(Vec2::new(0.0, 30.0)),
+            ]
+        };
+        let mut reader = PlaceReader::new(dock.workspace.layout().floating[0].clone(), edits);
         let out = dock.windows.frame(vec![], vec![], |ui| {
             DockArea::new("Native dock", Bind::bound(&mut dock.workspace), &dock.specs, &mut reader, DockConfig::default()).show(ui);
         });
         if held_expands {
-            let read = reader.places.first().and_then(Option::as_ref).expect("the body reads the place");
-            assert_eq!((read.position(), Vec2::from(read.normal.size)), (Some(expected.min.into()), expected.size()), "{case}: the body's read");
+            assert_eq!(reader.read, Some(expected), "{case}: the body's read");
+            let asked = edits(expected).map(|asked| (asked, asked));
+            assert_eq!(reader.edited, asked, "{case}: each place the body gave, and the one it read back");
         }
         let commands: Vec<_> = out.commands.into_iter().filter(|(id, _)| *id == viewport).map(|(_, command)| command).collect();
         at = placed_by(&commands, at);
