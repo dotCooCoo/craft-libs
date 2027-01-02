@@ -784,7 +784,7 @@ pub(crate) fn file_uses(files: &[&FileModules], targets: &Targets, least: Purpos
         FileUse {
             test: reached(Reach::Test).is_some(),
             ships: ships.is_some(),
-            crate_root: is_crate_root(&file.relative, targets),
+            crate_root: is_crate_root(&file.relative, targets) || targets.tests.starts_at(&file.relative),
             declared: referenced.contains(file.relative.as_path()),
             systems: ships.unwrap_or_default(),
             test_systems,

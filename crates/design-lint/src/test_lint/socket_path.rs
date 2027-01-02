@@ -20,12 +20,12 @@ pub(super) fn applies(src: &str) -> bool {
     src.contains("bind") && TYPES.iter().any(|name| src.contains(name))
 }
 
-/// The findings of a file. `test`: the whole file is test code.
-pub(super) fn check(tree: &syn::File, test: bool) -> Vec<Finding> {
+/// The findings of a file. `test`: the whole file is test code. `crate_root`: `crate::` names the items of this file.
+pub(super) fn check(tree: &syn::File, test: bool, crate_root: bool) -> Vec<Finding> {
     let mut findings = Vec::new();
     built_path::read_test_items(tree, test, |modules, tokens| {
-        if let Some((names, outer)) = Names::of_modules(modules).split_last() {
-            names.read(tokens, outer, &mut findings);
+        if let Some((own, outer)) = Names::of_modules(modules, crate_root).split_last() {
+            own.read(tokens, Around { outer, own: Some(own), crate_root }, &mut findings);
         }
     });
     findings
@@ -48,47 +48,67 @@ enum Meaning {
 #[derive(Clone, Default)]
 struct Names(HashMap<String, Meaning>);
 
+/// The names in the modules that a path can start at.
+#[derive(Clone, Copy)]
+struct Around<'n> {
+    /// Those in the modules around the current module, the file's first.
+    outer: &'n [Names],
+    /// Those in the current module, without the imports of a block. `None` while the imports of the module are read.
+    own: Option<&'n Names>,
+    /// Whether `crate::` names the items of the file.
+    crate_root: bool,
+}
+
 impl Names {
-    /// The names in each of `modules`, each of which is in the one before it.
-    fn of_modules(modules: &[&[Item]]) -> Vec<Self> {
+    /// The names in each of `modules`, each of which is in the one before it. `crate_root`: as for [`check`].
+    fn of_modules(modules: &[&[Item]], crate_root: bool) -> Vec<Self> {
         let mut all: Vec<Self> = Vec::new();
         for items in modules {
             let mut names = Self::default();
-            names.add(items.iter().filter_map(|item| if let Item::Use(item) = item { Some(item) } else { None }), &all);
+            let uses = items.iter().filter_map(|item| if let Item::Use(item) = item { Some(item) } else { None });
+            names.add(uses, Around { outer: &all, own: None, crate_root });
             all.push(names);
         }
         all
     }
 
-    /// Adds the imports of one module or block, which hide the names so far. `outer`: the names in the modules around the
-    /// module, the innermost last. A type that the imports name for both systems, each under its own condition, counts as
-    /// the one for Unix. A crate name must stand for the Windows crate in every import that gives it that name.
-    fn add<'i>(&mut self, uses: impl Iterator<Item = &'i ItemUse>, outer: &[Self]) {
+    /// Adds the imports of one module or block, which hide the names so far. A type that the imports name for both systems,
+    /// each under its own condition, counts as the one for Unix. A crate name must stand for the Windows crate in every
+    /// import that gives it that name.
+    fn add<'i>(&mut self, uses: impl Iterator<Item = &'i ItemUse>, around: Around<'_>) {
         let mut paths = Vec::new();
         for item in uses {
             flatten_use(&mut Vec::new(), &item.tree, &mut paths);
         }
         for (local, path) in &paths {
-            if local.is_none() && path.iter().all(|segment| segment == "super") {
-                let names = outer.len().checked_sub(path.len()).and_then(|at| outer.get(at));
-                self.0.extend(names.into_iter().flat_map(|names| names.0.clone()));
+            if local.is_some() {
+                continue;
             }
+            let module = if around.crate_root && path.as_slice() == ["crate"] {
+                Some(0)
+            } else if path.iter().all(|segment| segment == "super") {
+                around.outer.len().checked_sub(path.len())
+            } else {
+                None
+            };
+            let names = module.and_then(|at| around.outer.get(at));
+            self.0.extend(names.into_iter().flat_map(|names| names.0.clone()));
         }
         for (local, path) in &paths {
-            if let (Some(local), Some(Meaning::WindowsCrate)) = (local, self.meaning(path, outer)) {
+            if let (Some(local), Some(Meaning::WindowsCrate)) = (local, self.meaning(path, around)) {
                 self.0.insert(local.clone(), Meaning::WindowsCrate);
             }
         }
         for (local, path) in &paths {
             let Some(local) = local else { continue };
-            let is_crate = |path: &[String]| self.meaning(path, outer) == Some(Meaning::WindowsCrate);
+            let is_crate = |path: &[String]| self.meaning(path, around) == Some(Meaning::WindowsCrate);
             if is_crate(std::slice::from_ref(local)) && !is_crate(path) {
                 self.0.insert(local.clone(), Meaning::Other);
             }
         }
         let mut types = Vec::new();
         for (local, path) in paths {
-            let meaning = self.meaning(&path, outer);
+            let meaning = self.meaning(&path, around);
             match local {
                 Some(_) if meaning == Some(Meaning::WindowsCrate) => {}
                 Some(local) => types.extend(meaning.map(|meaning| (local, meaning))),
@@ -101,14 +121,23 @@ impl Names {
         self.0.extend(types);
     }
 
-    /// What `path` stands for, `None` for anything else than a [`Meaning`]. `outer`: as for [`Names::add`].
-    fn meaning(&self, path: &[String], outer: &[Self]) -> Option<Meaning> {
-        let path = path.strip_prefix(&["self".to_owned()]).unwrap_or(path);
-        let supers = path.iter().take_while(|segment| *segment == "super").count();
+    /// What `path` stands for, `None` for anything else than a [`Meaning`]. In a file that is not the root of its crate, a
+    /// path from `crate` counts by its last name.
+    fn meaning(&self, path: &[String], around: Around<'_>) -> Option<Meaning> {
+        let own = around.own.unwrap_or(self);
         let unknown = Self::default();
-        let names = if supers == 0 { self } else { outer.len().checked_sub(supers).and_then(|at| outer.get(at)).unwrap_or(&unknown) };
+        let (names, path) = match path {
+            [first, rest @ ..] if first == "crate" && around.crate_root => (around.outer.first().unwrap_or(own), rest),
+            [first, ..] if first == "self" || first == "super" => {
+                let path = path.strip_prefix(&["self".to_owned()]).unwrap_or(path);
+                let supers = path.iter().take_while(|segment| *segment == "super").count();
+                let module = around.outer.len().checked_sub(supers);
+                (module.map_or(&unknown, |at| around.outer.get(at).unwrap_or(own)), path.get(supers..)?)
+            }
+            path => (self, path),
+        };
         let of_name = |name: &String| names.0.get(name).copied().or_else(|| (name == WINDOWS).then_some(Meaning::WindowsCrate));
-        let (name, parents) = path.get(supers..)?.split_last()?;
+        let (name, parents) = path.split_last()?;
         let of_type = TYPES.contains(&name.as_str()).then_some(Meaning::Unix);
         match parents {
             [] => of_name(name).or(of_type),
@@ -117,33 +146,33 @@ impl Names {
         }
     }
 
-    /// Reports each `UnixListener::bind` in `tokens`, called or passed on. `outer`: as for [`Names::add`].
-    fn read(&self, tokens: TokenStream, outer: &[Self], findings: &mut Vec<Finding>) {
+    /// Reports each `UnixListener::bind` in `tokens`, called or passed on.
+    fn read(&self, tokens: TokenStream, around: Around<'_>, findings: &mut Vec<Finding>) {
         let tokens: Vec<TokenTree> = tokens.into_iter().collect();
         let uses = uses_of(&tokens);
         if !uses.is_empty() {
             let mut names = self.clone();
-            names.add(uses.iter(), outer);
-            return names.report(&tokens, outer, findings);
+            names.add(uses.iter(), around);
+            return names.report(&tokens, around, findings);
         }
-        self.report(&tokens, outer, findings);
+        self.report(&tokens, around, findings);
     }
 
     /// Reports the binds in `tokens`, whose own imports are in `self`.
-    fn report(&self, tokens: &[TokenTree], outer: &[Self], findings: &mut Vec<Finding>) {
+    fn report(&self, tokens: &[TokenTree], around: Around<'_>, findings: &mut Vec<Finding>) {
         for (at, token) in tokens.iter().enumerate() {
             let before = tokens.get(..at).unwrap_or_default();
             match token {
                 TokenTree::Group(group) => {
                     let quoted = matches!(before, [.., TokenTree::Ident(name), mark] if is_mark(mark, '!') && is_quoting(name));
                     if !quoted {
-                        self.read(group.stream(), outer, findings);
+                        self.read(group.stream(), around, findings);
                     }
                 }
                 TokenTree::Ident(method) if method == "bind" => {
                     let path = path_at_end(before);
                     let Some(name) = path.last() else { continue };
-                    if self.meaning(&path, outer) == Some(Meaning::Unix) {
+                    if self.meaning(&path, around) == Some(Meaning::Unix) {
                         findings.push(finding(
                             SOCKET_PATH,
                             method.span(),

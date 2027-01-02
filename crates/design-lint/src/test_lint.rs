@@ -899,7 +899,7 @@ impl FileScan {
             outside_tests.extend(built_path::check(tree, test > 0));
         }
         if socket_path::applies(src) {
-            outside_tests.extend(socket_path::check(tree, test > 0));
+            outside_tests.extend(socket_path::check(tree, test > 0, file.crate_root));
         }
         if src.contains("MemoView") {
             outside_tests.extend(replay_count::check(tree));

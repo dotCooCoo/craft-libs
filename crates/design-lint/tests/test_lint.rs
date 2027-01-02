@@ -184,6 +184,47 @@ fn a_socket_type_is_the_one_that_the_imports_around_it_name() {
     }
 }
 
+/// `crate::` names the items of the file only where a crate starts at it.
+#[test]
+fn a_socket_type_from_the_crate_root_is_the_one_that_the_root_imports() {
+    let (unix, windows) = ("use std::os::unix::net::UnixListener;", "use uds_windows::UnixListener;");
+    let module = |imports: &str, body: &str| format!("#[cfg(test)] mod m {{ {imports} fn f() {{ {body} }} }}");
+    let bind = "crate::UnixListener::bind(p);";
+    // The findings in the root of the crate.
+    let cases = [
+        (format!("{windows} {}", module("", bind)), 0),
+        (format!("{windows} {}", module(unix, bind)), 0),
+        (format!("{unix} {}", module(windows, bind)), 1),
+        (module(windows, bind), 1),
+        (format!("{windows} {}", module("use crate::UnixListener as L;", "L::bind(p);")), 0),
+        (format!("{windows} {}", module("use crate::*;", "UnixListener::bind(p);")), 0),
+        (format!("{windows} #[cfg(test)] mod a {{ {unix} {} }}", module("", bind)), 0),
+        (format!("use uds_windows as uds; {}", module("", "crate::uds::UnixListener::bind(p);")), 0),
+        (format!("use uds_windows as uds; use crate::uds::UnixListener as L; {}", module("", "crate::L::bind(p);")), 0),
+        // The imports of a block are not those of its module.
+        (format!("{windows} #[cfg(test)] fn f() {{ {unix} {bind} }}"), 0),
+        (format!("{unix} #[cfg(test)] fn f() {{ {windows} {bind} }}"), 1),
+        (module(windows, &format!("{unix} self::UnixListener::bind(p);")), 0),
+    ];
+    for (src, count) in cases {
+        assert_eq!(hits_at("crates/x/src/lib.rs", &src), vec![(SOCKET_PATH, 1); count], "{src}");
+    }
+
+    // The root of a test is a file that Cargo finds in `tests`, and its modules are not roots.
+    let src = format!("{windows} {}", module("", bind));
+    let root = format!("mod part; {src}");
+    let tree = Tree::new(
+        "socket-path-root",
+        &[
+            ("crates/a/Cargo.toml", "[package]\nname = 'a'\n"),
+            ("crates/a/src/lib.rs", ""),
+            ("crates/a/tests/it/main.rs", &root),
+            ("crates/a/tests/it/part.rs", &src),
+        ],
+    );
+    assert_eq!(findings_of(SOCKET_PATH, &tree), [("crates/a/tests/it/part.rs".to_owned(), 1)]);
+}
+
 /// The binary has a name in the message only when the code has it in one piece.
 #[test]
 fn a_built_path_finding_names_the_replacement() {

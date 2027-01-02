@@ -178,9 +178,10 @@ mod tests {
     fn datagram_sockets_in_a_folder_with_a_long_path_answer_each_other() {
         let root = short_root();
         let folder = folder_of(&root, 150);
-        let (sender, receiver) = (datagram(&folder.join("a")).unwrap(), datagram(&folder.join("b")).unwrap());
-        // A clone keeps the address of the first handle.
-        let sender = sender.try_clone().unwrap();
+        let (first, receiver) = (datagram(&folder.join("a")).unwrap(), datagram(&folder.join("b")).unwrap());
+        // A clone keeps the address of the first handle, also when that handle is gone.
+        let sender = first.try_clone().unwrap();
+        drop(first);
         let short = ShortFolder::new(&folder).unwrap();
         sender.send_to(b"hi", short.path().join("b")).unwrap();
         let mut bytes = [0; 8];
