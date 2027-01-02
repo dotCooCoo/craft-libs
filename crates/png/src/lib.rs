@@ -146,7 +146,9 @@ pub struct ReadLimits {
     /// Maximum allowed image height in pixels.
     pub max_height: u32,
     /// Maximum combined memory, in bytes, allowed for the decoded frame buffer, PNG unfiltering
-    /// workspace, and underlying decoder metadata allocations.
+    /// workspace, one row of output, and underlying decoder metadata allocations. Metadata may use a
+    /// quarter of what the others leave, since the decoder can hold four copies of its size. The 8 KiB that the
+    /// decoder adds to the unfiltering workspace of a small picture are not counted.
     pub max_decoder_bytes: usize,
 }
 
@@ -229,7 +231,12 @@ fn decode_static_8bit(input: impl BufRead + Seek, limits: ReadLimits, expected_l
     if total_needed > limits.max_decoder_bytes {
         return Err(DecodeError::OutputLimit { actual: total_needed, limit: limits.max_decoder_bytes });
     }
-    decoder.set_limits(png::Limits { bytes: limits.max_decoder_bytes - total_needed });
+    // The decoder counts one row of output and the buffer it reads a chunk into, but not the copies it keeps of a PLTE,
+    // a tRNS and an eXIf chunk, each as large as that buffer at most. A quarter of what the row leaves covers the
+    // buffer and the three copies.
+    let left = limits.max_decoder_bytes - total_needed;
+    let row = left.min(width as usize * channels);
+    decoder.set_limits(png::Limits { bytes: row + (left - row) / 4 });
     let mut reader = decoder.read_info()?;
     if reader.info().animation_control.is_some() {
         return Err(DecodeError::Animated);
@@ -266,7 +273,7 @@ pub fn read_8bit_rgba(input: impl BufRead + Seek, limits: ReadLimits) -> Result<
 mod tests {
     use std::io::{self, Cursor};
 
-    use super::{DecodeError, EncodeError, Layout, ReadLimits, Write, read_8bit, read_8bit_rgba, write_8bit, write_16bit};
+    use super::{DecodeError, EncodeError, Layout, ReadLimits, Write, read_8bit, read_8bit_rgba, unfilter_workspace_bytes, write_8bit, write_16bit};
 
     #[test]
     fn decodes_exact_samples_in_each_layout() -> Result<(), Box<dyn std::error::Error>> {
@@ -473,6 +480,55 @@ mod tests {
             *last ^= 0xff;
         }
         assert!(matches!(read_8bit_rgba(Cursor::new(&corrupt_iend), ReadLimits::new(32, 32, 64 * 1024)), Err(DecodeError::Png(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn the_memory_limit_covers_the_copies_the_decoder_keeps_of_a_chunk() -> Result<(), Box<dyn std::error::Error>> {
+        for (exif, limit, read) in
+            [(512 * 1024, 600_000, false), (200 * 1024, 600_000, false), (100 * 1024, 600_000, true), (512 * 1024, 2 * 1024 * 1024, true)]
+        {
+            let mut encoded = Vec::new();
+            let mut encoder = png::Encoder::new(&mut encoded, 1, 1);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header()?;
+            writer.write_chunk(png::chunk::eXIf, &vec![0x2a; exif])?;
+            writer.write_image_data(&[19])?;
+            writer.finish()?;
+
+            let decoded = read_8bit(Cursor::new(&encoded), ReadLimits::new(1, 1, limit));
+            if read {
+                assert_eq!(decoded?.samples, [19], "{exif} bytes of eXIf under a limit of {limit}");
+            } else {
+                assert!(
+                    matches!(decoded, Err(DecodeError::Png(png::DecodingError::LimitsExceeded))),
+                    "{exif} bytes of eXIf under a limit of {limit}: {decoded:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_picture_without_metadata_needs_only_one_row_beside_its_frame() -> Result<(), Box<dyn std::error::Error>> {
+        for (color, channels, width, height) in [(png::ColorType::Grayscale, 1, 1024, 2), (png::ColorType::Rgba, 4, 8, 6)] {
+            let samples = vec![7; width as usize * height as usize * channels];
+            let mut encoded = Vec::new();
+            let mut encoder = png::Encoder::new(&mut encoded, width, height);
+            encoder.set_color(color);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header()?;
+            writer.write_image_data(&samples)?;
+            writer.finish()?;
+
+            let workspace = unfilter_workspace_bytes(width, height, channels).ok_or("no workspace")?;
+            let least = samples.len() + workspace + width as usize * channels;
+            let read = |limit| read_8bit(Cursor::new(&encoded), ReadLimits::new(width, height, limit));
+            assert_eq!(read(least)?.samples, samples, "{width}x{height} under {least} bytes");
+            let short = read(least - 1);
+            assert!(matches!(short, Err(DecodeError::Png(png::DecodingError::LimitsExceeded))), "{width}x{height} under one byte less: {short:?}");
+        }
         Ok(())
     }
 

@@ -526,7 +526,9 @@ impl NumberCodec {
 
     /// [`refuse_letters`](Self::refuse_letters) for a field that answers text it cannot read: `.` and `,` are both
     /// kept, so the mark the reader does not write can still be typed ("4.6" under a decimal comma) and the reader
-    /// decides what it is, a group mark or no number. Parsing is unchanged.
+    /// decides what it is: a group mark or no number, or with [`strict_decimal`](Self::strict_decimal) the end of the
+    /// number in front of it, with [`ParseNote::wrong_decimal`] set ("4.6" is 4). [`unreadable_as`](Self::unreadable_as)
+    /// gives its value in place of each such reading except the group mark's. Parsing is unchanged.
     #[must_use]
     pub fn refuse_letters_but_marks(mut self) -> Self {
         self.refuse_letters = true;
@@ -1309,6 +1311,22 @@ mod tests {
         let point = NumberCodec::new(Reader::new().group(','), 3).strict_decimal();
         assert_eq!(point.parse("12.5", &None), Ok(Some(12.5)), "a decimal point keeps its own mark");
         assert_ne!(strict, comma, "the flag takes part in equality");
+    }
+
+    #[test]
+    fn a_mark_that_a_field_keeps_is_read_by_the_codecs_own_rule() {
+        let plain = NumberCodec::new(Reader::new().decimal(',').group('.'), 3);
+        let kept = plain.clone().refuse_letters_but_marks();
+        let strict = kept.clone().strict_decimal();
+        let typed = |codec: &NumberCodec| ['.', ',', 'a'].map(|c| codec.filter(c));
+        assert_eq!(typed(&kept), [true, true, false], "both marks can be typed");
+        assert_eq!(typed(&plain.refuse_letters()), [false, true, false], "only the reader's own mark can be typed");
+        let read = |codec: &NumberCodec, text: &str| codec.parse_tagged(text, &None).map(|(value, note)| (value, note.wrong_decimal));
+        assert_eq!(read(&kept, "1.234"), Ok((Some(1234.0), false)), "a group mark");
+        assert!(read(&kept, "4.6.1").is_err(), "no number");
+        assert_eq!(read(&strict, "4.6"), Ok((Some(4.0), true)), "a strict codec reads up to the mark and flags it");
+        assert_eq!(read(&kept.unreadable_as(7.0), "1.234"), Ok((Some(1234.0), false)), "a group mark is readable");
+        assert_eq!(read(&strict.unreadable_as(7.0), "4.6"), Ok((Some(7.0), false)), "the value for unreadable text replaces the flagged number");
     }
 
     #[test]

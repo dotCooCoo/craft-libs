@@ -130,6 +130,52 @@ fn typing_after_an_arrow_starts_the_search_over() {
     assert_eq!(seen.borrow().picked_by, [Some(FontPick::Row)]);
 }
 
+/// A text the search ignores as a whole, such as a combining accent on its own, is no typed name: Enter picks the row with
+/// its style, as in the list without a query.
+#[trial]
+fn enter_after_a_text_that_searches_for_nothing_picks_the_row() {
+    for search_styles in [false, true] {
+        let (mut fx, seen) = focused(search_styles, &[]);
+        fx.type_text("\u{301}").settle();
+        press(&mut fx, &[Key::ArrowDown, Key::Enter]);
+        let seen = seen.borrow();
+        assert!(matches!(&seen.picks[..], [(_, Some(_))]), "one family with its style: {:?}", seen.picks);
+        assert_eq!(seen.picked_by, [Some(FontPick::Row)]);
+    }
+}
+
+/// A typed character that the search ignores lists the same rows, so the highlight stays on the row the arrows reached:
+/// Enter picks the row that it picks when the character is typed before the arrows.
+#[trial]
+fn a_typed_character_that_the_search_ignores_keeps_the_highlighted_row() {
+    let picked = |search_styles, query: &str, downs: usize, ignored_last: bool| {
+        let (mut fx, seen) = focused(search_styles, &[epaint_default_fonts::UBUNTU_LIGHT]);
+        fx.key(Key::ArrowDown, Modifiers::ALT).settle();
+        if !query.is_empty() {
+            fx.type_text(query).settle();
+        }
+        let arrows = vec![Key::ArrowDown; downs];
+        if ignored_last {
+            press(&mut fx, &arrows);
+            fx.type_text("\u{301}").settle();
+        } else {
+            fx.type_text("\u{301}").settle();
+            press(&mut fx, &arrows);
+        }
+        press(&mut fx, &[Key::Enter]);
+        seen.borrow().picks.clone()
+    };
+    for (search_styles, query) in [(false, ""), (true, ""), (true, "e")] {
+        let [one, two] = [1, 2].map(|downs| {
+            let expected = picked(search_styles, query, downs, false);
+            assert_eq!(expected.len(), 1, "styles {search_styles}, {query:?}, Down {downs} times: one pick");
+            assert_eq!(picked(search_styles, query, downs, true), expected, "styles {search_styles}, {query:?}, Down {downs} times");
+            expected
+        });
+        assert_ne!(one, two, "styles {search_styles}, {query:?}: the arrows move the highlight");
+    }
+}
+
 /// A typo that finds nothing and is taken back leaves the highlight where the arrows put it.
 #[trial]
 fn a_corrected_typo_keeps_the_row_the_arrows_reached() {

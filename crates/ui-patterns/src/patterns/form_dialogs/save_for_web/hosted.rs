@@ -3,8 +3,9 @@
 #[cfg(doc)]
 use super::MATTE_COLOR_KEY;
 use super::model::{
-    Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant, reduction_drops_edits,
+    Animation, ColorTable, ColorTableEdit, ColorTableEvent, GeneratedTable, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart,
+    SaveForWebOptions, SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant,
+    reduction_drops_edits,
 };
 use super::options::{apply_preset, held_blur, switch_format};
 use super::{
@@ -93,6 +94,8 @@ pub struct HostedSaveForWeb {
     output_settings_pressed: bool,
     preset_events: Vec<WebPresetEvent>,
     table_events: Vec<ColorTableEvent>,
+    /// The table to go back to when the edits of the Custom table are dropped, as a pass or a field setter last saw it.
+    generated: GeneratedTable,
     optimize_opened: bool,
     optimize_start: Option<u64>,
     optimize_request: Option<OptimizeRequest>,
@@ -378,6 +381,7 @@ impl HostedSaveForWeb {
             output_settings_pressed: false,
             preset_events: Vec::new(),
             table_events: Vec::new(),
+            generated: GeneratedTable::default(),
             optimize_opened: false,
             optimize_start: None,
             optimize_request: None,
@@ -477,12 +481,17 @@ impl HostedSaveForWeb {
     }
 
     /// Drops the edits of the generated table when the field changes the palette's reduction and clears the preset pick.
-    /// The dialog's next pass also needs to see the move, since a second change can undo it in the settings.
-    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16, bool)) {
+    /// The dialog's next pass also needs to see the move, since a second change can undo it in the settings. Settings that
+    /// were on the Custom table go back to the generated one, unless the change is the pick of a `preset`, which brings
+    /// its own table.
+    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16, bool), preset: bool) {
         if reduction_drops_edits(before, self.options.reduction()) {
             self.inputs.push(WebInput::ReductionMoved);
             self.inputs.push(WebInput::Preset(None));
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
+            if !preset {
+                self.generated.restore(before, &mut self.options, &self.color_tables);
+            }
         }
     }
 
@@ -594,6 +603,7 @@ impl StackDialog for HostedSaveForWeb {
 
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         let before = self.options.reduction();
+        self.generated.sees(&self.options);
         let rejected = || FieldRefusal::Rejects(&value).message(field);
         match field {
             "view" => {
@@ -666,7 +676,7 @@ impl StackDialog for HostedSaveForWeb {
                 let format: WebFormat = parsed(field, &value)?;
                 let landed = switch_format(&mut self.options, &self.presets, format, self.foreground, self.background);
                 self.options.clamp_exact_size(self.size);
-                self.restore_if_reduced(before);
+                self.restore_if_reduced(before, landed.is_some());
                 if let Some(name) = landed {
                     self.inputs.push(WebInput::Preset(Some(name.clone())));
                     self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
@@ -677,7 +687,7 @@ impl StackDialog for HostedSaveForWeb {
                 let name = value.as_str().ok_or_else(rejected)?;
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
                 apply_preset(&mut self.options, preset, self.foreground, self.background);
-                self.restore_if_reduced(before);
+                self.restore_if_reduced(before, true);
                 self.inputs.push(WebInput::QualitySet);
                 self.inputs.push(WebInput::Preset(Some(name.to_owned())));
                 self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name.to_owned()), colors: Vec::new() });
@@ -776,23 +786,23 @@ impl StackDialog for HostedSaveForWeb {
             "colors" => {
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.auto_colors = false;
-                self.restore_if_reduced(before);
+                self.restore_if_reduced(before, false);
                 Ok(())
             }
             "colorTable" => {
-                let table = parsed(field, &value)?;
+                let table: ColorTable = parsed(field, &value)?;
+                // A table the host does not list is not one its list can show or its encoder was offered.
+                if !self.color_tables.contains(&table) {
+                    return Err(rejected());
+                }
                 self.options.pick_color_table(table);
-                self.restore_if_reduced(before);
+                self.restore_if_reduced(before, false);
                 Ok(())
             }
             _ => {
-                // A table the host does not list is not one its list can show or its encoder was offered.
-                if field == "colorTable" && !self.color_tables.contains(&parsed::<ColorTable>(field, &value)?) {
-                    return Err(rejected());
-                }
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
-                self.restore_if_reduced(before);
+                self.restore_if_reduced(before, false);
                 if field == "quality" {
                     self.inputs.push(WebInput::QualitySet);
                 }
@@ -813,14 +823,21 @@ impl StackDialog for HostedSaveForWeb {
     /// A batch that sets both `matte` and `matteKind` applies the entry after the colour, whatever their order, and is
     /// refused when the batch's colour would be lost: the entry stands for another colour, or a preset the batch
     /// applies after the colour holds another one.
+    ///
+    /// A batch without a `preset` applies a `colorTable` of Custom last, whatever its place, since a count or a format
+    /// set after it would put the generated table back.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
         let options = self.options.clone();
         let path = self.path.clone();
+        let generated = self.generated;
         let shown = (self.view, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden);
         let queued = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
         let mut ordered: Vec<&(String, Value)> = fields.iter().collect();
         if fields.iter().any(|(field, _)| field == "matte") {
             ordered.sort_by_key(|(field, _)| field == "matteKind");
+        }
+        if !fields.iter().any(|(field, _)| field == "preset") {
+            ordered.sort_by_key(|(field, value)| field == "colorTable" && value.as_str() == Some("custom"));
         }
         let mut colour = None;
         for (field, value) in ordered {
@@ -834,6 +851,7 @@ impl StackDialog for HostedSaveForWeb {
             if let Err(refusal) = set {
                 self.options = options;
                 self.path = path;
+                self.generated = generated;
                 (self.view, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden) = shown;
                 self.inputs.truncate(queued.0);
                 self.table_events.truncate(queued.1);
@@ -891,6 +909,7 @@ impl StackDialog for HostedSaveForWeb {
                 foreground: self.foreground,
                 background: self.background,
                 inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
+                generated: self.generated,
                 ..dialog
             };
             // Hosted field setters already report reduction changes to the host.
@@ -920,6 +939,7 @@ impl StackDialog for HostedSaveForWeb {
         self.eyedropper_color = shown.eyedropper_color;
         self.tool = shown.tool;
         self.slices_hidden = shown.slices_hidden;
+        self.generated = shown.generated.or(self.generated);
         if shown.eyedropper.is_some() {
             self.sample = shown.eyedropper;
         }
