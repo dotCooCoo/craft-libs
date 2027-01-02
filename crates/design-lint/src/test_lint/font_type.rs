@@ -66,8 +66,13 @@ pub(super) fn check(tree: &syn::File, path: &Path, crate_root: bool) -> Vec<Find
     let mut found = functions.found;
     found.sort_by_key(|found| found.span.start());
     let allowed = allowed(path);
-    let gone = allowed.iter().filter(|listed| !found.iter().any(|found| found.name == **listed)).map(|listed| {
-        let message = format!("`{listed}` is no public function with a type of a font crate; take it off the list in `test_lint/font_type.rs`");
+    let gone: Vec<String> =
+        allowed.iter().filter(|listed| !found.iter().any(|found| found.name == **listed)).map(|listed| format!("`{listed}`")).collect();
+    // One finding names them all, because a file keeps one finding of a rule for each place.
+    let gone = (!gone.is_empty()).then(|| {
+        let names = gone.join(", ");
+        let message =
+            format!("no public function with a type of a font crate has the name {names}; take it off the list in `test_lint/font_type.rs`");
         Finding::new(FONT_TYPE, 1, 1, 1, message)
     });
     let new = found.iter().filter(|found| !allowed.contains(&found.name.as_str())).map(|found| {
@@ -81,7 +86,7 @@ pub(super) fn check(tree: &syn::File, path: &Path, crate_root: bool) -> Vec<Find
             ),
         )
     });
-    gone.chain(new).collect()
+    gone.into_iter().chain(new).collect()
 }
 
 /// A public function with a type of a font crate in its signature.
