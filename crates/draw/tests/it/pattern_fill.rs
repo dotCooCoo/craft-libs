@@ -197,7 +197,10 @@ fn a_link_clicked_while_a_typed_number_is_canceled_stays() {
         assert_ne!(*held.borrow(), start, "{name}: the typed number applies");
 
         let link = named(&fixture, Role::CHECK_BOX, "Link with Layer");
-        fixture.frame(vec![access_request_on(AccessActionKind::Click, &link), key_press(Key::Escape, Modifiers::NONE)]).settle();
+        // The click moves the focus to the check box. The focus returns in the same frame, so Escape still ends the typing.
+        let click = access_request_on(AccessActionKind::Click, &link);
+        let focus = access_request_on(AccessActionKind::Focus, &field);
+        fixture.frame(vec![click, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
         let mut unlinked = start;
         unlinked.link = false;
         assert_eq!(*held.borrow(), unlinked, "{name}: the number is back and the link is off");
