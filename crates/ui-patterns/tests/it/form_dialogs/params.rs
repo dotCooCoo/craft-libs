@@ -2058,27 +2058,37 @@ fn a_canceled_edit_gives_back_a_value_that_the_field_rounds() {
     }
 }
 
-/// Escape, or leaving the field empty, makes a mixed number row mixed again. The cancel gives no number.
+/// Escape during a drag on the field of a mixed number row makes the row mixed again, and the cancel gives no number. A
+/// number typed into a mixed row waits for the end of the typing, so Escape, or leaving the field empty, leaves the row
+/// mixed and no event gives a number.
 #[trial]
 fn a_canceled_edit_of_a_mixed_row_leaves_it_mixed() {
     let press = |key| key_press(key, Modifiers::NONE);
     let endings = [("the deletion and Tab in one frame", vec![press(Key::Backspace), press(Key::Tab)]), ("Escape", vec![press(Key::Escape)])];
-    for (kind, param, typed) in number_rows() {
+    for (kind, param, _) in number_rows() {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let is_mixed = || values.borrow().is_mixed("row") && !values.borrow().contains("row");
+        values.borrow_mut().set_mixed("row");
+        let (mut fixture, log) = logged_rows(vec![param], &values, false);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
         for (ending, events) in &endings {
-            let case = format!("{kind}, {ending}");
-            let values = Rc::new(RefCell::new(DialogFields::new()));
-            values.borrow_mut().set_mixed("row");
-            let (mut fixture, log) = logged_rows(vec![param.clone()], &values, false);
-            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
             fixture.click(&field).settle();
             fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
-            assert_eq!(values.borrow().number("row"), Some(typed), "{case}: the typed number applies");
+            assert!(is_mixed(), "{kind}, {ending}: the typed number waits");
             fixture.frame(events.clone()).settle();
-            assert!(values.borrow().is_mixed("row") && !values.borrow().contains("row"), "{case}: the row is mixed again");
-            let log = log.borrow();
-            let last = log.last();
-            assert!(matches!(last, Some(EditEvent::Cancel { before: Some(craft_behavior::Mixed::Mixed), .. })), "{case}: {last:?}");
+            assert!(is_mixed(), "{kind}, {ending}: the row is still mixed");
+            let given = log.borrow().iter().find_map(|event| event.landed()?.number("row"));
+            assert_eq!(given, None, "{kind}, {ending}: no event gives a number");
         }
+
+        let (from, by) = (field.center(), Vec2::new(30.0, 0.0));
+        fixture.drag_hold_at(from, by);
+        assert!(values.borrow().number("row").is_some(), "{kind}: the dragged number applies");
+        fixture.key(Key::Escape, Modifiers::NONE).release_at(from + by).settle();
+        assert!(is_mixed(), "{kind}: the row is mixed again after the drag");
+        let log = log.borrow();
+        let last = log.last();
+        assert!(matches!(last, Some(EditEvent::Cancel { before: Some(craft_behavior::Mixed::Mixed), .. })), "{kind}: {last:?}");
     }
 }
 
