@@ -448,31 +448,42 @@ fn export_as_picks_a_format_and_constrains_the_size_by_its_check_box() {
 
 /// The formats of a host that names its own Quality steps for JPG; WebP names none.
 fn stepped_formats() -> Vec<ExportFormat> {
-    vec![ExportFormat::new("jpg", "JPG").quality(true).quality_scale(1..=7), ExportFormat::new("webp", "WebP").quality(true)]
+    formats_with_jpg_steps(7)
 }
 
-/// A quality that the app sets for the format that the open Format list previews is held to the steps of the format that
-/// Escape puts back.
+/// JPG with the Quality steps from 1 to `last`, and WebP with none of its own.
+fn formats_with_jpg_steps(last: u8) -> Vec<ExportFormat> {
+    vec![ExportFormat::new("jpg", "JPG").quality(true).quality_scale(1..=last), ExportFormat::new("webp", "WebP").quality(true)]
+}
+
+/// Escape in the open Format list holds the quality to the steps of the format that it puts back: a quality that the app
+/// set for the previewed format, and the one from before when the app gave the format fewer steps in the meantime.
 #[trial]
-fn escape_in_the_export_format_list_holds_a_quality_of_the_app_to_the_steps_from_before() {
-    let options = Rc::new(RefCell::new(options("jpg", 5)));
-    let shared = Rc::clone(&options);
-    let mut fixture = Fixture::new(move |ui| {
-        let mut current = shared.borrow_mut();
-        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
-    });
-    fixture.settle();
-    let held = || (options.borrow().format.clone(), options.borrow().quality);
-    assert_eq!(held(), ("jpg".to_owned(), 5), "the dialog opens on the given settings");
-    let format = fixture.by_label("Format").expect("the format select");
-    fixture.click(&format).settle();
-    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
-    assert_eq!(held().0, "webp", "the arrow key applies WebP");
-    options.borrow_mut().quality = 90;
-    fixture.settle();
-    assert_eq!(held().1, 90, "WebP takes the quality of the app");
-    fixture.key(Key::Escape, Modifiers::NONE).settle();
-    assert_eq!(held(), ("jpg".to_owned(), 7), "JPG has 7 steps");
+fn escape_in_the_export_format_list_holds_the_quality_to_the_steps_of_the_format() {
+    for (app, last) in [(Some(90), 7), (None, 3), (Some(90), 3)] {
+        let options = Rc::new(RefCell::new(options("jpg", 5)));
+        let steps = Rc::new(RefCell::new(7));
+        let (shared, offered) = (Rc::clone(&options), Rc::clone(&steps));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shared.borrow_mut();
+            let formats = formats_with_jpg_steps(*offered.borrow());
+            let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(formats).show(ui);
+        });
+        fixture.settle();
+        let held = || (options.borrow().format.clone(), options.borrow().quality);
+        assert_eq!(held(), ("jpg".to_owned(), 5), "the dialog opens on the given settings");
+        let format = fixture.by_label("Format").expect("the format select");
+        fixture.click(&format).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(held().0, "webp", "the arrow key applies WebP");
+        let quality = app.unwrap_or(held().1);
+        options.borrow_mut().quality = quality;
+        *steps.borrow_mut() = last;
+        fixture.settle();
+        assert_eq!(held(), ("webp".to_owned(), quality), "WebP keeps its quality");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(held(), ("jpg".to_owned(), last), "the quality of the app: {app:?}, JPG has {last} steps");
+    }
 }
 
 /// Escape in the open Format list puts back the format and the quality that the other format's steps replaced, and keeps
