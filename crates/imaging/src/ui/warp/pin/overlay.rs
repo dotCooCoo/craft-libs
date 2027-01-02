@@ -384,13 +384,26 @@ impl PinWarp<'_> {
     }
 
     /// The keys of the focused pin: selection follows the focus, the arrows move it, Delete removes the selected
-    /// pins, Cmd+A selects them all, Enter applies and Escape discards.
-    fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, pins: &[Pin]) {
+    /// pins, Cmd+A selects them all, Enter applies and Escape discards. `pins` are the pins that the pointer left in this
+    /// pass. When it `removed` one, the focus and the selection still name the pins by their places before that, so the
+    /// arrows and Delete are taken and do nothing.
+    fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, pins: &[Pin], removed: bool) {
         if cx.intents().take_exact(&Intent::Submit) {
             self.report.apply = true;
         }
         if cx.intents().take_exact(&Intent::Cancel) {
             self.report.discard = true;
+        }
+        if removed {
+            while cx.intents().take_nudge().is_some() {}
+            for forward in [true, false] {
+                let _ = cx.intents().take_exact(&Intent::delete(forward, Granularity::Unit));
+            }
+            // The app applies the selection before the removal, so it counts the removed pin too.
+            if cx.intents().take_edit() == Some(EditCommand::SelectAll) {
+                self.report.select = Some((0..=pins.len()).collect());
+            }
+            return;
         }
         // Focus arriving on a pin by a key or a request selects it. A press selects by its own rule (a Shift-click
         // grows the selection and focuses the pin it adds), so an arrival with the pin pressed selects nothing more.
@@ -536,7 +549,8 @@ impl Component for PinWarp<'_> {
         let Some(space) = canvas_space(&cx.env) else { return };
         let pins = cx.value().cloned().unwrap_or_default();
         self.run_pointer(cx, &space, &pins);
-        self.run_keys(cx, &space, &pins);
+        let left = cx.value().cloned().unwrap_or_default();
+        self.run_keys(cx, &space, &left, left.len() < pins.len());
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
