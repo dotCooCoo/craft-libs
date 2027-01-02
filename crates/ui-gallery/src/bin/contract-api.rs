@@ -194,8 +194,19 @@ fn doc_summary(attrs: &[Attribute]) -> String {
     drop_rustdoc_links(&summary)
 }
 
-/// Keep the label of a Rustdoc link to a local item without emitting its source-level path as a URL.
-/// This generated file has no separate page for `Self::` or a workspace crate's item path.
+/// Whether a link target is the Rust path of an item, such as `super::Action`, `Edit::propose`, `marks` or
+/// `field@KeyRole::pages`. Web addresses, files with an extension and anchors are none.
+fn is_item_path(target: &str) -> bool {
+    let is_name = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let path = match target.split_once('@') {
+        Some((kind, path)) if is_name(kind) => path,
+        _ => target,
+    };
+    path.split("::").all(is_name)
+}
+
+/// Keeps the label of a Rustdoc link to an item and leaves out its target: a Rust path is no address that a reader of
+/// the page can follow. Every other link stays as it is.
 fn drop_rustdoc_links(summary: &str) -> String {
     let mut out = String::with_capacity(summary.len());
     let mut rest = summary;
@@ -203,11 +214,7 @@ fn drop_rustdoc_links(summary: &str) -> String {
         let start = at + 2;
         let Some(end) = rest[start..].find(')') else { break };
         let end = start + end;
-        let target = &rest[start..end];
-        let local_crate = target.starts_with("craft_")
-            && target.contains("::")
-            && target.split("::").all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-        if target.starts_with("Self::") || local_crate {
+        if is_item_path(&rest[start..end]) {
             out.push_str(&rest[..=at]);
         } else {
             out.push_str(&rest[..=end]);
