@@ -258,6 +258,22 @@ impl<'a> Type3<'a> {
             .or_else(|| self.encoding.map_code(code))
     }
 
+    /// Craft patch (external streams): whether `glyph`, whose procedure can't be read, may show: the
+    /// clip has an area, and the font box, widened by a pixel for anti-aliased edges, meets it. A box
+    /// without an area where the glyph is drawn says nothing about its place, nor does any box where
+    /// the clip can't be moved there, so such a glyph may show.
+    fn may_show(&self, glyph: &Type3Glyph<'a>, transform: Affine, root_transform: Affine) -> bool {
+        if has_no_area(glyph.clip_bounds) {
+            return false;
+        }
+        let box_bounds = root_transform.transform_rect_bbox(self.font_bbox);
+        if has_no_area(box_bounds) || glyph.state.ctm.determinant() == 0.0 {
+            return true;
+        }
+        let clip = (transform * glyph.state.ctm.inverse()).transform_rect_bbox(glyph.clip_bounds);
+        !has_no_area(box_bounds.inflate(1.0, 1.0).intersect(clip))
+    }
+
     pub(crate) fn render_glyph(
         &self,
         glyph: &Type3Glyph<'a>,
@@ -290,8 +306,8 @@ impl<'a> Type3<'a> {
 
         let name = self.glyph_simulator.glyph_to_string(glyph.glyph_id)?;
         let Some(program) = self.char_procs.get(&name) else {
-            // Craft patch (external streams): nothing of the glyph shows where the clip is empty.
-            if self.external_procs.contains(&name) && !has_no_area(glyph.clip_bounds) {
+            // Craft patch (external streams)
+            if self.external_procs.contains(&name) && self.may_show(glyph, transform, root_transform) {
                 note_content_left_out();
             }
             return None;

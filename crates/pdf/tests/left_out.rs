@@ -270,14 +270,21 @@ fn type3_shapes_report_the_pattern_the_device_uses() {
 fn a_type3_glyph_procedure_in_another_file_is_reported_where_the_glyph_would_show() {
     let procedure = b"1 0 d0 1 0 0 rg 0 0 1 1 re f";
     let show = "BT /T3 40 Tf (a) Tj ET";
-    for font_bbox in ["0 0 1 1", "0 0 0 0"] {
+    for (font_bbox, has_area) in [("0 0 1 1", true), ("0 0 0 0", false)] {
         let here = render_with_font_bbox(show, ("", b""), ("", procedure), font_bbox);
         assert_eq!(here, Render { image_failed: false, content_truncated: false, color_fallback: false, middle: RED }, "[{font_bbox}]");
 
         for (content, reported) in [
             (show, true),
-            // Collapsed to a line, text still paints a thin band.
+            // Partly beside the page.
+            ("BT /T3 40 Tf 30 0 Td (a) Tj ET", true),
+            // Collapsed to a line by its own matrix or the page's, text still paints a thin band.
             ("BT /T3 40 Tf 1 0 0 0 0 20 Tm (a) Tj ET", true),
+            ("1 0 0 0 0 20 cm BT /T3 40 Tf (a) Tj ET", true),
+            // Beside the page, and beside the clip. A box without an area does not say where the glyph is.
+            ("BT /T3 40 Tf 100 0 Td (a) Tj ET", !has_area),
+            ("1 0 0 1 0 100 cm BT /T3 40 Tf (a) Tj ET", !has_area),
+            ("0 0 10 10 re W n BT /T3 20 Tf 20 20 Td (a) Tj ET", !has_area),
             // Invisible text, and text on a layer that is off.
             ("BT /T3 40 Tf 3 Tr (a) Tj ET", false),
             ("/OC /Off BDC BT /T3 40 Tf (a) Tj ET EMC", false),
