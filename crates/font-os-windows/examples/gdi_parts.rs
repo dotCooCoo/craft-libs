@@ -17,23 +17,203 @@ mod parts {
 
     use windows::Win32::Foundation::LPARAM;
     use windows::Win32::Graphics::DirectWrite::{
-        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_PROPERTY_ID_FULL_NAME, DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, DWriteCreateFactory,
-        IDWriteFactory3, IDWriteFontFile, IDWriteFontSet, IDWriteGdiInterop, IDWriteGdiInterop1, IDWriteLocalFontFileLoader,
+        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_PROPERTY_ID, DWRITE_FONT_PROPERTY_ID_FULL_NAME, DWRITE_FONT_PROPERTY_ID_STYLE,
+        DWRITE_FONT_PROPERTY_ID_WEIGHT, DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, DWriteCreateFactory, IDWriteFactory3, IDWriteFontFile,
+        IDWriteFontSet, IDWriteGdiInterop, IDWriteGdiInterop1, IDWriteLocalFontFileLoader,
     };
     use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateFontIndirectW, DEFAULT_CHARSET, DeleteObject, ENUMLOGFONTEXW, EnumFontFamiliesExW, GetFontData, GetTextMetricsW,
-        HDC, HGDIOBJ, LOGFONTA, LOGFONTW, RASTER_FONTTYPE, SelectObject, TEXTMETRICW,
+        AddFontResourceExW, CreateCompatibleDC, CreateFontIndirectW, DEFAULT_CHARSET, DeleteObject, ENUMLOGFONTEXW, EnumFontFamiliesExW,
+        FONT_RESOURCE_CHARACTERISTICS, FR_PRIVATE, GetFontData, GetTextMetricsW, HDC, HGDIOBJ, LOGFONTA, LOGFONTW, RASTER_FONTTYPE,
+        RemoveFontResourceExW, SelectObject, TEXTMETRICW,
     };
-    use windows::core::{BOOL, Interface};
+    use windows::core::{BOOL, HSTRING, Interface};
 
-    const MODES: [&str; 6] = ["none", "all", "grouped", "files", "set", "logfont"];
+    const MODES: [&str; 4] = ["none", "all", "grouped", "design"];
 
     /// A font as GDI lists it: its full name, and its metrics without the character set.
     type Looks = ([u16; 64], [i64; 18]);
+    /// A family name as GDI gives it, a weight, and whether the style is italic.
+    type Name = ([u16; 32], i32, bool);
+
+    fn name_of(font: &LOGFONTW) -> Name {
+        (padded(&font.lfFaceName), font.lfWeight, font.lfItalic != 0)
+    }
+
+    /// The name up to its NUL, in at most 31 units, as GDI keeps one.
+    fn padded(name: &[u16]) -> [u16; 32] {
+        let mut out = [0u16; 32];
+        for (to, &from) in out.iter_mut().take(31).zip(name.iter().take_while(|&&c| c != 0)) {
+            *to = from;
+        }
+        out
+    }
+
+    fn text(name: &[u16]) -> String {
+        String::from_utf16_lossy(name).trim_end_matches('\0').to_owned()
+    }
+
+    fn font_set(factory: &IDWriteFactory3, check: bool) -> IDWriteFontSet {
+        // SAFETY: DirectWrite calls checked for failure.
+        unsafe {
+            let mut collection = None;
+            factory.GetSystemFontCollection(false, &mut collection, check).unwrap();
+            collection.unwrap().GetFontSet().unwrap()
+        }
+    }
+
+    /// A property of a font of the set, in each language it is given in.
+    fn strings(set: &IDWriteFontSet, font: u32, id: DWRITE_FONT_PROPERTY_ID) -> Vec<Vec<u16>> {
+        let (mut exists, mut values) = (BOOL(0), None);
+        // SAFETY: the number is below the set's count, and each buffer has the size that DirectWrite gives.
+        unsafe {
+            set.GetPropertyValues3(font, id, &mut exists, &mut values).unwrap();
+            let Some(values) = values else { return Vec::new() };
+            (0..values.GetCount())
+                .map(|v| {
+                    let mut name = vec![0u16; values.GetStringLength(v).unwrap() as usize + 1];
+                    values.GetString(v, &mut name).unwrap();
+                    name.pop();
+                    name
+                })
+                .collect()
+        }
+    }
+
+    /// How many fonts of the set have each name, weight and style.
+    fn set_names(set: &IDWriteFontSet) -> BTreeMap<Name, usize> {
+        let mut out = BTreeMap::new();
+        // SAFETY: a count of the set's fonts.
+        let count = unsafe { set.GetFontCount() };
+        for font in 0..count {
+            let number = |id| strings(set, font, id).first().and_then(|v| String::from_utf16_lossy(v).parse::<f64>().ok());
+            let weight = number(DWRITE_FONT_PROPERTY_ID_WEIGHT).unwrap_or(-1.0) as i32;
+            let italic = number(DWRITE_FONT_PROPERTY_ID_STYLE).unwrap_or(0.0) != 0.0;
+            let families: BTreeSet<[u16; 32]> = strings(set, font, DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME).iter().map(|f| padded(f)).collect();
+            for family in families {
+                *out.entry((family, weight, italic)).or_default() += 1;
+            }
+        }
+        out
+    }
+
+    /// How many fonts GDI lists with each name, weight and style: the most entries for one character set.
+    fn listed_names(faces: &[(LOGFONTW, Looks)]) -> BTreeMap<Name, usize> {
+        let mut scripts: BTreeMap<(Name, u8), usize> = BTreeMap::new();
+        for face in faces {
+            *scripts.entry((name_of(&face.0), face.0.lfCharSet.0)).or_default() += 1;
+        }
+        let mut out: BTreeMap<Name, usize> = BTreeMap::new();
+        for ((name, _), n) in scripts {
+            let most = out.entry(name).or_default();
+            *most = n.max(*most);
+        }
+        out
+    }
+
+    /// The test font, renamed to `family`, which has as many letters as "Ubuntu".
+    fn renamed(dir: &std::path::Path, file: &str, family: &str) -> PathBuf {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
+        let mut data = std::fs::read(source).unwrap();
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+        for (from, to) in [(utf16("Ubuntu"), utf16(family)), (b"Ubuntu".to_vec(), family.as_bytes().to_vec())] {
+            assert_eq!(from.len(), to.len());
+            let mut i = 0;
+            while let Some(at) = data[i..].windows(from.len()).position(|w| w == from) {
+                data[i + at..i + at + to.len()].copy_from_slice(&to);
+                i += at + to.len();
+            }
+        }
+        let path = dir.join(file);
+        std::fs::write(&path, data).unwrap();
+        path
+    }
+
+    /// What GDI and DirectWrite list for a name while fonts of that name are loaded at run time.
+    fn same_name() {
+        // SAFETY: DirectWrite calls checked for failure, and a context that lives as long as the process.
+        let (factory, interop, dc) = unsafe {
+            let factory: IDWriteFactory3 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            let interop: IDWriteGdiInterop = factory.GetGdiInterop().unwrap();
+            (factory, interop, CreateCompatibleDC(None))
+        };
+        let dir = std::env::temp_dir().join(format!("gdi-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let installed = PathBuf::from(std::env::var("WINDIR").unwrap()).join("Fonts").join("tahoma.ttf");
+        let copy = dir.join("copy-of-tahoma");
+        std::fs::copy(&installed, &copy).unwrap();
+        let show = |what: &str, family: &str, file: &str| {
+            let mut entries: Vec<(LOGFONTW, Looks)> = Vec::new();
+            list(dc, padded(&family.encode_utf16().collect::<Vec<_>>()), add_face, &mut entries);
+            println!("== {what}: GDI lists {} entries for {family}", entries.len());
+            let counts = listed_names(&entries);
+            for (name, count) in &counts {
+                let group: Vec<_> = entries.iter().filter(|e| name_of(&e.0) == *name).collect();
+                let scripts: BTreeSet<u8> = group.iter().map(|e| e.0.lfCharSet.0).collect();
+                let looks: BTreeSet<&Looks> = group.iter().map(|e| &e.1).collect();
+                let full: BTreeSet<String> = group.iter().map(|e| text(&e.1.0)).collect();
+                let mut picked: BTreeMap<String, usize> = BTreeMap::new();
+                for e in &group {
+                    with_font(dc, &e.0, || {
+                        let path = face_file(&interop, dc);
+                        let file = path.as_ref().and_then(|p| p.file_name()).map_or("none".into(), |f| f.to_string_lossy().into_owned());
+                        *picked.entry(file).or_default() += 1;
+                    });
+                }
+                println!(
+                    "   weight {} italic {}: {} entries, {} scripts, {count} for one script, {} looks, full names {full:?}, files {picked:?}",
+                    name.1,
+                    name.2,
+                    group.len(),
+                    scripts.len(),
+                    looks.len()
+                );
+            }
+            for check in [false, true] {
+                let set = font_set(&factory, check);
+                let names = set_names(&set);
+                let with: BTreeMap<(i32, bool), usize> =
+                    names.iter().filter(|(n, _)| text(&n.0) == family).map(|(n, count)| ((n.1, n.2), *count)).collect();
+                // SAFETY: a count of the set's fonts, and numbers below it.
+                let has = (0..unsafe { set.GetFontCount() })
+                    .filter_map(|i| path_of(&unsafe { set.GetFontFaceReference(i).ok()?.GetFontFile().ok()? }))
+                    .any(|p| p.file_name().is_some_and(|f| f == file));
+                println!("   DirectWrite, check {check}: {with:?} for {family}, it has {file}: {has}");
+            }
+        };
+        show("nothing loaded", "Tahoma", "tahoma.ttf");
+        let mine = renamed(&dir, "renamed-tahoma", "Tahoma");
+        let fresh = renamed(&dir, "renamed-qwerty", "Qwerty");
+        for (what, family, path, flags) in [
+            ("another font of that name, for this process", "Tahoma", &mine, FR_PRIVATE),
+            ("a copy of the same font, for this process", "Tahoma", &copy, FR_PRIVATE),
+            ("another font of that name, for the session", "Tahoma", &mine, FONT_RESOURCE_CHARACTERISTICS(0)),
+            ("a copy of the same font, for the session", "Tahoma", &copy, FONT_RESOURCE_CHARACTERISTICS(0)),
+            ("a font of a new name, for this process", "Qwerty", &fresh, FR_PRIVATE),
+            ("a font of a new name, for the session", "Qwerty", &fresh, FONT_RESOURCE_CHARACTERISTICS(0)),
+        ] {
+            let wide = HSTRING::from(path.as_os_str());
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            // SAFETY: a NUL-terminated path that outlives the call.
+            let loaded = unsafe { AddFontResourceExW(&wide, flags, None) };
+            show(&format!("{what} ({loaded} loaded)"), family, &file);
+            if flags != FR_PRIVATE {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                show(&format!("{what}, three seconds later"), family, &file);
+            }
+            // SAFETY: the path that the font was loaded from.
+            let gone = unsafe { RemoveFontResourceExW(&wide, flags.0, None) };
+            println!("   unloaded: {}", gone.as_bool());
+        }
+        show("all unloaded", "Tahoma", "tahoma.ttf");
+    }
 
     pub fn main() {
         if let Some(mode) = std::env::args().nth(1) {
-            child(&mode);
+            if mode == "same-name" {
+                same_name()
+            } else {
+                child(&mode)
+            }
             return;
         }
         println!("processors: {}", std::env::var("NUMBER_OF_PROCESSORS").unwrap_or_default());
@@ -63,6 +243,9 @@ mod parts {
                 println!("{at_once} at once | {mode:>9} | {}", rows.join(" | "));
             }
         }
+        // Last, because it loads fonts for the session.
+        let out = Command::new(std::env::current_exe().unwrap()).arg("same-name").output().unwrap();
+        println!("SAME NAME {}\n{}\n{}", out.status, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
 
     fn child(mode: &str) {
@@ -122,6 +305,31 @@ mod parts {
         }
         let listed = faces.len();
         lap(format!("faces ({listed} listed)"));
+        if mode == "design" {
+            let names = set_names(&font_set(&factory, false));
+            lap(format!("names of DirectWrite's set ({})", names.len()));
+            let more: BTreeMap<Name, (usize, usize)> = listed_names(&faces)
+                .into_iter()
+                .map(|(name, n)| (name, (n, names.get(&name).copied().unwrap_or(0))))
+                .filter(|(_, (gdi, set))| gdi > set)
+                .collect();
+            let mut ask: Vec<LOGFONTW> = faces.iter().map(|f| f.0).filter(|f| more.contains_key(&name_of(f))).collect();
+            ask.sort_by_key(|f| (f.lfFaceName, f.lfWeight, f.lfItalic, f.lfCharSet.0));
+            ask.dedup_by_key(|f| (f.lfFaceName, f.lfWeight, f.lfItalic, f.lfCharSet.0));
+            let shown: Vec<String> = more.iter().map(|(n, (gdi, set))| format!("{} {} {}: {gdi} against {set}", text(&n.0), n.1, n.2)).collect();
+            lap(format!("compare, {} names to ask for {shown:?}", more.len()));
+            let mut found = BTreeSet::new();
+            for f in &ask {
+                with_font(dc, f, || {
+                    drop(head(dc));
+                    found.extend(face_file(&interop, dc));
+                });
+            }
+            lap(format!("first look, {} asked for ({} files)", ask.len(), found.len()));
+            ask.iter().for_each(|f| with_font(dc, f, || drop(head(dc))));
+            lap("next look".into());
+            return;
+        }
         let key = |f: &(LOGFONTW, Looks)| (f.0.lfFaceName, f.0.lfWeight, f.0.lfItalic, f.0.lfCharSet.0);
         let one_look = |a: &(LOGFONTW, Looks), b: &(LOGFONTW, Looks)| key(a).0 == key(b).0 && key(a).1 == key(b).1 && key(a).2 == key(b).2;
         faces.sort_by_key(key);
