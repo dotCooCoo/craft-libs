@@ -84,7 +84,7 @@ run_krilla() {
     krilla_patches+=(--config "patch.crates-io.$backend.path=\"$test_root/$backend\"")
   done
   # gate-profiles: allow(a copy of a vendored crate, outside this workspace)
-  cargo test --manifest-path "$test_root/krilla/Cargo.toml" --features pdf,rayon --lib "${krilla_patches[@]}" chunk_container::
+  cargo test --manifest-path "$test_root/krilla/Cargo.toml" --features pdf,rayon --lib "${krilla_patches[@]}" -- chunk_container:: graphics::image::
 }
 run_linesweeper() {
   test_locked linesweeper --lib --test regression

@@ -38,6 +38,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/29-separation-images.patch` | Images in the tints of one spot color | `graphics/image.rs` |
 | `patches/30-replacement-text.patch` | One replacement text for glyphs drawn in several calls | `content.rs`, `error.rs`, `graphics/optional_content.rs`, `surface.rs`, `text/group.rs` |
 | `patches/31-alpha-smoothing.patch` | Smoothing of an image and of its alpha channel | `configure/validate.rs`, `graphics/image.rs` |
+| `patches/32-image-tries-side-by-side.patch` | The two tries of a sampled image on two threads | `graphics/image.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -676,3 +677,20 @@ differ, so the second one gets the settings of the first.
 Tests: `crates/pdf/tests/image_smoothing.rs`.
 
 Dropping the patch: remove it once Krilla has a setting for the soft mask and tells such images apart.
+
+## 32: the two tries of a sampled image on two threads
+
+Each plane of a sampled image is compressed twice, without and with row prediction (patch 19), and
+the smaller stream is written. This patch compresses a plane of 64 KiB or more on two threads at the
+same time.
+
+- The raw try sets the size limit of the prediction when it ends. A prediction that ended earlier is
+  compared with the raw stream afterward. The result is the same as that of one thread.
+- When no thread can be started, as on WebAssembly, the calling thread makes both tries.
+- A panic on the second thread continues on the calling thread.
+
+Tests: `src/graphics/image.rs` (`a_plane_is_the_same_on_one_thread_and_on_two`,
+`two_tries_run_at_the_same_time`, `a_panic_of_the_second_try_is_the_callers`), run by
+`scripts/test-pdf-backends.sh krilla`.
+
+Dropping the patch: remove it together with patch 19.

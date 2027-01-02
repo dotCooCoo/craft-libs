@@ -1,0 +1,202 @@
+diff --git a/src/graphics/image.rs b/src/graphics/image.rs
+index 543afc4a51..ec0aaede39 100644
+--- a/src/graphics/image.rs
++++ b/src/graphics/image.rs
+@@ -15,6 +15,7 @@ use std::io::{Cursor, Write};
+ use flate2::write::ZlibEncoder;
+ use flate2::Compression;
+ use std::ops::DerefMut;
++use std::sync::atomic::{AtomicUsize, Ordering};
+ use std::sync::Arc;
+ 
+ use pdf_writer::{Finish, Name, Ref};
+@@ -105,11 +106,31 @@ struct SampledPlane {
+ 
+ impl SampledPlane {
+     fn new(data: &[u8], width: u32, components: usize, bits: BitsPerComponent) -> Self {
+-        let raw = deflate_encode(data);
+-        let predicted = ImagePredictor::new(width, components, bits.as_u8()).and_then(|params| {
+-            png_up_encode(data, width, components, bits, raw.len().saturating_sub(1))
+-                .map(|encoded| (encoded, params))
+-        });
++        let Some(params) = ImagePredictor::new(width, components, bits.as_u8()) else {
++            let raw = deflate_encode(data);
++            return Self {
++                raw,
++                predicted: None,
++            };
++        };
++        // The prediction stops at this size. The raw try sets it when it ends.
++        let limit = AtomicUsize::new(usize::MAX);
++        let raw_try = || {
++            let raw = deflate_encode(data);
++            limit.store(raw.len().saturating_sub(1), Ordering::Relaxed);
++            raw
++        };
++        let predicted_try = || png_up_encode(data, width, components, bits, &limit);
++        let (raw, predicted) = if data.len() < SIDE_BY_SIDE_BYTES {
++            let raw = raw_try();
++            (raw, predicted_try())
++        } else {
++            side_by_side(raw_try, predicted_try)
++        };
++        // A prediction that ended before the raw try has not been compared with it yet.
++        let predicted = predicted
++            .filter(|encoded| encoded.len() < raw.len())
++            .map(|encoded| (encoded, params));
+         Self { raw, predicted }
+     }
+ 
+@@ -140,20 +161,43 @@ impl SampledPlane {
+     }
+ }
+ 
+-/// Optional output never grows beyond the raw compressed size. Allocation/compression failure
+-/// discards only this candidate, preserving the existing raw-deflate path and accepted inputs.
+-struct PredictionBuffer {
++/// Samples of fewer bytes are compressed on the calling thread only.
++const SIDE_BY_SIDE_BYTES: usize = 64 * 1024;
++
++/// Runs `first` on this thread and `second` on another one, and returns both results. When no
++/// thread can be started, as on WebAssembly, `second` runs here after `first`. A panic of
++/// `second` continues on this thread.
++fn side_by_side<A, B: Send>(first: impl FnOnce() -> A, second: impl Fn() -> B + Sync) -> (A, B) {
++    std::thread::scope(|scope| {
++        let worker = std::thread::Builder::new()
++            .name("krilla-image".to_owned())
++            .spawn_scoped(scope, &second);
++        let first = first();
++        let second = match worker {
++            Ok(worker) => worker
++                .join()
++                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
++            Err(_) => second(),
++        };
++        (first, second)
++    })
++}
++
++/// Optional output stops growing beyond the raw compressed size once that size is set.
++/// Allocation/compression failure discards only this candidate, preserving the existing
++/// raw-deflate path and accepted inputs.
++struct PredictionBuffer<'a> {
+     data: Vec<u8>,
+-    limit: usize,
++    limit: &'a AtomicUsize,
+ }
+ 
+-impl Write for PredictionBuffer {
++impl Write for PredictionBuffer<'_> {
+     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+         if self
+             .data
+             .len()
+             .checked_add(bytes.len())
+-            .is_none_or(|len| len > self.limit)
++            .is_none_or(|len| len > self.limit.load(Ordering::Relaxed))
+         {
+             return Err(std::io::Error::other("image prediction is not smaller"));
+         }
+@@ -174,7 +218,7 @@ fn png_up_encode(
+     width: u32,
+     components: usize,
+     bits: BitsPerComponent,
+-    limit: usize,
++    limit: &AtomicUsize,
+ ) -> Option<Vec<u8>> {
+     let row_len = usize::try_from(width)
+         .ok()?
+@@ -1130,6 +1174,93 @@ mod tests {
+         assert!(alpha.is_some());
+     }
+ 
++    /// `len` bytes without repeats that compression could use.
++    fn noise(len: usize) -> Vec<u8> {
++        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
++        std::iter::repeat_with(|| {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            (state >> 32) as u8
++        })
++        .take(len)
++        .collect()
++    }
++
++    /// The planes that one thread makes: the raw stream, and the predicted one when it is smaller.
++    fn planes_in_turn(
++        data: &[u8],
++        width: u32,
++        components: usize,
++        bits: super::BitsPerComponent,
++    ) -> (Vec<u8>, Option<Vec<u8>>) {
++        let raw = super::deflate_encode(data);
++        let limit = super::AtomicUsize::new(raw.len() - 1);
++        let predicted = super::png_up_encode(data, width, components, bits, &limit);
++        (raw, predicted)
++    }
++
++    #[test]
++    fn a_plane_is_the_same_on_one_thread_and_on_two() {
++        use super::BitsPerComponent::{Eight, Sixteen};
++        for (width, components, bits) in [(256, 1, Eight), (256, 3, Eight), (128, 3, Sixteen)] {
++            let row = width as usize * components * usize::from(bits.as_u8() / 8);
++            let over = super::SIDE_BY_SIDE_BYTES / row + 1;
++            for rows in [8, over] {
++                // Each row is the one above it plus one, so the prediction is smaller.
++                let first = noise(row);
++                let ramp: Vec<u8> = (0..rows)
++                    .flat_map(|y| first.iter().map(move |v| v.wrapping_add(y as u8)))
++                    .collect();
++                let plane = super::SampledPlane::new(&ramp, width, components, bits);
++                let (raw, predicted) = planes_in_turn(&ramp, width, components, bits);
++                assert!(predicted.is_some(), "{rows} rows of {row} bytes");
++                assert_eq!(plane.raw, raw);
++                assert_eq!(plane.predicted.map(|(data, _)| data), predicted);
++
++                // Noise gets larger with the byte that marks each row, so only the raw stream is kept.
++                let noise = noise(row * rows);
++                let plane = super::SampledPlane::new(&noise, width, components, bits);
++                let (raw, _) = planes_in_turn(&noise, width, components, bits);
++                assert_eq!(plane.raw, raw);
++                assert!(plane.predicted.is_none(), "{rows} rows of {row} bytes");
++            }
++        }
++    }
++
++    #[test]
++    fn two_tries_run_at_the_same_time() {
++        use std::sync::mpsc::channel;
++        use std::sync::Mutex;
++        use std::time::Duration;
++        // Each side waits for the other one, which one thread could not do.
++        let wait = Duration::from_secs(60);
++        let (to_second, from_first) = channel();
++        let (to_first, from_second) = channel();
++        let second_ends = Mutex::new((to_first, from_first));
++        let results = super::side_by_side(
++            || {
++                to_second.send(1).unwrap();
++                from_second.recv_timeout(wait)
++            },
++            || {
++                let (to_first, from_first) = &*second_ends.lock().unwrap();
++                to_first.send(2).unwrap();
++                from_first.recv_timeout(wait)
++            },
++        );
++        assert_eq!(results, (Ok(2), Ok(1)));
++    }
++
++    #[test]
++    fn a_panic_of_the_second_try_is_the_callers() {
++        let result = std::panic::catch_unwind(|| {
++            super::side_by_side(|| 1, || -> u8 { panic!("the second try failed") })
++        });
++        let panic = result.unwrap_err();
++        assert_eq!(panic.downcast_ref::<&str>(), Some(&"the second try failed"));
++    }
++
+     #[test]
+     fn invalid_jpeg_image() {
+         let e = Image::from_jpeg(Arc::new(b"dfngiudfg".to_vec()).into(), false);

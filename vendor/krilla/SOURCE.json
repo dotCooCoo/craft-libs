@@ -177,7 +177,7 @@
     {
       "path": "src/graphics/image.rs",
       "upstream_sha256": "61324d6426ac79aa5322d0d33a95532934cd1e41797a9dad6302210a2b799d5d",
-      "sha256": "9df684d54d0de0b3c7e18aac2ea903aa0945a719a1076c2856b76a71a3688a84"
+      "sha256": "b4f04ba13c4a156e81251e15b955f5a174bc53c1a7a68416ab53e00ce96f9de0"
     },
     {
       "path": "src/graphics/mask.rs",
