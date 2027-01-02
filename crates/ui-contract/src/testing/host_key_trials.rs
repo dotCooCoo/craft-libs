@@ -35,8 +35,7 @@ fn field() -> Id {
 #[trial]
 fn a_release_of_a_typed_key_alone_stays_in_the_window_that_read_its_press() {
     use crate::runtime::egui::input::{Arrived, HeldInput, RawInput};
-    let key = |key, physical_key, pressed| Event::Key { key, physical_key, pressed, repeat: false, modifiers: Modifiers::NONE };
-    let (release, letter) = (key(Key::Enter, None, false), key(Key::A, Some(Key::A), true));
+    let (release, letter) = (fixture::typed_key_release(Key::Enter), key_press(Key::A, Modifiers::NONE));
     let frames = Frames::new();
     let mut input = RawInput { events: vec![release.clone(), letter.clone()], ..RawInput::default() };
     let mut events = Arrived::take(&frames.ctx, &mut input, &[], None);

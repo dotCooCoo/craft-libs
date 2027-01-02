@@ -406,6 +406,11 @@ pub(crate) fn run_frame(
     }
 }
 
+/// The release of `key` that names the typed key alone, without the physical key that types it.
+pub(crate) fn typed_key_release(key: Key) -> Event {
+    Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }
+}
+
 /// Whether a press of `key` is in this pass's input, that is, no component took it.
 pub(crate) fn key_reached(ctx: &Context, key: Key) -> bool {
     ctx.input(|input| input.key_pressed(key))
