@@ -24,24 +24,38 @@ pub(super) fn applies(src: &str) -> bool {
 
 /// The findings of a file. `test`: the whole file is test code.
 pub(super) fn check(tree: &syn::File, test: bool) -> Vec<Finding> {
-    let mut items = TestItems { test, findings: Vec::new() };
-    items.visit_file(tree);
-    items.findings
+    let mut findings = Vec::new();
+    read_test_items(tree, test, |_, tokens| report(tokens, &mut findings));
+    findings
 }
 
-/// The walk over the items of test code. Each function, constant or macro is read as a whole, with the items inside it.
-struct TestItems {
+/// Calls `read` with the tokens of each function, constant, macro or other item of test code, as a whole with the items
+/// inside it. The first argument has the items of each module around it, the file's first. `test`: the whole file is test
+/// code.
+pub(super) fn read_test_items<'ast>(tree: &'ast syn::File, test: bool, read: impl FnMut(&[&'ast [Item]], TokenStream)) {
+    TestItems { test, modules: vec![tree.items.as_slice()], read }.visit_file(tree);
+}
+
+/// The walk over the items of test code.
+struct TestItems<'ast, F> {
     /// Whether the current node is test code.
     test: bool,
-    findings: Vec<Finding>,
+    /// The items of each module around the current node, the file's first.
+    modules: Vec<&'ast [Item]>,
+    read: F,
 }
 
-impl<'ast> Visit<'ast> for TestItems {
+impl<'ast, F: FnMut(&[&'ast [Item]], TokenStream)> Visit<'ast> for TestItems<'ast, F> {
     fn visit_item(&mut self, item: &'ast Item) {
         let outer = self.test;
         self.test |= is_test_code(item_attrs(item));
         match item {
-            Item::Mod(_) | Item::Impl(_) | Item::Trait(_) => visit::visit_item(self, item),
+            Item::Mod(module) => {
+                self.modules.push(module.content.as_ref().map(|(_, items)| items.as_slice()).unwrap_or_default());
+                visit::visit_item(self, item);
+                self.modules.pop();
+            }
+            Item::Impl(_) | Item::Trait(_) => visit::visit_item(self, item),
             item => self.read(item.to_token_stream()),
         }
         self.test = outer;
@@ -59,29 +73,32 @@ impl<'ast> Visit<'ast> for TestItems {
     }
 }
 
-impl TestItems {
-    /// Reports the paths in `tokens`, one item, that no lookup at run time comes before.
+impl<'ast, F: FnMut(&[&'ast [Item]], TokenStream)> TestItems<'ast, F> {
     fn read(&mut self, tokens: TokenStream) {
-        if !self.test {
-            return;
+        if self.test {
+            (self.read)(&self.modules, tokens);
         }
-        let mut paths = Paths::default();
-        paths.tokens(tokens, false);
-        let Paths { built, looked_up, reads_variables } = paths;
-        for (span, binary) in built {
-            if reads_variables && looked_up.iter().any(|variable| variable.may_be(binary.as_deref())) {
-                continue;
-            }
-            let binary = binary.as_deref().unwrap_or("name");
-            self.findings.push(finding(
-                BUILT_PATH,
-                span,
-                format!(
-                    "this is the path of the binary on the computer that built the test; CI runs the tests from an archive on other computers, \
-                     where it does not exist; call `craft_testkit::bin_path!(\"{binary}\")` in the test, which looks the path up when it runs"
-                ),
-            ));
+    }
+}
+
+/// Reports the paths in `tokens`, one item, that no lookup at run time comes before.
+fn report(tokens: TokenStream, findings: &mut Vec<Finding>) {
+    let mut paths = Paths::default();
+    paths.tokens(tokens, false);
+    let Paths { built, looked_up, reads_variables } = paths;
+    for (span, binary) in built {
+        if reads_variables && looked_up.iter().any(|variable| variable.may_be(binary.as_deref())) {
+            continue;
         }
+        let binary = binary.as_deref().unwrap_or("name");
+        findings.push(finding(
+            BUILT_PATH,
+            span,
+            format!(
+                "this is the path of the binary on the computer that built the test; CI runs the tests from an archive on other computers, \
+                 where it does not exist; call `craft_testkit::bin_path!(\"{binary}\")` in the test, which looks the path up when it runs"
+            ),
+        ));
     }
 }
 

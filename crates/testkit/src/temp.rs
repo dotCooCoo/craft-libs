@@ -29,7 +29,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// How many random characters follow the tag in a folder name.
-const RANDOM_CHARS: usize = 10;
+pub(crate) const RANDOM_CHARS: usize = 10;
 
 /// The file [`TempDir::new`] makes, reads and removes in a new folder on Unix to learn which user
 /// owns the files this process makes.
@@ -68,7 +68,7 @@ impl TempDir {
     }
 
     /// Makes the folder in `root`, with `random` random characters after the tag.
-    fn new_in(tag: &str, root: &Path, random: usize) -> io::Result<Self> {
+    pub(crate) fn new_in(tag: &str, root: &Path, random: usize) -> io::Result<Self> {
         one_name("tag", tag)?;
         let prefix = format!("craft-testkit-{tag}-");
         let mut builder = tempfile::Builder::new();

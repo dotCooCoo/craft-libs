@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -15,6 +15,7 @@ use craft_ipc::client::Client;
 use craft_ipc::server::{Activate, Activation, ControlSink, Frames, Server, ServerConfig};
 use craft_ipc::wire;
 use craft_ipc::{Endpoint, InstanceRecord, LinkError, RuntimeDir};
+use craft_testkit::unix_socket::{ShortFolder, listen};
 
 const W: u32 = 4;
 const H: u32 = 3;
@@ -261,13 +262,14 @@ fn a_bad_magic_and_a_bad_header_do_not_panic_the_server() {
 }
 
 /// A one-shot fake server. Answers auth and attach, then sends `bytes` and closes.
-fn fake_server(bytes: Vec<u8>) -> (InstanceRecord, std::thread::JoinHandle<()>, Tmp) {
+fn fake_server(bytes: Vec<u8>) -> (InstanceRecord, std::thread::JoinHandle<()>, (ShortFolder, Tmp)) {
     static NEXT_FAKE: AtomicU64 = AtomicU64::new(0);
     let serial = NEXT_FAKE.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("cl-fk-{}-{serial}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("s.sock");
-    let listener = UnixListener::bind(&path).unwrap();
+    let short = ShortFolder::new(&dir).unwrap();
+    let path = short.path().join("s.sock");
+    let listener = listen(&path).unwrap();
     let record = InstanceRecord::new("fake", "0", std::process::id(), Endpoint::Unix { path: path.to_string_lossy().into_owned() }).unwrap();
     let handle = std::thread::spawn(move || {
         let Ok((mut stream, _)) = listener.accept() else { return };
@@ -282,7 +284,7 @@ fn fake_server(bytes: Vec<u8>) -> (InstanceRecord, std::thread::JoinHandle<()>, 
         stream.read_exact(&mut header).unwrap();
         stream.write_all(&bytes).unwrap();
     });
-    (record, handle, Tmp(dir))
+    (record, handle, (short, Tmp(dir)))
 }
 
 fn cfrm(header: &Value, declared_payload: u64, payload: &[u8]) -> Vec<u8> {

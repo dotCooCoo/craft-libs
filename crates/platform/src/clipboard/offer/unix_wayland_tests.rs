@@ -3,13 +3,14 @@
 
 use std::io::Write;
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use craft_testkit::unix_socket::{ShortFolder, listen};
 use wayland_protocols::ext::data_control::v1::server::{
     ext_data_control_device_v1::{self as device, ExtDataControlDeviceV1},
     ext_data_control_manager_v1::{self as manager, ExtDataControlManagerV1},
@@ -339,8 +340,9 @@ fn copied_file(socket: &std::ffi::OsStr) -> PathBuf {
 fn run_in_session(name: &str, session: Session) {
     // Tests of one process run at the same time, so each session has a socket of its own.
     static SESSIONS: AtomicUsize = AtomicUsize::new(0);
-    let socket = std::env::temp_dir().join(format!("craft-offer-{}-{}", std::process::id(), SESSIONS.fetch_add(1, Ordering::Relaxed)));
-    let listener = UnixListener::bind(&socket).unwrap();
+    let folder = ShortFolder::new(&std::env::temp_dir()).unwrap();
+    let socket = folder.path().join(format!("craft-offer-{}-{}", std::process::id(), SESSIONS.fetch_add(1, Ordering::Relaxed)));
+    let listener = listen(&socket).unwrap();
     // It accepts until this process ends: the clipboard opens as many connections as it needs.
     let stop = stop_file(socket.as_os_str());
     let stopped = stop.clone();

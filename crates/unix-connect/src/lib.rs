@@ -69,7 +69,8 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use std::io::{Read as _, Write as _};
-    use std::os::unix::net::UnixListener;
+
+    use craft_testkit::unix_socket::{ShortFolder, listen};
 
     use super::*;
 
@@ -117,8 +118,9 @@ mod tests {
     #[test]
     fn a_connection_carries_bytes_and_blocks() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("s");
-        let listener = UnixListener::bind(&path).unwrap();
+        let short = ShortFolder::new(folder.path()).unwrap();
+        let path = short.path().join("s");
+        let listener = listen(&path).unwrap();
         let mut stream = connect_unix(&path, LONG).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         peer.write_all(b"hi").unwrap();
@@ -143,7 +145,8 @@ mod tests {
             assert_eq!(connect_unix(path, LONG).unwrap_err().kind(), ErrorKind::InvalidInput, "{path:?}");
         }
         let folder = tempfile::tempdir().unwrap();
-        assert_eq!(connect_unix(folder.path().join("none"), LONG).unwrap_err().kind(), ErrorKind::NotFound);
+        let short = ShortFolder::new(folder.path()).unwrap();
+        assert_eq!(connect_unix(short.path().join("none"), LONG).unwrap_err().kind(), ErrorKind::NotFound);
     }
 
     // Other systems refuse a connection to a full queue at once.
@@ -151,7 +154,8 @@ mod tests {
     #[test]
     fn a_connect_to_a_full_queue_ends_with_the_limit() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("full");
+        let short = ShortFolder::new(folder.path()).unwrap();
+        let path = short.path().join("full");
         let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
         listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
         // The queue has room for one connection.

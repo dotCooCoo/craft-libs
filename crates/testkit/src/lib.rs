@@ -58,6 +58,9 @@
 //! is best effort; `temp::TempDir::close` returns the error. The Unix privacy check reads the mode
 //! bits only; it does not read POSIX or NFSv4 access control lists.
 //!
+//! On Unix, `unix_socket::listen` and `unix_socket::datagram` bind a socket in a folder whose path has any length, and
+//! `unix_socket::ShortFolder` gives a folder a path that fits the address of a socket.
+//!
 //! On targets other than `wasm32`, `port::ReservedPort` holds a loopback TCP port number for one
 //! test, which can listen on it, stop and listen again without another test or program getting the
 //! number in between.
@@ -168,6 +171,8 @@ pub mod skip;
 pub mod strategies;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod temp;
+#[cfg(unix)]
+pub mod unix_socket;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod waiting;
 

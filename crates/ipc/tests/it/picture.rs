@@ -279,6 +279,7 @@ mod bytes {
     use std::os::unix::net::UnixStream;
 
     use craft_ipc::{Endpoint, wire};
+    use craft_testkit::unix_socket::{ShortFolder, listen};
 
     use super::*;
 
@@ -391,12 +392,13 @@ mod bytes {
     }
 
     /// A server for one connection. It answers auth and attach, runs `then` and closes.
-    fn fake_server(then: impl FnOnce(&mut UnixStream) + Send + 'static) -> (InstanceRecord, std::thread::JoinHandle<()>, Tmp) {
+    fn fake_server(then: impl FnOnce(&mut UnixStream) + Send + 'static) -> (InstanceRecord, std::thread::JoinHandle<()>, (ShortFolder, Tmp)) {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!("cl-pfk-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("s.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let short = ShortFolder::new(&dir).unwrap();
+        let path = short.path().join("s.sock");
+        let listener = listen(&path).unwrap();
         let endpoint = Endpoint::Unix { path: path.to_str().unwrap().into() };
         let record = InstanceRecord::new("fake", "0", std::process::id(), endpoint).unwrap();
         let handle = std::thread::spawn(move || {
@@ -408,7 +410,7 @@ mod bytes {
             wire::write_line(&mut stream, &wire::reply_ok(&json!(1), json!({}))).unwrap();
             then(&mut stream);
         });
-        (record, handle, Tmp(dir))
+        (record, handle, (short, Tmp(dir)))
     }
 
     #[test]

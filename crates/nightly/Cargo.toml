@@ -13,5 +13,8 @@ repository.workspace = true
 uds_windows = "1.2.1"
 winsafe = { version = "0.0.29", default-features = false, features = ["kernel"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+craft-testkit = { workspace = true }
+
 [lints]
 workspace = true

@@ -293,6 +293,11 @@
 //!   `resolve_binary`, and in a function, constant or macro that also reads `NEXTEST_BIN_EXE_name` or
 //!   `CARGO_BIN_EXE_name` with `var` or `var_os`, which can have the built path as its last choice. The rule does not
 //!   follow a lookup in another function.
+//! - `test/socket-path`: `UnixListener::bind` or `UnixDatagram::bind` in test code, called or passed on. It fails when the
+//!   path is longer than 107 bytes on Linux or 103 on macOS, and a test cannot know how long the path of the temporary
+//!   folder is. `listen` and `datagram` of `craft_testkit::unix_socket` bind at a longer path too, and its `ShortFolder`
+//!   has the path for a client. The types of `uds_windows` pass. A socket that a test binds through `socket2` or
+//!   `bind_addr`, and one that the code under test binds, are not seen.
 //!
 //! In code that ships, six more:
 //!
@@ -353,6 +358,7 @@ mod root_command;
 mod shipped;
 mod short_limit;
 mod silent_skip;
+mod socket_path;
 mod socket_wait;
 mod system_helper;
 mod system_unwrap;
@@ -442,6 +448,8 @@ pub const LOST_ERROR: &str = "test/lost-error";
 pub const EITHER_OUTCOME: &str = "test/either-outcome";
 /// Rule id of a test that starts a binary by its path on the computer that built the test.
 pub const BUILT_PATH: &str = "test/built-path";
+/// Rule id of a test that binds a Unix socket at a path that can be too long for the address of a socket.
+pub const SOCKET_PATH: &str = "test/socket-path";
 /// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
@@ -486,7 +494,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 37] = [
+const FORMS: [MarkerForm; 38] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -524,9 +532,10 @@ const FORMS: [MarkerForm; 37] = [
     MarkerForm { prefix: "test/either-outcome: allow", rule: TEST_MARKER, covers: "test/either-outcome finding" },
     MarkerForm { prefix: "test/built-path: allow", rule: TEST_MARKER, covers: "test/built-path finding" },
     MarkerForm { prefix: "test/silent-skip: allow", rule: TEST_MARKER, covers: "test/silent-skip finding" },
+    MarkerForm { prefix: "test/socket-path: allow", rule: TEST_MARKER, covers: "test/socket-path finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 37] = [
+const RULES: [&str; 38] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -564,6 +573,7 @@ const RULES: [&str; 37] = [
     EITHER_OUTCOME,
     BUILT_PATH,
     SILENT_SKIP,
+    SOCKET_PATH,
 ];
 
 const USAGE: &str = "usage:
@@ -580,7 +590,8 @@ const USAGE: &str = "usage:
       checkout changes, helpers that only the tests of some systems use, tests that the replay audit of memoized
       views fails, tests that end the read of a socket the way only some systems do, assertions that fail without
       saying what the error was or that hold for a success and for a failure, tests that start a binary by its
-      path on the computer that built them, tests that leave checks out for what the computer lacks and print no
+      path on the computer that built them, tests that bind a Unix socket at a path that can be too long for one,
+      tests that leave checks out for what the computer lacks and print no
       line about it, files of /proc with a process's name read as UTF-8, connections to Unix sockets that wait
       with no limit, PNG files decoded with no check of the palette, calls into an image decoder that panics on
       some files where nothing catches the panic, also in <root>/vendor, areas of polygons measured from the origin,
@@ -886,6 +897,9 @@ impl FileScan {
         }
         if built_path::applies(src) {
             outside_tests.extend(built_path::check(tree, test > 0));
+        }
+        if socket_path::applies(src) {
+            outside_tests.extend(socket_path::check(tree, test > 0));
         }
         if src.contains("MemoView") {
             outside_tests.extend(replay_count::check(tree));

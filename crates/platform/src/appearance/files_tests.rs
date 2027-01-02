@@ -141,7 +141,7 @@ fn a_gtk_file_that_cannot_be_read_keeps_its_caret_values() {
     write(&dir, "gtk-4.0/settings.ini", "[Settings]\n");
     assert_eq!(files.reread(&dir), slow, "a removed key says nothing");
     std::fs::remove_file(&newest).unwrap();
-    let _socket = std::os::unix::net::UnixListener::bind(&newest).unwrap();
+    let _socket = craft_testkit::unix_socket::listen(&newest).unwrap();
     assert_eq!(super::read_settings(&newest).unwrap(), None, "a socket is not a settings file");
     clear(&dir);
     assert_eq!(files.reread(&dir), None);

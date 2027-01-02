@@ -1080,8 +1080,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn allows_unix_single_instance_socket_live_and_stale_and_rejects_elsewhere() {
+        use craft_testkit::unix_socket::listen;
         use std::os::unix::fs::symlink;
-        use std::os::unix::net::UnixListener;
 
         let tmp = TempDir::new_short("s");
         let home = tmp.path().join("h");
@@ -1094,7 +1094,7 @@ mod tests {
         let env = test_env_with_home(&home);
 
         let sock_path = single_instance.join("instance.sock");
-        let listener = UnixListener::bind(&sock_path).expect("bind unix socket");
+        let listener = listen(&sock_path).expect("bind unix socket");
 
         // Live socket inside single-instance/ is accepted (second-document handoff).
         assert!(validate_and_prepare_root_with(&profile, &spec, &env, None).is_ok());
@@ -1118,7 +1118,7 @@ mod tests {
 
         // Socket outside single-instance/ is still rejected.
         let root_sock = profile.join("outside.sock");
-        let _root_listener = UnixListener::bind(&root_sock).expect("bind root socket");
+        let _root_listener = listen(&root_sock).expect("bind root socket");
         assert!(matches!(validate_and_prepare_root_with(&profile, &spec, &env, None), Err(ProfileError::UnsupportedEntryType(_))));
     }
 

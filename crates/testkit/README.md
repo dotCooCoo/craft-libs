@@ -386,6 +386,22 @@ std::fs::write(dir.file("out.png")?, &png)?;
 
 On macOS, `temp::share_new_entries(dir)` gives a folder an access control list entry that every file and folder made in it from then on also gets, and that lets every account read them. Make a private file in such a folder to test that it does not keep the entry.
 
+## unix_socket
+
+The address of a Unix socket holds a path of at most 107 bytes on Linux and 103 on macOS, and the path of the temporary folder can be longer. On Unix, `unix_socket::listen(path)` and `unix_socket::datagram(path)` bind a socket in a folder whose path has any length. The name of the socket itself can have about 50 bytes.
+
+Keep the value that `datagram` returns as long as another socket answers to its address.
+
+A client has the same limit. `unix_socket::ShortFolder::new(folder)` gives a folder a path of at most 50 bytes: its own, or that of a link in a new folder in `/tmp`, which is removed when the value is dropped.
+
+```rust
+let dir = craft_testkit::TempDir::new("server")?;
+let short = craft_testkit::unix_socket::ShortFolder::new(dir.path())?;
+let path = short.path().join("s");
+let listener = craft_testkit::unix_socket::listen(&path)?;
+let client = std::os::unix::net::UnixStream::connect(&path)?;
+```
+
 ## log
 
 The `log` feature adds `craft_testkit::log` and the `log` dependency. The module is built on every target except `wasm32`.

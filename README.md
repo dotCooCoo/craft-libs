@@ -560,7 +560,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   tests and reads their version under a byte limit and a timeout. Its `fixtures` module (native targets
   only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp`
   module makes a new test folder, private to the user on Unix, that is removed with its contents when
-  dropped (best effort). Its `port` module (native targets only) holds a loopback port number for one
+  dropped (best effort). Its `unix_socket` module (Unix only) binds a socket in a folder whose path is
+  longer than the address of a socket. Its `port` module (native targets only) holds a loopback port number for one
   test, which can close it and listen on it again. Its `peak_memory` module (Linux only) measures how far a
   call raises the peak of the memory a process has allocated. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,

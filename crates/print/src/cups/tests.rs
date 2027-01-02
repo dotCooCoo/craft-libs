@@ -6,6 +6,7 @@ use crate as spool;
 use crate::cups::{self as ipp, Server};
 use crate::submission::{Failure, JobId, NativeStatus, Receipt};
 use craft_testkit::port::ReservedPort;
+use craft_testkit::unix_socket::ShortFolder;
 use craft_ui::testing::trial;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -27,18 +28,19 @@ struct FakeCups {
     requests: Receiver<Vec<u8>>,
     stopping: Arc<AtomicBool>,
     listener: JoinHandle<()>,
+    /// The folder of a unix socket, with its short path.
+    _folder: Option<(ShortFolder, tempfile::TempDir)>,
 }
 
 impl FakeCups {
     fn on_unix(replies: Vec<Vec<u8>>) -> std::io::Result<Self> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("cups.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path)?;
-        // The socket must outlive this function; the folder is left for the process to reap.
-        std::mem::forget(dir);
+        let short = ShortFolder::new(dir.path())?;
+        let path = short.path().join("cups.sock");
+        let listener = craft_testkit::unix_socket::listen(&path)?;
         let stopping = Arc::new(AtomicBool::new(false));
         let (requests, listener) = listen_unix(listener, replies, stopping.clone());
-        Ok(FakeCups { server: Server::Unix(path), requests, stopping, listener })
+        Ok(FakeCups { server: Server::Unix(path), requests, stopping, listener, _folder: Some((short, dir)) })
     }
 
     fn on_tcp(replies: Vec<Vec<u8>>) -> std::io::Result<Self> {
@@ -46,7 +48,7 @@ impl FakeCups {
         let server = Server::Tcp(listener.local_addr()?);
         let stopping = Arc::new(AtomicBool::new(false));
         let (requests, listener) = listen_tcp(listener, replies, stopping.clone());
-        Ok(FakeCups { server, requests, stopping, listener })
+        Ok(FakeCups { server, requests, stopping, listener, _folder: None })
     }
 
     fn request(&self) -> Result<Vec<u8>, mpsc::RecvTimeoutError> {

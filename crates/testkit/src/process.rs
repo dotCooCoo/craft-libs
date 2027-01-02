@@ -789,15 +789,13 @@ mod tests {
 
     #[cfg(unix)]
     fn held_descendant_command(directory: &std::path::Path, script: &str) -> (Command, std::os::unix::net::UnixListener) {
-        use std::os::unix::net::UnixListener;
-
-        let control = directory.join("control");
-        let listener = UnixListener::bind(&control).unwrap();
+        let listener = crate::unix_socket::listen(&directory.join("control")).unwrap();
         listener.set_nonblocking(true).unwrap();
         let mut command = sh(script);
         command.arg("sh").arg(std::env::current_exe().unwrap());
         command.current_dir(directory);
-        command.env("CRAFT_TEST_PROCESS_CONTROL", control);
+        // The descendant runs in `directory`, whose whole path can be too long for the address of a socket.
+        command.env("CRAFT_TEST_PROCESS_CONTROL", "control");
         command.env("CRAFT_TEST_PROCESS_READY", directory.join("ready"));
         (command, listener)
     }

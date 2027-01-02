@@ -11,13 +11,14 @@ use std::path::{Path, PathBuf};
 use craft_design_lint::{
     BUILT_PATH, COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, EITHER_OUTCOME, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER,
     LOGGED_CREDENTIAL, LOST_ERROR, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, PROCESS_TEXT, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED,
-    SAVE_KEY, SHORT_LIMIT, SILENT_SKIP, SLEEP, SOCKET_WAIT, SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
-    THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    SAVE_KEY, SHORT_LIMIT, SILENT_SKIP, SLEEP, SOCKET_PATH, SOCKET_WAIT, SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE,
+    TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 20] = [
+const RULES: [(&str, &str, &[usize]); 21] = [
     (BUILT_PATH, "built-path.rs", &[3, 7, 9, 10, 18, 24, 31, 36, 44, 45, 52, 58]),
+    (SOCKET_PATH, "socket-path.rs", &[4, 11, 18, 19, 20]),
     (SILENT_SKIP, "silent-skip.rs", &[12, 20, 29, 34, 38, 45, 51, 59, 66, 75, 83, 91, 109, 114, 127, 136, 147, 156, 165, 189, 198]),
     (LOST_ERROR, "lost-error.rs", &[5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 22, 26, 27, 33, 35]),
     (EITHER_OUTCOME, "either-outcome.rs", &[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 25]),
@@ -135,6 +136,52 @@ fn a_built_path_outside_tests_is_not_checked() {
     let program = "fn cli() -> &'static str {\n    env!(\"CARGO_BIN_EXE_my-cli\")\n}\n";
     assert_eq!(hits_at("crates/x/src/lib.rs", program), []);
     assert_eq!(hits_at("crates/x/src/lib.rs", &format!("#[cfg(test)]\nmod tests {{\n{program}}}\n")), [(BUILT_PATH, 4)]);
+}
+
+#[test]
+fn a_socket_path_outside_tests_is_not_checked() {
+    let server = "fn serve(path: &Path) -> Result<UnixListener> {\n    UnixListener::bind(path)\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", server), []);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &format!("#[cfg(test)]\nmod tests {{\n{server}}}\n")), [(SOCKET_PATH, 4)]);
+}
+
+/// The socket types of Unix and of Windows have the same names.
+#[test]
+fn a_socket_type_is_the_one_that_the_imports_around_it_name() {
+    let (unix, windows) = ("use std::os::unix::net::*;", "use uds_windows::UnixListener;");
+    let module = |imports: &str, body: &str| format!("mod m {{ {imports} fn f() {{ {body} }} }}");
+    let bind = "UnixListener::bind(p);";
+    let cases = [
+        // A module sees neither the imports of its neighbor nor those of the file.
+        (format!("{} {}", module(windows, ""), module(unix, bind)), 1),
+        (format!("{} {}", module(unix, ""), module(windows, bind)), 0),
+        (format!("{windows} {}", module(unix, bind)), 1),
+        (format!("{windows} {}", module("use super::*;", bind)), 0),
+        (format!("{windows} {}", module("use super::UnixListener as L;", "L::bind(p);")), 0),
+        // An import in a block hides the one of the module, in that block alone.
+        (module(unix, &format!("{{ {windows} {bind} }}")), 0),
+        (module(unix, &format!("{{ {windows} {bind} }} {bind}")), 1),
+        (module(windows, &format!("{{ {unix} {bind} }} {bind}")), 1),
+        // Other names of the crate and of a type.
+        (module("use uds_windows as uds;", "uds::UnixListener::bind(p);"), 0),
+        (module("use uds_windows::{self as uds};", "uds::UnixListener::bind(p);"), 0),
+        (module("use uds_windows::*;", bind), 0),
+        (module("use uds_windows::UnixListener as L; use std::os::unix::net::UnixListener;", "L::bind(p); UnixListener::bind(p);"), 1),
+        (module("use std::os::unix::net as uds;", "uds::UnixListener::bind(p);"), 1),
+        (module("", "return ::uds_windows::UnixListener::bind(p);"), 0),
+        // A path through the module around it.
+        (format!("use uds_windows as uds; {}", module("", "super::uds::UnixListener::bind(p);")), 0),
+        (format!("use uds_windows as uds; {}", module("use super::uds::UnixListener as L;", "L::bind(p);")), 0),
+        (format!("{windows} mod a {{ {} }}", module("use super::super::*;", bind)), 0),
+        (format!("{windows} mod a {{ {} }}", module("use super::*;", bind)), 1),
+        // Each system has its own import.
+        (module(&format!("#[cfg(unix)] use std::os::unix::net::UnixListener; #[cfg(windows)] {windows}"), bind), 1),
+        (module(&format!("#[cfg(windows)] {windows} #[cfg(unix)] {unix}"), bind), 1),
+        (module("#[cfg(unix)] use std::os::unix::net as uds; #[cfg(windows)] use uds_windows as uds;", "uds::UnixListener::bind(p);"), 1),
+    ];
+    for (src, count) in cases {
+        assert_eq!(hits(&src, &[]), vec![(SOCKET_PATH, 1); count], "{src}");
+    }
 }
 
 /// The binary has a name in the message only when the code has it in one piece.

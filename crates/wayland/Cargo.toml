@@ -30,6 +30,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 # The pen reader's and the clipboard's tests run an in-process compositor.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+craft-testkit = { workspace = true }
 wayland-server = "0.31"
 wayland-protocols = { version = "0.32", features = ["server"] }
 wayland-protocols-wlr = { version = "0.3", features = ["server"] }

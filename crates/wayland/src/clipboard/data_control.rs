@@ -342,10 +342,11 @@ mod tests {
 
     #[test]
     fn a_compositor_whose_listen_queue_is_full_is_not_an_absent_one() {
-        let path = std::env::temp_dir().join(format!("craft-wayland-full-queue-{}", std::process::id()));
+        let folder = craft_testkit::unix_socket::ShortFolder::new(&std::env::temp_dir()).unwrap();
+        let path = folder.path().join(format!("craft-wayland-full-queue-{}", std::process::id()));
         let reach = || connect_socket(&path, Instant::now() + Duration::from_secs(3600)).unwrap();
         assert!(matches!(reach(), Reached::Absent), "nothing listens there");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let listener = craft_testkit::unix_socket::listen(&path).unwrap();
         // With a backlog of 0, Linux queues one connection that nobody accepted and turns the next one away.
         rustix::net::listen(&listener, 0).unwrap();
         let queued = reach();

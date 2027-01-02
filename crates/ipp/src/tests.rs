@@ -411,8 +411,9 @@ fn the_unix_socket_endpoint_works_and_detect_honours_cups_server() {
     let dir = std::env::temp_dir().join(format!("pc-ipp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let sock = dir.join("cups.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let short = craft_testkit::unix_socket::ShortFolder::new(&dir).unwrap();
+    let sock = short.path().join("cups.sock");
+    let listener = craft_testkit::unix_socket::listen(&sock).unwrap();
     let (tx, rx) = mpsc::channel();
     let reply = ipp(0, &[ok_header(), (TAG_PRINTER_GROUP, &[(TAG_NAME, "printer-name", &[b"Sock"])])]);
     std::thread::spawn(move || {
@@ -425,7 +426,7 @@ fn the_unix_socket_endpoint_works_and_detect_honours_cups_server() {
     assert!(ep.reachable());
     assert_eq!(default_printer(&ep).unwrap(), Some("Sock".into()));
     assert_eq!(rx.recv().unwrap().0, OP_CUPS_GET_DEFAULT);
-    assert!(!Endpoint::Unix(dir.join("missing.sock")).reachable());
+    assert!(!Endpoint::Unix(short.path().join("missing.sock")).reachable());
     assert_eq!(ep.to_string(), sock.display().to_string());
     let _ = std::fs::remove_dir_all(&dir);
 }

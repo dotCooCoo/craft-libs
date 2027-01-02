@@ -828,7 +828,6 @@ mod tests {
     #[cfg(unix)]
     fn child_launch(dir: &str) -> ! {
         use std::io::BufReader;
-        use std::os::unix::net::UnixListener;
 
         let runtime = RuntimeDir::at(dir).unwrap();
         let app = "effectcraft";
@@ -838,7 +837,7 @@ mod tests {
         let claim = Discovery::claim(&runtime, app, pid).unwrap();
         let sock = runtime.socket_file(app, pid);
         let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = craft_testkit::unix_socket::listen(&sock).unwrap();
         crate::discovery::enforce_mode(&sock, 0o600).unwrap();
         let endpoint = runtime.unix_endpoint(app, pid).unwrap();
         let record = InstanceRecord::new(app, "0.8.3", pid, endpoint).unwrap();
@@ -878,7 +877,9 @@ mod tests {
         let _spawning = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut bytes = [0u8; 4];
         getrandom::getrandom(&mut bytes).unwrap();
-        let path = std::env::temp_dir().join(format!("cl-launch-{}", crate::auth::encode_hex(&bytes)));
+        // The child publishes the path of a socket in the folder, and a record takes one up to 100 bytes.
+        let short = craft_testkit::unix_socket::ShortFolder::new(&std::env::temp_dir()).unwrap();
+        let path = short.path().join(format!("cl-launch-{}", crate::auth::encode_hex(&bytes)));
         let _ = std::fs::remove_dir_all(&path);
         let runtime = RuntimeDir::at(&path).unwrap();
         let _cleanup = LaunchCleanup { dir: path.clone() };

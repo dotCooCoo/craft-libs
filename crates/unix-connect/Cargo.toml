@@ -16,3 +16,6 @@ socket2 = "0.6.5"
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
+craft-testkit = { workspace = true }

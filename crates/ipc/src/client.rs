@@ -779,11 +779,12 @@ fn pipe_write_budget_extends_only_large_replies_and_bounds_stalls() {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use std::io::{BufReader, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
+    use craft_testkit::unix_socket::{ShortFolder, listen};
     use serde_json::{Value, json};
 
     use super::*;
@@ -825,7 +826,7 @@ mod tests {
 
     #[test]
     fn a_connect_to_a_missing_socket_returns_an_io_error() {
-        let nothing = sock_path("none");
+        let (_folder, nothing) = sock_path("none");
         let missing = connect_unix(nothing.to_str().unwrap(), Duration::from_secs(5));
         assert!(matches!(missing, Err(LinkError::Io(_))), "{missing:?}");
     }
@@ -835,7 +836,7 @@ mod tests {
     fn a_connect_to_a_full_queue_ends_with_the_time_limit() {
         use socket2::{Domain, SockAddr, Socket, Type};
 
-        let path = sock_path("full");
+        let (_folder, path) = sock_path("full");
         let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
         listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
         // On Linux, a backlog of zero leaves room for one connection.
@@ -853,6 +854,7 @@ mod tests {
         path: PathBuf,
         record: InstanceRecord,
         join: Option<JoinHandle<()>>,
+        _folder: ShortFolder,
     }
 
     impl Drop for Peer {
@@ -864,19 +866,22 @@ mod tests {
         }
     }
 
-    fn sock_path(label: &str) -> PathBuf {
+    /// A new path for a socket, which is valid while the folder exists.
+    fn sock_path(label: &str) -> (ShortFolder, PathBuf) {
         let mut bytes = [0u8; 4];
         getrandom::getrandom(&mut bytes).unwrap();
-        std::env::temp_dir().join(format!("cl-{label}-{}", crate::auth::encode_hex(&bytes)))
+        let folder = ShortFolder::new(&std::env::temp_dir()).unwrap();
+        let path = folder.path().join(format!("cl-{label}-{}", crate::auth::encode_hex(&bytes)));
+        (folder, path)
     }
 
     fn peer<F>(label: &str, script: F) -> Peer
     where
         F: FnOnce(UnixStream, InstanceRecord) + Send + 'static,
     {
-        let path = sock_path(label);
+        let (folder, path) = sock_path(label);
         let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = listen(&path).unwrap();
         let endpoint = Endpoint::Unix { path: path.to_str().unwrap().to_string() };
         let record = InstanceRecord::new("effectcraft", "0.8.3", 4242, endpoint).unwrap();
         let moved = record.clone();
@@ -886,7 +891,7 @@ mod tests {
             stream.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
             script(stream, moved);
         });
-        Peer { path, record, join: Some(join) }
+        Peer { path, record, join: Some(join), _folder: folder }
     }
 
     fn read_req(reader: &mut BufReader<UnixStream>) -> Value {
@@ -990,9 +995,9 @@ mod tests {
 
     #[test]
     fn reconnect_sends_auth_again() {
-        let path = sock_path("re");
+        let (_folder, path) = sock_path("re");
         let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = listen(&path).unwrap();
         let endpoint = Endpoint::Unix { path: path.to_str().unwrap().to_string() };
         let record = InstanceRecord::new("effectcraft", "0.8.3", 4242, endpoint).unwrap();
         let token = record.token.clone();

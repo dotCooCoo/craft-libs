@@ -3640,16 +3640,12 @@ fn a_checked_write_follows_a_rename_in_letter_case_while_it_fills() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_checked_write_replaces_a_socket_at_its_name() {
-    // A socket path holds at most 104 bytes, which the usual temporary folder leaves no room for.
-    let root = std::fs::canonicalize("/tmp").unwrap().join(format!("ca-sock-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let path = root.join("s");
-    let _ = std::fs::remove_file(&path);
-    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-    let r = atomic_write_checked(&path, |f| f.write_all(b"new"), under(&root));
+    let root = craft_testkit::TempDir::new("socket").unwrap();
+    let path = root.path().join("s");
+    let listener = craft_testkit::unix_socket::listen(&path).unwrap();
+    let r = atomic_write_checked(&path, |f| f.write_all(b"new"), under(root.path()));
     drop(listener);
     let kept = (std::fs::symlink_metadata(&path).map(|m| m.is_file()).ok(), std::fs::read(&path).ok());
-    let _ = std::fs::remove_dir_all(&root);
     r.unwrap();
     assert_eq!(kept, (Some(true), Some(b"new".to_vec())));
 }

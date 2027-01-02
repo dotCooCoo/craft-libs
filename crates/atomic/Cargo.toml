@@ -33,3 +33,7 @@ craft-win32 = { workspace = true }
 # Creates `NewFilePermissions::Private` files without the access control list that a folder gives new files.
 [target.'cfg(target_os = "macos")'.dependencies]
 craft-owner-only = { workspace = true }
+
+# Binds the socket of a test.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+craft-testkit = { workspace = true }

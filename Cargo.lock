@@ -2685,6 +2685,7 @@ name = "craft-atomic"
 version = "0.1.0"
 dependencies = [
  "craft-owner-only",
+ "craft-testkit",
  "craft-win32",
  "rustix 1.1.6",
  "sha2 0.10.9",
@@ -4130,6 +4131,7 @@ dependencies = [
 name = "craft-ipp"
 version = "0.1.0"
 dependencies = [
+ "craft-testkit",
  "craft-unix-connect",
 ]
 
@@ -4625,6 +4627,7 @@ dependencies = [
 name = "craft-nightly"
 version = "0.1.0"
 dependencies = [
+ "craft-testkit",
  "uds_windows",
  "winsafe",
 ]
@@ -6244,6 +6247,7 @@ dependencies = [
 name = "craft-unix-connect"
 version = "0.1.0"
 dependencies = [
+ "craft-testkit",
  "socket2",
  "tempfile",
 ]
@@ -6403,6 +6407,7 @@ dependencies = [
 name = "craft-wayland"
 version = "0.1.0"
 dependencies = [
+ "craft-testkit",
  "craft-unix-connect",
  "raw-window-handle",
  "rustix 1.1.6",

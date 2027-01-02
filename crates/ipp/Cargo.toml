@@ -11,5 +11,8 @@ repository.workspace = true
 # The time limit of a connection to the server's socket.
 craft-unix-connect = { workspace = true }
 
+[target.'cfg(unix)'.dev-dependencies]
+craft-testkit = { workspace = true }
+
 [lints]
 workspace = true

@@ -727,9 +727,13 @@ mod tests {
     use super::*;
 
     fn scratch(label: &str) -> (PathBuf, RuntimeDir) {
+        scratch_in(&std::env::temp_dir(), label)
+    }
+
+    fn scratch_in(folder: &std::path::Path, label: &str) -> (PathBuf, RuntimeDir) {
         let mut bytes = [0u8; 4];
         getrandom::getrandom(&mut bytes).unwrap();
-        let path = std::env::temp_dir().join(format!("cl-{label}-{}", auth::encode_hex(&bytes)));
+        let path = folder.join(format!("cl-{label}-{}", auth::encode_hex(&bytes)));
         let _ = std::fs::remove_dir_all(&path);
         let dir = RuntimeDir::at(&path).unwrap();
         (path, dir)
@@ -977,7 +981,7 @@ mod tests {
     fn a_named_pipe_in_place_of_a_record_is_removed_unread() {
         let (path, dir) = scratch("record-pipe");
         let socket = path.join("kept.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let listener = craft_testkit::unix_socket::listen(&socket).unwrap();
         let mut offered = tcp_record(4353);
         offered.endpoint = Endpoint::Unix { path: socket.to_str().unwrap().to_string() };
         let offered = serde_json::to_vec(&offered).unwrap();
@@ -1270,10 +1274,12 @@ mod tests {
     #[test]
     fn a_scan_keeps_the_socket_of_an_instance_that_has_not_published_yet() {
         let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (path, dir) = scratch("bound");
+        // A record takes the path of a socket up to 100 bytes.
+        let short = craft_testkit::unix_socket::ShortFolder::new(&std::env::temp_dir()).unwrap();
+        let (path, dir) = scratch_in(short.path(), "bound");
         let claim = Discovery::claim(&dir, "effectcraft", 4352).unwrap();
         let sock = dir.socket_file("effectcraft", 4352);
-        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let listener = craft_testkit::unix_socket::listen(&sock).unwrap();
         assert!(Discovery::scan(&dir).unwrap().is_empty());
         assert!(sock.exists(), "the scan deleted the socket of a starting instance");
         let record = InstanceRecord::new("effectcraft", "0.8.3", 4352, dir.unix_endpoint("effectcraft", 4352).unwrap()).unwrap();

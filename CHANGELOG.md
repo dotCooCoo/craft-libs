@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-testkit, craft-design-lint: a test binds a Unix socket also when the path of the temporary folder is long
+
+- New, on Unix: `craft_testkit::unix_socket::listen(path)` and `datagram(path)` bind a socket in a folder whose path has
+  any length. The address of a socket holds 107 bytes on Linux and 103 on macOS. `ShortFolder::new(folder)` gives a folder
+  a path of at most 50 bytes, for a client that connects to a socket in it.
+- New rule `test/socket-path` of `test-lint`: it reports `UnixListener::bind` and `UnixDatagram::bind` in test code. Use the
+  functions above, or a `// test/socket-path: allow(<reason>)` marker.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
