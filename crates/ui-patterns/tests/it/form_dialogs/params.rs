@@ -4114,20 +4114,36 @@ fn clear_linked(fields: &mut DialogFields) {
 }
 
 /// Escape puts back the value of another row that the change rule took away, although that row has written its default
-/// since.
+/// since, also when the host builds its values anew in every pass. It leaves the same number that the app sets.
 #[trial]
 fn escape_in_a_row_puts_back_a_value_that_its_change_rule_took_away() {
-    let start = DialogFields::from_pairs([("row", FieldValue::Number(3.0)), ("linked", FieldValue::Number(8.0))]);
-    let values = Rc::new(RefCell::new(start.clone()));
-    let params = vec![Param::number("row", "Row", 1.0, 1.0, 0).on_change(clear_linked), Param::number("linked", "Linked", 2.0, 1.0, 0)];
-    let (mut fixture, _) = logged_rows(params, &values, false);
-    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
-    fixture.click(&field).settle();
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
-    let held = |key: &str| values.borrow().number(key);
-    assert_eq!((held("row"), held("linked")), (Some(7.0), Some(2.0)), "the other row has its default");
-    fixture.key(Key::Escape, Modifiers::NONE).settle();
-    assert_eq!(*values.borrow(), start);
+    for (rebuilds, set, left) in [(false, None, 8.0), (true, None, 8.0), (false, Some(2.0), 2.0)] {
+        let case = format!("rebuilds: {rebuilds}, the app sets: {set:?}");
+        let start = DialogFields::from_pairs([("row", FieldValue::Number(3.0)), ("linked", FieldValue::Number(8.0))]);
+        let values = Rc::new(RefCell::new(start));
+        let params = [Param::number("row", "Row", 1.0, 1.0, 0).on_change(clear_linked), Param::number("linked", "Linked", 2.0, 1.0, 0)];
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let fields = &mut *shown.borrow_mut();
+            let _ = ParamRows::new("Form", &params, Bind::bound(&mut *fields)).show(ui);
+            if rebuilds {
+                let pairs: Vec<_> = fields.iter().map(|(key, value)| (key.to_owned(), value.clone())).collect();
+                *fields = DialogFields::from_pairs(pairs);
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+        let held = |key: &str| values.borrow().number(key);
+        assert_eq!((held("row"), held("linked")), (Some(7.0), Some(2.0)), "{case}: the other row has its default");
+        if let Some(number) = set {
+            values.borrow_mut().set("linked", FieldValue::Number(number));
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!((held("row"), held("linked")), (Some(3.0), Some(left)), "{case}");
+    }
 }
 
 /// The row whose value the change rule takes away can be in another group over the same values, such as the rows of a tab

@@ -430,12 +430,13 @@ impl<'a> ParamRows<'a> {
                 // the row is in this group or in another one over the same values. Any other difference is a change by
                 // something else, which a cancel keeps.
                 for (key, kept) in pass.memo.linked.values_mut().flat_map(|linked| &mut linked.keys) {
-                    let now = slot(&filled, key);
                     if kept.left == (None, false) && (slot(&before, key) == kept.left || filled.is_defaulted(key)) {
-                        kept.left = now;
+                        kept.left = slot(&filled, key);
                     } else {
-                        kept.take_in(now);
+                        kept.take_in(&filled, key);
                     }
+                    // Only a mark that the host gave back counts: a host that rebuilds its values loses every mark.
+                    kept.defaulted = before.is_defaulted(key);
                 }
                 let scope = Env::of(ui);
                 // On Windows and Linux, Alt with a row's access key reaches it while the rows are in the top modal
@@ -567,13 +568,22 @@ struct Linked {
 struct LinkedKey {
     start: Slot,
     left: Slot,
+    /// `left` is the default that the key's row filled in, and the host's values mark it as one
+    /// ([`DialogFields::is_defaulted`]). A write of the same value by something else clears the mark.
+    defaulted: bool,
 }
 
 impl LinkedKey {
-    /// Takes in `now`, what the key holds: when something else wrote it since the rule, a cancel leaves it there.
-    fn take_in(&mut self, now: Slot) {
-        if self.left != now {
-            *self = Self { start: now.clone(), left: now };
+    /// Whether `key` still holds in `fields` what the rule left there, and nothing else wrote it since.
+    fn stands(&self, fields: &DialogFields, key: &str) -> bool {
+        slot(fields, key) == self.left && (!self.defaulted || fields.is_defaulted(key))
+    }
+
+    /// Takes in what `key` holds in `fields`: when something else wrote it since the rule, a cancel leaves it there.
+    fn take_in(&mut self, fields: &DialogFields, key: &str) {
+        if !self.stands(fields, key) {
+            let now = slot(fields, key);
+            *self = Self { start: now.clone(), left: now, defaulted: false };
         }
     }
 }
@@ -1679,17 +1689,18 @@ impl<'p> Pass<'p> {
             let ended = matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) && linked.gesture == event.id();
             if ended && matches!(event, EditEvent::Cancel { before: Some(_), .. }) {
                 for (other, kept) in &linked.keys {
-                    if !changed.contains(other) && slot(&self.work, other) == kept.left {
+                    if !changed.contains(other) && kept.stands(&self.work, other) {
                         put_slot(&mut self.work, other, &kept.start);
                     }
                 }
             }
             for other in changed {
-                let (now, left) = (slot(&self.work, &other), slot(&row.fields, &other));
-                put_slot(&mut self.work, &other, &left);
                 // A value that something else wrote since the rule's last one is what a cancel puts back.
-                let start = linked.keys.remove(&other).filter(|kept| kept.left == now).map_or(now, |kept| kept.start);
-                linked.keys.insert(other, LinkedKey { start, left });
+                let kept = linked.keys.remove(&other).filter(|kept| kept.stands(&self.work, &other));
+                let start = kept.map_or_else(|| slot(&self.work, &other), |kept| kept.start);
+                let left = slot(&row.fields, &other);
+                put_slot(&mut self.work, &other, &left);
+                linked.keys.insert(other, LinkedKey { start, left, defaulted: false });
             }
             if ended {
                 linked = Linked::default();
@@ -1706,7 +1717,7 @@ impl<'p> Pass<'p> {
     fn take_in(&mut self, ui: &Ui, line: &Line<'_>, control: Id) {
         let Some(linked) = self.memo.linked.get_mut(&control) else { return };
         for (key, kept) in &mut linked.keys {
-            kept.take_in(slot(&self.work, key));
+            kept.take_in(&self.work, key);
         }
         let mut row = RowValues { key: line.key.to_owned(), fields: self.work.clone() };
         apply_edit(ui.ctx(), control, &EditEvents::<FieldValue>::new(), &mut row, RowValues::merged, |_, _| {});
