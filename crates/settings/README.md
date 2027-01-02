@@ -174,6 +174,7 @@ the rule for each key path; the default is `MergeRule::ByKey`:
 A value of the merged file that does not fit the settings type is replaced, in memory and in the file: by this
 store's value if this store changed it, otherwise by its default. A map's entry without a default is left out,
 and a list with the rule `Recent` or `Entries` keeps its readable entries if the resulting list fits.
+A map's entry that requires such a list stays with its other values if they all fit next to the repaired list.
 `config.toml.bak` keeps the text from before the save. `take_reset_values()` lists these values once with
 their key paths; call it after `tick` or `flush` to tell the user. A wrong value that the merge rule already
 replaced by this store's change is not listed.

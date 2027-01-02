@@ -288,6 +288,17 @@ fn a_full_exif_segment_without_room_for_the_resolution_is_reported() {
         let warned = fidelity_warnings(&img, Format::Jpeg).contains(&FidelityWarning::MetadataTooLarge { what: "EXIF", bytes: ROOM });
         assert_eq!(warned, !kept, "{layout:?} with {count} resolution tags");
     }
+    // The value of WhitePoint, the fourth entry, lies over ResolutionUnit, which the export rewrites.
+    let mut exif = full(vec![e.x(300, 1), e.y(300, 1), e.unit(3), E(318, RATIONAL, 2, [e.rational(3, 10), e.rational(1, 3)].concat())]);
+    exif[54..58].copy_from_slice(&e.u32(34));
+    for layout in [ChannelLayout::Rgb, ChannelLayout::Cmyk] {
+        let mut img = Image::from_raw(16, 8, layout, SampleType::U8, vec![128; 128 * layout.channels()]).unwrap();
+        img.meta.dpi = Some(equal);
+        img.meta.exif = Some(exif.clone());
+        let jpeg = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+        assert!(!app_segments(&jpeg).iter().any(|(m, p)| *m == 0xE1 && p.starts_with(b"Exif\0\0")), "{layout:?}");
+        assert!(fidelity_warnings(&img, Format::Jpeg).contains(&FidelityWarning::MetadataTooLarge { what: "EXIF", bytes: ROOM }), "{layout:?}");
+    }
 }
 
 #[test]
