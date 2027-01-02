@@ -268,7 +268,7 @@ fn offset_region(
 /// whether the stroke that reaches `r` to each side of the path covers `p`.
 fn offset_faces(parts: Vec<BezPath>, delta: f64, covered: impl Fn(kurbo::Point, f64) -> bool) -> Result<PathData, PathOpsError> {
     let d = delta.abs();
-    let arr = Arrangement::new_budgeted(parts.into_iter().map(|p| (p, FillRule::NonZero)).collect(), MAX_OFFSET_SEGMENT_PAIRS)?;
+    let arr = Arrangement::new_free(parts.into_iter().map(|p| (p, FillRule::NonZero)).collect(), MAX_OFFSET_SEGMENT_PAIRS)?;
     let c = if delta >= 0.0 { arr.contours_covering(|c| !c.is_empty()) } else { arr.contours_covering(|c| c.contains(&0) && !c.contains(&1)) }?;
     // When `d` exceeds a curvature radius the stroker's inner offset inverts and its loops cancel
     // winding, leaving faces uncovered that the stroke of each segment and join does cover. Every
@@ -297,10 +297,10 @@ fn offset_faces(parts: Vec<BezPath>, delta: f64, covered: impl Fn(kurbo::Point, 
         .map(|i| contours[i].outer == drop_outer && deep_point(&face(i)).is_some_and(|p| covered(p, d * (1.0 - 1e-4) - 1e-6)))
         .collect();
     if !spurious.contains(&true) {
-        return Ok(all_contours_to_path(&c, &arr.tidy.freed()));
+        return Ok(all_contours_to_path(&c, &arr.tidy));
     }
     let keep = (0..spurious.len()).filter(|&i| !has_marked_ancestor(&c, i, &spurious)).map(ContourIdx);
-    Ok(contours_to_path(&c, keep, &arr.tidy.freed()))
+    Ok(contours_to_path(&c, keep, &arr.tidy))
 }
 
 /// Object → Path → Offset Path. Positive `delta` grows the filled area, negative insets it.
@@ -869,6 +869,51 @@ mod tests {
         let sides: Vec<_> = grown.to_bezpath().segments().filter_map(side).collect();
         assert!(sides.len() >= 2, "{sides:?}");
         assert!(sides.iter().all(|l| l.p0.x == x && l.p1.x == x), "{sides:?}");
+    }
+
+    /// Growing, insetting and dropping a face find the joined points in the contours of the result alone,
+    /// whether the path is closed, open, both, or winds over itself.
+    #[test]
+    fn an_offset_joins_points_in_its_result_only() {
+        let waves = |closed: bool| {
+            let mut bp = BezPath::new();
+            for i in 0..100 {
+                let (x, y) = (40.0 * f64::from(i % 10), 40.0 * f64::from(i / 10));
+                bp.move_to((x, y));
+                bp.curve_to((x + 7.0, y - 9.0), (x + 13.0, y + 9.0), (x + 20.0, y));
+                if closed {
+                    bp.line_to((x + 20.0, y + 15.0));
+                    bp.line_to((x, y + 15.0));
+                    bp.close_path();
+                }
+            }
+            bp
+        };
+        let both: BezPath = waves(true).iter().chain((kurbo::Affine::translate((0.0, 500.0)) * waves(false)).iter()).collect();
+        let mut holed = kurbo::Rect::new(0.0, 0.0, 70.0, 50.0).to_path(0.1);
+        // Growing by 2 fills this hole, which is a face that the offset drops.
+        holed.extend(kurbo::Circle::new((15.0, 12.0), 1.5).to_path(0.01).reverse_subpaths());
+        let mut crossing = BezPath::new();
+        crossing.move_to((0.0, 0.0));
+        crossing.line_to((60.0, 50.0));
+        crossing.line_to((60.0, 0.0));
+        crossing.line_to((0.0, 50.0));
+        crossing.close_path();
+        for (name, bp, parts) in [
+            ("closed", waves(true), 100),
+            ("open", waves(false), 100),
+            ("closed and open", both, 200),
+            ("a hole that fills", holed, 1),
+            ("a path that crosses itself", crossing, 1),
+        ] {
+            let path = PathData::from_bezpath(&bp);
+            for delta in [2.0, -2.0] {
+                crate::weld::WELDED_PIECES.with(|n| n.set(0));
+                let offset = try_offset_path(&path, delta, Join::Round, 4.0).unwrap();
+                assert!(offset.subpaths.len() >= parts, "{name} by {delta} gave {} parts", offset.subpaths.len());
+                assert_eq!(crate::weld::WELDED_PIECES.with(std::cell::Cell::get), 0, "{name} by {delta}");
+            }
+        }
     }
 
     #[test]

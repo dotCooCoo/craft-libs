@@ -268,7 +268,7 @@ pub(crate) fn snap_horizontals(paths: &mut [&mut BezPath], eps: f64) {
 pub(crate) struct Arrangement {
     pub(crate) top: Topology<Multi>,
     pub(crate) rules: Vec<FillRule>,
-    /// Output cleanup that keeps the inputs' anchors.
+    /// Output cleanup that keeps the inputs' anchors, or that merges any smooth joint after [`Arrangement::new_free`].
     pub(crate) tidy: Tidy,
     /// The tolerance it was swept with.
     eps: f64,
@@ -350,10 +350,6 @@ impl Tidy {
     pub(crate) fn free_along<'a>(precision: f64, paths: impl IntoIterator<Item = &'a BezPath>) -> Self {
         Self { straights: Straights::of(paths).into(), ..Self::free(precision) }
     }
-    /// Merges any smooth joint too, and still puts the pieces of straight edges on those edges.
-    pub(crate) fn freed(&self) -> Self {
-        Self { straights: self.straights.clone(), ..Self::free(self.precision) }
-    }
     /// Keep every on-curve point of `paths`, and the pieces of their straight edges on those edges.
     pub(crate) fn keeping<'a>(precision: f64, paths: impl IntoIterator<Item = &'a BezPath, IntoIter: Clone>) -> Self {
         let paths = paths.into_iter();
@@ -422,8 +418,19 @@ impl Tidy {
 }
 
 impl Arrangement {
-    pub(crate) fn new(paths: Vec<(BezPath, FillRule)>) -> Result<Self, PathOpsError> {
-        Self::new_budgeted(paths, crate::budget::MAX_SEGMENT_PAIRS)
+    pub(crate) fn new(mut paths: Vec<(BezPath, FillRule)>) -> Result<Self, PathOpsError> {
+        let straights = Straights::of(paths.iter().map(|p| &p.0));
+        let (top, eps) = Self::sweep(&mut paths, crate::budget::MAX_SEGMENT_PAIRS)?;
+        Ok(Self::of_sweep(top, eps, &paths, straights))
+    }
+
+    /// [`Self::new`] within `cap` segment pairs, for results that merge any smooth joint: its `tidy` is
+    /// [`Tidy::free_along`] the paths. The inputs' points and curves are not gathered, and the [`Welds`] are found
+    /// in the contours of each result, which must then be all there are.
+    pub(crate) fn new_free(mut paths: Vec<(BezPath, FillRule)>, cap: usize) -> Result<Self, PathOpsError> {
+        let tidy = Tidy::free_along(DEFAULT_PRECISION, paths.iter().map(|p| &p.0));
+        let (top, eps) = Self::sweep(&mut paths, cap)?;
+        Ok(Self { top, rules: paths.iter().map(|p| p.1).collect(), tidy, eps })
     }
 
     /// [`Self::new`], or `Ok(None)` when the sweep cuts the paths into more than `max_edges` pieces.
@@ -436,12 +443,6 @@ impl Arrangement {
             return Ok(None);
         }
         Ok(Some(Self::of_sweep(top, eps, &paths, straights)))
-    }
-
-    pub(crate) fn new_budgeted(mut paths: Vec<(BezPath, FillRule)>, cap: usize) -> Result<Self, PathOpsError> {
-        let straights = Straights::of(paths.iter().map(|p| &p.0));
-        let (top, eps) = Self::sweep(&mut paths, cap)?;
-        Ok(Self::of_sweep(top, eps, &paths, straights))
     }
 
     /// Snaps `paths` and sweeps them: what the sweep found, and the tolerance it ran with.
@@ -1958,19 +1959,19 @@ mod tests {
     }
 
     #[test]
-    fn arrangement_new_budgeted_fails_on_complexity_and_open_paths() {
+    fn arrangement_new_free_fails_on_complexity_and_open_paths() {
         let mut bp = BezPath::new();
         for i in 0..100 {
             let r = kurbo::Rect::new(0.0, 0.0, 10.0 + i as f64, 10.0 + i as f64);
             bp.extend(r.to_path(0.1).iter());
         }
-        let too_complex = Arrangement::new_budgeted(vec![(bp, FillRule::NonZero)], 5);
+        let too_complex = Arrangement::new_free(vec![(bp, FillRule::NonZero)], 5);
         assert_eq!(too_complex.err(), Some(PathOpsError::TooComplex));
 
         let mut open = BezPath::new();
         open.move_to((0.0, 0.0));
         open.line_to((10.0, 10.0));
-        let failed_arr = Arrangement::new_budgeted(vec![(open, FillRule::NonZero)], 1000);
+        let failed_arr = Arrangement::new_free(vec![(open, FillRule::NonZero)], 1000);
         assert_eq!(failed_arr.err(), Some(PathOpsError::OpenPath));
     }
 
