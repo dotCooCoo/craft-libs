@@ -28,6 +28,19 @@ fn keep_smooth(k: &mut Knot, side: HandleSide) {
     }
 }
 
+/// Puts the `side` handle of `k` at `to`. With `alone` the knot becomes a corner and its other handle stays, else a
+/// smooth knot turns it ([`keep_smooth`]).
+fn place_handle(k: &mut Knot, side: HandleSide, to: Point, alone: bool) {
+    match side {
+        HandleSide::In => k.in_ctrl = to,
+        HandleSide::Out => k.out_ctrl = to,
+    }
+    if alone {
+        k.smooth = false;
+    }
+    keep_smooth(k, side);
+}
+
 fn move_knots(path: &mut EditPath, anchors: &[KnotRef], by: Vec2) {
     let mut list = anchors.to_vec();
     list.sort_unstable();
@@ -144,9 +157,10 @@ impl PathEdit {
     /// PhotoCraft's kernel's:
     ///
     /// - `MoveAnchors`: each listed knot moves once, with its handles, by `by`.
-    /// - `MoveHandle`: the handle goes to `to`; `alone` makes the knot a corner; a smooth knot
-    ///   turns its other handle to stay collinear, keeping that handle's length (a retracted one
-    ///   stays retracted).
+    /// - `MoveHandle`: the handle goes to each place of `through` and then to `to`. At each place,
+    ///   `alone` makes the knot a corner; a smooth knot turns its other handle to stay collinear,
+    ///   keeping that handle's length (a retracted one stays retracted). A handle on its anchor has
+    ///   no direction, so it leaves the other one as it is.
     /// - `BendSegment`: a straight segment moves with both its anchors; a curve's handles move so
     ///   the point at `t` (clamped to 0.05..=0.95, 0.5 when not finite) moves exactly `by`, the
     ///   nearer handle more; smooth end knots stay smooth. With `constrain` a curve's two handles
@@ -199,19 +213,15 @@ impl PathEdit {
                 let anchors: Vec<_> = (0..sub.knots.len()).map(|knot| KnotRef::new(*subpath, knot)).collect();
                 move_knots(path, &anchors, *by);
             }
-            PathEdit::MoveHandle { knot, side, to, alone, .. } => {
+            PathEdit::MoveHandle { knot, side, through, to, alone, .. } => {
                 if !knot_ok(path, *knot) {
                     return false;
                 }
                 let k = &mut path.subpaths[knot.subpath].knots[knot.knot];
-                match side {
-                    HandleSide::In => k.in_ctrl = *to,
-                    HandleSide::Out => k.out_ctrl = *to,
+                for &(to, alone) in through {
+                    place_handle(k, *side, to, alone);
                 }
-                if *alone {
-                    k.smooth = false;
-                }
-                keep_smooth(k, *side);
+                place_handle(k, *side, *to, *alone);
             }
             PathEdit::BendSegment { segment, t, by, constrain, .. } => {
                 let sub = &mut path.subpaths[..];

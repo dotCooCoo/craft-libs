@@ -97,6 +97,19 @@ pub(super) fn apply(targets: &[CornerTarget], edit: &CornerEdit) -> Vec<CornerTa
     out
 }
 
+/// The edit that makes `after` of `before`, the same targets in the same order: the radii of each target that changed.
+pub(super) fn edit_between(before: &[CornerTarget], after: &[CornerTarget]) -> CornerEdit {
+    let radii = |target: &CornerTarget| target.corners.iter().map(|corner| corner.radius).collect::<Vec<f64>>();
+    let mut edit = CornerEdit::default();
+    for (was, now) in before.iter().zip(after) {
+        let now_radii = radii(now);
+        if now_radii != radii(was) {
+            edit.targets.push(CornerRadii { key: now.key, radii: now_radii });
+        }
+    }
+    edit
+}
+
 /// The largest radius `corner` of `targets` takes: its own [`max_radius`], or its target's tightest corner's where the
 /// corners share one radius. Infinity for a corner that `targets` does not have.
 pub(super) fn cap_of(targets: &[CornerTarget], corner: CornerRef) -> f64 {

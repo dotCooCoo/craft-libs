@@ -291,7 +291,7 @@ impl Component for OffsetHandles<'_> {
                     target.value = target.min.map_or(value, |min| value.max(min));
                 }
             }
-            if let Some(next) = next {
+            if let Some(next) = next.filter(|next| next[at].value != shown[at].value) {
                 cx.set(next);
             }
         }

@@ -558,7 +558,7 @@ impl<'a> WarpGrid<'a> {
             Some((_, true)) => None,
             other => other,
         };
-        // A running drag keeps an Enter pressed during it, and does nothing with it.
+        // A running drag keeps the Enter and the arrows pressed during it, and does nothing with them.
         let dragging = cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began);
         if self.split.is_none() && mesh.anchor_of(index) == Some(index) && (dragging || !by_pointer) && cx.intents().take(Intent::Submit) && !dragging
         {
@@ -581,7 +581,7 @@ impl<'a> WarpGrid<'a> {
                 steps.push(WarpEdit::Point { index, by });
             }
         }
-        if let Some(moved) = moved.filter(|moved| moved != mesh) {
+        if let Some(moved) = moved.filter(|moved| !dragging && moved != mesh) {
             cx.set(moved);
             self.report.edits.append(&mut steps);
             self.report.edit = Some(WarpEdit::Point { index, by: total });
@@ -589,6 +589,7 @@ impl<'a> WarpGrid<'a> {
         if let Some(tool) = self.split
             && let Some(anchor) = mesh.anchor_of(index)
             && cx.intents().take(Intent::Submit)
+            && !dragging
         {
             // The anchor's corner of the mesh the cut is made on: a one-patch mesh's thirds put it at the
             // same corner of the 3 x 3.

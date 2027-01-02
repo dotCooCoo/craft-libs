@@ -340,7 +340,7 @@ impl Component for RotateView<'_> {
                 let sign = if direction.x > 0.0 || direction.y < 0.0 { 1.0 } else { -1.0 };
                 turned = Some(normalized_angle(turned.unwrap_or(shown) + sign * step * if flip { -1.0 } else { 1.0 }));
             }
-            if let Some(next) = turned {
+            if let Some(next) = turned.filter(|next| *next != shown) {
                 cx.set(next);
             }
         }

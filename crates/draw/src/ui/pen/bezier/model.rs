@@ -398,8 +398,9 @@ pub enum PathEdit {
         /// The move, in document units.
         by: Vec2,
     },
-    /// Move a direction handle to `to`. A smooth knot keeps its other handle collinear, unless
-    /// `alone`, which also makes the knot a corner (the host's rule).
+    /// Move a direction handle to each place of `through` and then to `to`. At each place a smooth knot keeps
+    /// its other handle collinear, unless the place is `alone`, which also makes the knot a corner (the
+    /// host's rule).
     #[non_exhaustive]
     MoveHandle {
         /// The path's host key.
@@ -408,6 +409,10 @@ pub enum PathEdit {
         knot: KnotRef,
         /// Which of the anchor's handles.
         side: HandleSide,
+        /// The places the handle goes to before `to`, in order, each with its own `alone`. Several arrow presses of one
+        /// frame are one edit, and the other handle can depend on each of them. Empty for a drag. A host that applies the
+        /// edit itself goes through them too.
+        through: Vec<(Point, bool)>,
         /// The handle's new position.
         to: Point,
         /// Whether the other handle stays put (⌥ held).
@@ -565,7 +570,7 @@ impl PathEdit {
 
     /// Moves the `side` handle of `knot` to `to`; `alone` keeps the other handle where it is.
     pub fn move_handle(path: u64, knot: KnotRef, side: HandleSide, to: Point, alone: bool) -> Self {
-        PathEdit::MoveHandle { path, knot, side, to, alone }
+        PathEdit::MoveHandle { path, knot, side, through: Vec::new(), to, alone }
     }
 
     /// Bends the segment leaving `segment` so its point at `t` moves by `by`.

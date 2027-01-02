@@ -129,16 +129,30 @@ pub(crate) struct HeldInput {
 }
 
 impl HeldInput {
-    /// Moves the keys, text and clipboard events out of `events` for the input hook of `popup`. The keys in `down`, whose
-    /// presses this window read before, stay with their repeats, the text of a repeat and their releases. A modifier change
-    /// goes to both windows. Returns whether any event left.
-    pub(crate) fn hand_over(&mut self, popup: ViewportId, events: &mut Vec<Arrived>, mut down: Vec<Key>) -> bool {
+    /// Moves the keys, text and clipboard events out of `events` for the input hook of `popup`. The keys in `down`
+    /// (`keys::pressed_in`), whose presses this window read before, stay with their repeats, the text of a repeat and their
+    /// releases, also one that names only the typed key (`keys::released_at`). A modifier change goes to both windows.
+    /// Returns whether any event left.
+    pub(crate) fn hand_over(
+        &mut self,
+        popup: ViewportId,
+        events: &mut Vec<Arrived>,
+        mut down: Vec<(craft_keymap::Key, Option<craft_keymap::Key>)>,
+        os: Os,
+    ) -> bool {
         let mut handed = Vec::new();
         let mut text_stays = false;
         events.retain(|arrived| {
             let goes = match &arrived.event {
-                Event::Key { key, physical_key, pressed, .. } => {
-                    let held = down.iter().position(|down| *down == physical_key.unwrap_or(*key));
+                Event::Key { pressed, .. } => {
+                    let held = KeyInput::from_egui(&arrived.event, os).and_then(|input| {
+                        if *pressed {
+                            let pressed = input.physical.or(input.typed);
+                            down.iter().position(|(key, _)| Some(*key) == pressed)
+                        } else {
+                            crate::runtime::keys::released_at(&down, &input)
+                        }
+                    });
                     if let Some(at) = held.filter(|_| !pressed) {
                         down.swap_remove(at);
                     }
