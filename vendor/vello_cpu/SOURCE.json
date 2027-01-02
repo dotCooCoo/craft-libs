@@ -10,6 +10,7 @@
   "local_patches": [
     "`src/render.rs`, `src/dispatch/mod.rs`, `src/dispatch/single_threaded.rs`, `src/fine/mod.rs`, `src/fine/lowp/mod.rs` and `src/fine/highp/mod.rs` draw knockout groups.",
     "`src/render.rs`, `src/dispatch/mod.rs` and `src/dispatch/single_threaded.rs` limit the coverage that a scene keeps, and tell when a path was left out because of it.",
+    "In `src/dispatch/multi_threaded.rs`, a flush blocks until the worker threads have sent their results.",
     "In `CHANGELOG.md`, links to the changelogs of other crates have their full address."
   ],
   "files": [
@@ -27,7 +28,7 @@
     { "path": "examples/masking.rs", "source_sha256": "ae7cb1d9da75965217190b51c37923eeb0187a6d5ca62e017fe5067c6b198545", "sha256": "ae7cb1d9da75965217190b51c37923eeb0187a6d5ca62e017fe5067c6b198545" },
     { "path": "examples/paints.rs", "source_sha256": "f1077bfa61b7bd0f6f1455807b1520fd3f639173911fce3ef8a5764cf3635579", "sha256": "f1077bfa61b7bd0f6f1455807b1520fd3f639173911fce3ef8a5764cf3635579" },
     { "path": "src/dispatch/mod.rs", "source_sha256": "2048932fd67cdc7e36f2cd8c3c67dff426c91189da72090d61520df9480880cf", "sha256": "66d5544cc01a4661be7e0c1b652ba5d7fb58d729ef9693942c517043d5ebd384" },
-    { "path": "src/dispatch/multi_threaded.rs", "source_sha256": "3e71f63b0ffc7887e26278bf786c8838396861bf94ad23f76c7469385a867ead", "sha256": "3e71f63b0ffc7887e26278bf786c8838396861bf94ad23f76c7469385a867ead" },
+    { "path": "src/dispatch/multi_threaded.rs", "source_sha256": "3e71f63b0ffc7887e26278bf786c8838396861bf94ad23f76c7469385a867ead", "sha256": "2b2dbd472e7dc4df504952af5191cb1a0dd818694f754e53ef88a5bd159066da" },
     { "path": "src/dispatch/multi_threaded/cost.rs", "source_sha256": "3f3f7abfbf2e05a4a11c0195333ad44f08cbb0cf3d8af1236b547a90669b7f53", "sha256": "3f3f7abfbf2e05a4a11c0195333ad44f08cbb0cf3d8af1236b547a90669b7f53" },
     { "path": "src/dispatch/multi_threaded/worker.rs", "source_sha256": "2579e3e2f248b1216626896a973f371bcbf90df45ef0d5833372217e936f99ea", "sha256": "2579e3e2f248b1216626896a973f371bcbf90df45ef0d5833372217e936f99ea" },
     { "path": "src/dispatch/single_threaded.rs", "source_sha256": "13c2c691371bcdf5721973020d9171889eda3a6beff7f8572d245ba52ce7ce65", "sha256": "7d829dfd8d054c277439269159431b2ae9573fecd4703cd5a6f53914c542f582" },

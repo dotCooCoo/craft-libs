@@ -68,6 +68,16 @@ crates.io `bzip2-rs` 0.1.2, by Paolo Barbolini, licensed MIT OR Apache-2.0.
 The source hashes, scope and local borrowed-slice adapter are recorded in
 `vendor/bzip2-rs/SOURCE.json` and `vendor/bzip2-rs/README.craft.md`.
 
+## Vendored vello_cpu
+
+Both directories hold the complete crates.io package with its licence texts. The local changes and the hash of each file
+are in the `README.craft.md` and `SOURCE.json` of the directory.
+
+| Directory | Package | Author | Source | Licence |
+|---|---|---|---|---|
+| `vendor/vello_cpu` | `vello_cpu` 0.0.8 | The Vello Authors | https://github.com/linebender/vello/tree/875f324f21da93019cae9e8e61d4abfd69893206/sparse_strips/vello_cpu | Apache-2.0 OR MIT |
+| `vendor/vello_cpu-0.2` | `vello_cpu` 0.2.0 | The Vello Authors | https://github.com/linebender/vello/tree/7073a85d61ee099d1d3595651ddf92302b074348/sparse_strips/vello_cpu | Apache-2.0 OR MIT |
+
 ## Vendored bzip2 test inputs
 
 `vendor/bzip2-rs/tests/fixtures/` contains original deterministic text, periodic

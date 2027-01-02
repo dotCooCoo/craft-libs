@@ -107,6 +107,9 @@ pub(crate) struct MultiThreadedDispatcher {
     allocations: Allocations,
     /// Render graph (unused in multi-threaded, only needed for API compatibility with Wide).
     render_graph: RenderGraph,
+    /// How often a flush asked for a result and found none while workers were still running.
+    #[cfg(test)]
+    empty_waits: usize,
 }
 
 impl MultiThreadedDispatcher {
@@ -153,6 +156,8 @@ impl MultiThreadedDispatcher {
             alpha_storage,
             num_threads,
             render_graph: RenderGraph::new(),
+            #[cfg(test)]
+            empty_waits: 0,
         };
 
         dispatcher.init();
@@ -293,7 +298,14 @@ impl MultiThreadedDispatcher {
         let result_receiver = self.coarse_task_receiver.as_mut().unwrap();
 
         loop {
-            match result_receiver.try_recv() {
+            // Craft patch (flush blocks): while flushing, `recv` lets this thread sleep until a worker
+            // sends a result or all workers have dropped their sender.
+            let received = if abort_empty {
+                result_receiver.try_recv()
+            } else {
+                result_receiver.recv().map_err(TryRecvError::from)
+            };
+            match received {
                 Ok(mut task) => {
                     let num_tasks = task.allocation_group.coarse_tasks.len();
                     for cmd in task.allocation_group.coarse_tasks.drain(0..num_tasks) {
@@ -350,6 +362,10 @@ impl MultiThreadedDispatcher {
                     TryRecvError::Empty => {
                         if abort_empty {
                             return;
+                        }
+                        #[cfg(test)]
+                        {
+                            self.empty_waits += 1;
                         }
                     }
                     TryRecvError::Disconnected => return,
@@ -866,13 +882,111 @@ impl<T: Default> MaybePresent<T> {
 
 #[cfg(test)]
 mod tests {
-    use crate::Level;
-    use crate::color::palette::css::BLUE;
+    use crate::color::palette::css::{BLUE, GREEN, RED};
     use crate::dispatch::Dispatcher;
-    use crate::dispatch::multi_threaded::MultiThreadedDispatcher;
-    use crate::kurbo::{Affine, Rect, Shape};
+    use crate::dispatch::multi_threaded::{AllocationGroup, CoarseTask, MultiThreadedDispatcher};
+    use crate::kurbo::{Affine, Circle, Rect, Shape};
     use crate::peniko::{BlendMode, Fill};
+    use crate::{Level, Pixmap, RenderContext, RenderSettings, Resources};
+    use alloc::boxed::Box;
     use vello_common::paint::{Paint, PremulColor};
+
+    /// Draws two frames with one context and returns the second. Every eighth circle has a clip
+    /// path, which sends the paths before it to the workers, so a frame has more work than threads.
+    fn picture(num_threads: u16) -> Pixmap {
+        let settings = RenderSettings {
+            num_threads,
+            ..Default::default()
+        };
+        let mut ctx = RenderContext::new_with(96, 96, settings);
+        let mut resources = Resources::new();
+        let mut pixmap = Pixmap::new(96, 96);
+        // The corner has the last color, which is another one in each frame.
+        for corner in [[BLUE, RED], [RED, BLUE]] {
+            ctx.reset();
+            for i in 0..64_u8 {
+                let color = if i % 2 == 0 { RED } else { BLUE };
+                ctx.set_paint(color.with_alpha(0.5));
+                let circle = Circle::new((f64::from(i) + 16.0, 48.0), 12.0).to_path(0.1);
+                if i % 8 == 0 {
+                    ctx.push_clip_path(&Rect::new(0.0, 40.0, 96.0, 96.0).to_path(0.1));
+                    ctx.fill_path(&circle);
+                    ctx.pop_clip_path();
+                } else {
+                    ctx.fill_path(&circle);
+                }
+            }
+            ctx.push_clip_layer(&Circle::new((48.0, 48.0), 30.0).to_path(0.1));
+            ctx.push_opacity_layer(0.5);
+            ctx.set_paint(GREEN);
+            ctx.stroke_path(&Rect::new(20.0, 20.0, 70.0, 70.0).to_path(0.1));
+            ctx.pop_layer();
+            ctx.pop_layer();
+            for color in corner {
+                ctx.set_paint(color);
+                ctx.fill_path(&Rect::new(0.0, 0.0, 8.0, 8.0).to_path(0.1));
+            }
+            ctx.flush();
+            ctx.render_to_pixmap(&mut resources, &mut pixmap);
+        }
+        pixmap
+    }
+
+    #[test]
+    fn threads_draw_the_same_picture() {
+        let expected = picture(0);
+        assert_eq!(expected.sample(4, 4), BLUE.premultiply().to_rgba8());
+        assert_eq!(expected.sample(90, 4).a, 0);
+        for num_threads in [1, 2, 4] {
+            let same = picture(num_threads).data() == expected.data();
+            assert!(same, "the picture of {num_threads} threads differs");
+        }
+    }
+
+    #[test]
+    fn a_flush_with_more_work_than_threads_never_finds_nothing() {
+        for num_threads in [1, 2, 4] {
+            let mut dispatcher = MultiThreadedDispatcher::new(100, 100, num_threads, Level::new());
+            for paths in [0, 1, 64, 64] {
+                for _ in 0..paths {
+                    dispatcher.fill_path(
+                        &Circle::new((50.0, 50.0), 45.0).to_path(0.01),
+                        Fill::NonZero,
+                        Affine::IDENTITY,
+                        Paint::Solid(PremulColor::from_alpha_color(BLUE)),
+                        BlendMode::default(),
+                        None,
+                        None,
+                        &[],
+                    );
+                    dispatcher.flush_tasks();
+                }
+                dispatcher.flush(&[]);
+                assert_eq!(dispatcher.empty_waits, 0, "{:?}", (num_threads, paths));
+                dispatcher.reset();
+            }
+        }
+    }
+
+    /// The result with index 0 is never sent. The later one is still taken.
+    #[test]
+    fn a_worker_that_unwinds_before_it_sends_ends_the_wait() {
+        let mut dispatcher = MultiThreadedDispatcher::new(100, 100, 1, Level::new());
+        let (sender, receiver) = ordered_channel::unbounded();
+        dispatcher.coarse_task_receiver = Some(receiver);
+        let worker = std::thread::spawn::<_, ()>(move || {
+            let task = CoarseTask {
+                allocation_group: AllocationGroup::default(),
+            };
+            sender.send(1, task).unwrap();
+            std::panic::resume_unwind(Box::new("the worker ends"))
+        });
+
+        dispatcher.run_coarse(false, &[]);
+
+        assert!(worker.join().is_err(), "the worker unwinds");
+        assert_eq!(dispatcher.allocations.paths.entries.len(), 1);
+    }
 
     /// Ensure we don't cause a memory leak.
     #[test]

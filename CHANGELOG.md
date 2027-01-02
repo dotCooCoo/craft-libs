@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### vendor/vello_cpu: a flush sleeps while the worker threads draw, and version 0.2.0 has a copy
+
+- With the feature `multithreading`, `RenderContext::flush` asked for results in a loop and kept one processor core busy
+  until the worker threads were done. It now blocks until a result arrives. The picture is the same.
+- New: `vendor/vello_cpu-0.2`, vello_cpu 0.2.0 with this change. An app takes it with
+  `vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "…", version = "=0.2.0" }` in its
+  `[patch.crates-io]`.
+- An app that already takes `vendor/vello_cpu` by git adds `version = "=0.0.8"` to that entry when it moves to this
+  revision. Without a version, Cargo finds two packages with the name and stops. An app that takes both gives one entry
+  another key and `package = "vello_cpu"`.
+
 ### craft-ui-patterns: the preset manager drops events about rows it no longer shows
 
 - `HostedPresetManager::names` and `rows` with other names, and a change of the kind, drop the events not yet taken that

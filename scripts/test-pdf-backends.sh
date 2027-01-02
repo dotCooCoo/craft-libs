@@ -7,7 +7,7 @@
 # Runs the named parts, or every part without an argument. pdf.yml has a job for each group of parts
 # (scripts/test-split-jobs.py checks that they name every part once).
 set -euo pipefail
-parts=(hayro krilla linesweeper linesweeper-slow-asserts linesweeper-lint kurbo)
+parts=(hayro krilla linesweeper linesweeper-slow-asserts linesweeper-lint kurbo vello)
 if [[ "$#" -eq 0 ]]; then set -- "${parts[@]}"; fi
 for part; do
   known=
@@ -126,6 +126,14 @@ run_linesweeper-lint() {
 }
 run_kurbo() {
   test_locked kurbo --all-features
+}
+# Both copies of vello_cpu with worker threads. A test of the feature `text` reads a font that the packages do not have,
+# so the feature is off.
+run_vello() {
+  local features=std,png,u8_pipeline,f32_pipeline,multithreading
+  cp -R "$root/vendor/vello_cpu-0.2" "$test_root/vello_cpu-0.2"
+  test_backend vello_cpu --lib --no-default-features --features "$features"
+  test_locked vello_cpu-0.2 --lib --no-default-features --features "$features"
 }
 cp -R "$root/vendor/linesweeper" "$test_root/linesweeper"
 for part; do
