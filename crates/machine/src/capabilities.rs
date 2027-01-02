@@ -50,6 +50,12 @@ impl ProtocolId {
     pub fn is_silhouette(self) -> bool {
         matches!(self, ProtocolId::SilhouetteLegacy | ProtocolId::SilhouetteCameo3 | ProtocolId::SilhouetteCameo4)
     }
+
+    /// Whether the encoder flips the design about its lowest traced point, so
+    /// that y points up from the origin.
+    pub(crate) fn is_y_up(self) -> bool {
+        matches!(self, ProtocolId::Hpgl | ProtocolId::Dmpl | ProtocolId::Gcode)
+    }
 }
 
 /// How far StencilCraft supports a machine.

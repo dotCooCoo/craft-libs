@@ -2,22 +2,27 @@
 //! validation against a machine's `Capabilities`. Every protocol encodes
 //! from a `CutJob`; nothing reaches a protocol without passing `validate`.
 
+use crate::nesting::{Rule, boxes, is_closed, nest};
 use crate::{Capabilities, MachineError, Mat, ProtocolId, ToolKind};
 use craft_geom as geom;
 use craft_geom::{FillRule, PathData};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
-pub(crate) use craft_plotter::bbox_rect;
-#[cfg(test)]
-pub(crate) use craft_plotter::overcut_path;
 /// Hard caps on job size from untrusted documents, and the job types the
 /// protocol encoders share.
 pub use craft_plotter::{BBoxMm, MAX_OPERATIONS, MAX_OVERCUT_MM, MAX_PASSES, MAX_POINTS, Registration, ToolSettings as OpSettings, find_bbox};
+pub(crate) use craft_plotter::{bbox_rect, overcut_path};
 
 /// Largest closed-contour (software) overcut past the start point, mm.
 pub const MAX_CLOSED_OVERCUT_MM: f64 = 5.0;
-/// Cut-order sorting is quadratic in the path count; above this it falls back
-/// to a plain feed-axis sort (no nesting check).
+/// Most paths of one operation that are ordered by the nearest start (more are
+/// ordered by their top edge), and most closed contours of one operation that
+/// are welded (more are an error).
 pub const MAX_SORT_PATHS: usize = 5_000;
+/// Most work spent on finding which contours lie inside which, for weld and
+/// for the order of an operation with more than `MAX_SORT_PATHS` paths.
+const MAX_NESTING_WORK: u64 = 400_000_000;
 /// `FC` (blade offset) tops out around 46 SU on the device (community note).
 pub const MAX_BLADE_DIAMETER_MM: f64 = 2.3;
 
@@ -281,90 +286,82 @@ impl CutJob {
     }
 }
 
-fn is_closed(path: &[(f64, f64)]) -> bool {
-    path.len() > 2 && path.first() == path.last()
-}
-
-/// Even-odd point-in-polygon test against the polyline `poly`, closed back to its start.
-fn point_in(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
-    let mut ring = craft_geom::BezPath::new();
-    for (n, &(x, y)) in poly.iter().enumerate() {
-        if n == 0 {
-            ring.move_to((x, y));
-        } else {
-            ring.line_to((x, y));
-        }
-    }
-    craft_geom::hit::fill_contains(&ring, craft_geom::FillRule::EvenOdd, p.into())
-}
-
-/// `outer` is closed and encloses `inner` (strict bbox containment plus the
-/// first point inside).
-fn encloses(outer: &[(f64, f64)], ob: BBoxMm, inner: &[(f64, f64)], ib: BBoxMm) -> bool {
-    is_closed(outer) && ib.0 > ob.0 && ib.1 > ob.1 && ib.2 < ob.2 && ib.3 < ob.3 && inner.first().is_some_and(|&p| point_in(p, outer))
-}
-
 /// Order one operation's paths. Greedy: with `interior_first` a path is
 /// ready once every path it encloses is cut; among ready paths `order` picks
-/// document order, the nearest start to the head, or the top edge.
-pub fn order_paths(paths: Paths, order: CutOrder, interior_first: bool) -> Paths {
+/// document order, the nearest start to the head, or the top edge. Above
+/// `MAX_SORT_PATHS` paths the top edge stands in for the nearest start. An
+/// error when the nesting of so many paths takes too much work to find.
+pub fn order_paths(paths: Paths, order: CutOrder, interior_first: bool) -> Result<Paths, MachineError> {
+    let max_work = if paths.len() > MAX_SORT_PATHS { MAX_NESTING_WORK } else { u64::MAX };
+    order_paths_within(paths, order, interior_first, max_work)
+}
+
+pub(crate) fn order_paths_within(paths: Paths, order: CutOrder, interior_first: bool, max_work: u64) -> Result<Paths, MachineError> {
     let n = paths.len();
     if n < 2 || (order == CutOrder::None && !interior_first) {
-        return paths;
+        return Ok(paths);
     }
-    let bbs: Vec<BBoxMm> = paths.iter().map(|p| find_bbox(core::slice::from_ref(p)).unwrap_or((0.0, 0.0, 0.0, 0.0))).collect();
+    let bbs = boxes(&paths);
     let top = |i: usize| bbs.get(i).map_or((0.0, 0.0), |b| (b.0, b.1));
     let by_top = |a: &usize, b: &usize| {
         let (ta, tb) = (top(*a), top(*b));
         ta.0.total_cmp(&tb.0).then(ta.1.total_cmp(&tb.1)).then(a.cmp(b))
     };
     let mut idx: Vec<usize> = (0..n).collect();
-    if n > MAX_SORT_PATHS {
-        // shortcut: no nesting check or nearest-neighbour above MAX_SORT_PATHS; upgrade with a spatial index.
-        if order != CutOrder::None {
-            idx.sort_by(by_top);
-        }
-        return pick(paths, &idx);
+    if order != CutOrder::None {
+        idx.sort_by(by_top);
     }
     // containers[i] = closed paths enclosing i; blockers[j] = uncut paths inside j.
-    let mut containers: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let containers = if interior_first {
+        nest(&paths, &bbs, Rule::FirstPoint, &mut 0, max_work).map_err(|_| {
+            MachineError::Limit(format!(
+                "interior first can't run: finding which of the {n} paths lie inside others takes too long. Turn interior first off or split the job"
+            ))
+        })?
+    } else {
+        Vec::new()
+    };
     let mut blockers = vec![0usize; n];
-    if interior_first {
-        for (i, (inner, ib)) in paths.iter().zip(&bbs).enumerate() {
-            for (j, (outer, ob)) in paths.iter().zip(&bbs).enumerate() {
-                if i != j && encloses(outer, *ob, inner, *ib) {
-                    if let Some(c) = containers.get_mut(i) {
-                        c.push(j);
-                    }
-                    if let Some(b) = blockers.get_mut(j) {
-                        *b += 1;
-                    }
-                }
-            }
+    for &j in containers.iter().flatten() {
+        if let Some(b) = blockers.get_mut(j) {
+            *b += 1;
         }
     }
-    let mut done = vec![false; n];
+    let nearest = order == CutOrder::Speed && n <= MAX_SORT_PATHS;
+    // The ready paths, by their place in `idx`.
+    let mut place = vec![0usize; n];
+    for (at, &i) in idx.iter().enumerate() {
+        if let Some(p) = place.get_mut(i) {
+            *p = at;
+        }
+    }
+    let free = |i: &usize| blockers.get(*i).is_some_and(|&b| b == 0);
+    let mut ready: BinaryHeap<Reverse<usize>> =
+        if nearest { BinaryHeap::new() } else { idx.iter().enumerate().filter(|(_, i)| free(i)).map(|(at, _)| Reverse(at)).collect() };
+    let mut waiting: Vec<usize> = if nearest { idx.iter().copied().filter(free).collect() } else { Vec::new() };
     let mut head = (0.0, 0.0);
     let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        let ready = |i: &usize| !done.get(*i).copied().unwrap_or(true);
-        let dist = |i: usize| paths.get(i).and_then(|p| p.first()).map_or(f64::INFINITY, |&(x, y)| (x - head.0).hypot(y - head.1));
-        let candidates = idx.iter().copied().filter(|i| ready(i) && blockers.get(*i).copied().unwrap_or(0) == 0);
-        let next = match order {
-            CutOrder::None => candidates.min(),
-            CutOrder::Roller => candidates.min_by(by_top),
-            CutOrder::Speed => candidates.min_by(|a, b| dist(*a).total_cmp(&dist(*b)).then(a.cmp(b))),
+    loop {
+        let next = if nearest {
+            let dist = |i: usize| paths.get(i).and_then(|p| p.first()).map_or(f64::INFINITY, |&(x, y)| (x - head.0).hypot(y - head.1));
+            let found = waiting.iter().enumerate().map(|(at, &i)| (dist(i), i, at)).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            found.map(|(_, _, at)| waiting.swap_remove(at))
+        } else {
+            ready.pop().and_then(|Reverse(at)| idx.get(at).copied())
         };
-        // Strict bbox containment rules out cycles; fall back anyway.
-        let Some(k) = next.or_else(|| idx.iter().copied().find(ready)) else {
-            break;
-        };
-        if let Some(d) = done.get_mut(k) {
-            *d = true;
-        }
+        // A container's box is strictly larger, so no two paths wait for each other and every path
+        // becomes ready.
+        let Some(k) = next else { break };
         for &c in containers.get(k).map_or(&[][..], Vec::as_slice) {
-            if let Some(b) = blockers.get_mut(c) {
-                *b = b.saturating_sub(1);
+            let Some(b) = blockers.get_mut(c) else { continue };
+            *b = b.saturating_sub(1);
+            if *b > 0 {
+                continue;
+            }
+            if nearest {
+                waiting.push(c);
+            } else if let Some(&at) = place.get(c) {
+                ready.push(Reverse(at));
             }
         }
         if let Some(&p) = paths.get(k).and_then(|p| p.last()) {
@@ -372,7 +369,7 @@ pub fn order_paths(paths: Paths, order: CutOrder, interior_first: bool) -> Paths
         }
         out.push(k);
     }
-    pick(paths, &out)
+    Ok(pick(paths, &out))
 }
 
 fn pick(paths: Paths, order: &[usize]) -> Paths {
@@ -406,31 +403,28 @@ pub fn extend_closed(path: &[(f64, f64)], d: f64) -> Vec<(f64, f64)> {
 /// once. Contours are grouped into shapes by nesting (a contour inside an odd
 /// number of others is a hole of its innermost enclosing contour), each shape
 /// is filled even-odd and the shapes are united with the Pathfinder/Weld
-/// boolean engine. Open paths pass through; a union the engine refuses keeps
-/// the paths as they are.
-pub fn weld_paths(paths: Paths) -> Paths {
-    // shortcut: the nesting pass is quadratic, so above MAX_SORT_PATHS weld is skipped; upgrade with a spatial index.
-    if paths.len() < 2 || paths.len() > MAX_SORT_PATHS {
-        return paths;
+/// boolean engine. A contour is inside another only when no part of it is
+/// outside; one that crosses the other's edge is a shape of its own, and so is
+/// one that reaches a side of the other's bounding box. Open paths pass
+/// through. An error when there are more than `MAX_SORT_PATHS` closed
+/// contours, when the nesting takes too much work to find, or when the engine
+/// refuses the union.
+pub fn weld_paths(paths: Paths) -> Result<Paths, MachineError> {
+    weld_paths_within(paths, MAX_NESTING_WORK)
+}
+
+pub(crate) fn weld_paths_within(paths: Paths, max_work: u64) -> Result<Paths, MachineError> {
+    let closed_count = paths.iter().filter(|p| is_closed(p)).count();
+    if closed_count < 2 {
+        return Ok(paths);
+    }
+    let refused = |why: String| MachineError::Limit(format!("weld can't run: {why}. Turn weld off or split the job"));
+    if closed_count > MAX_SORT_PATHS {
+        return Err(refused(format!("{closed_count} closed contours in one operation exceeds the {MAX_SORT_PATHS} cap")));
     }
     let (closed, open): (Paths, Paths) = paths.iter().cloned().partition(|p| is_closed(p));
-    if closed.len() < 2 {
-        return paths;
-    }
-    let bbs: Vec<BBoxMm> = closed.iter().map(|p| find_bbox(core::slice::from_ref(p)).unwrap_or((0.0, 0.0, 0.0, 0.0))).collect();
-    let parents: Vec<Vec<usize>> = (0..closed.len())
-        .map(|i| {
-            (0..closed.len())
-                .filter(|&j| {
-                    i != j
-                        && match (closed.get(j), bbs.get(j), closed.get(i), bbs.get(i)) {
-                            (Some(o), Some(ob), Some(p), Some(pb)) => encloses(o, *ob, p, *pb),
-                            _ => false,
-                        }
-                })
-                .collect()
-        })
-        .collect();
+    let parents = nest(&closed, &boxes(&closed), Rule::Whole, &mut 0, max_work)
+        .map_err(|_| refused(format!("finding which of the {closed_count} closed contours lie inside others takes too long")))?;
     let depth = |i: usize| parents.get(i).map_or(0, Vec::len);
     // Each even-depth contour starts a shape; odd-depth contours join the
     // innermost enclosing one.
@@ -456,9 +450,11 @@ pub fn weld_paths(paths: Paths) -> Paths {
         Ok(united) if !united.subpaths.is_empty() => {
             let mut out = welded_contours(&united);
             out.extend(open);
-            out
+            Ok(out)
         }
-        _ => paths,
+        // The contours fill no area, so there is nothing to unite.
+        Ok(_) => Ok(paths),
+        Err(e) => Err(refused(e.to_string())),
     }
 }
 
@@ -495,7 +491,7 @@ fn mirror_width(caps: &Capabilities, job: &CutJob) -> Option<f64> {
 
 /// Apply the job-level settings (weld, cut order, closed-contour overcut, mirror)
 /// to every operation's paths. Validate the result again: a mirrored design
-/// must still fit.
+/// must still fit. An error when a setting that is on can't run.
 pub fn apply_job_settings(caps: &Capabilities, job: &CutJob) -> Result<CutJob, MachineError> {
     let flip = if job.mirror {
         let Some(w) = mirror_width(caps, job) else {
@@ -509,11 +505,14 @@ pub fn apply_job_settings(caps: &Capabilities, job: &CutJob) -> Result<CutJob, M
     let mut out = job.clone();
     for op in &mut out.operations {
         let pen = op.is_pen();
-        let mut paths = core::mem::take(&mut op.paths);
-        if job.weld {
-            paths = weld_paths(paths);
-        }
-        let mut paths = order_paths(paths, job.order, job.interior_first);
+        let paths = core::mem::take(&mut op.paths);
+        let welded = if job.weld { weld_paths(paths) } else { Ok(paths) };
+        let ordered = welded.and_then(|paths| order_paths(paths, job.order, job.interior_first));
+        let mut paths = ordered.map_err(|e| match e {
+            MachineError::Limit(m) if op.layer.is_empty() => MachineError::Limit(format!("{}: {m}", caps.id)),
+            MachineError::Limit(m) => MachineError::Limit(format!("{}: {m} (layer {})", caps.id, op.layer)),
+            e => e,
+        })?;
         for p in &mut paths {
             if !pen && job.closed_overcut_mm > 0.0 {
                 *p = extend_closed(p, job.closed_overcut_mm);
@@ -561,8 +560,11 @@ pub fn validate(caps: &Capabilities, job: &CutJob) -> Result<(), MachineError> {
     }
     let holders = caps.tool_holders.unwrap_or(1);
     let mut count = 0usize;
-    for op in &job.operations {
-        validate_op(caps, op, holders).map_err(|e| match e {
+    let has_lines = |op: &Operation| op.paths.iter().any(|p| p.len() >= 2);
+    for (i, op) in job.operations.iter().enumerate() {
+        // A bounding-box preview is traced with the first operation's settings only.
+        let traces = if job.bbox_only { i == 0 && job.operations.iter().any(has_lines) } else { has_lines(op) };
+        validate_op(caps, op, holders, traces).map_err(|e| match e {
             MachineError::Limit(m) if !op.layer.is_empty() => MachineError::Limit(format!("{m} (layer {})", op.layer)),
             e => e,
         })?;
@@ -609,6 +611,44 @@ pub fn validate(caps: &Capabilities, job: &CutJob) -> Result<(), MachineError> {
     let Some(bb) = job.bbox() else {
         return limit("job has no geometry".to_string());
     };
+    check_area(caps, job, bb)
+}
+
+/// Check that the paths of a job still fit once the overcut runs past their
+/// corners. The job's settings are already applied and validated.
+pub(crate) fn validate_overcut(caps: &Capabilities, job: &CutJob) -> Result<(), MachineError> {
+    if !job.operations.iter().any(|op| op.settings.overcut_mm > 0.0) {
+        return Ok(());
+    }
+    let mut traced: Option<BBoxMm> = None;
+    for op in &job.operations {
+        for path in op.paths.iter().filter(|p| p.len() >= 2) {
+            let b = if op.settings.overcut_mm > 0.0 {
+                find_bbox(&[overcut_path(path, op.settings.overcut_mm)])
+            } else {
+                find_bbox(core::slice::from_ref(path))
+            };
+            if let Some(b) = b {
+                traced = Some(traced.map_or(b, |a| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))));
+            }
+        }
+    }
+    let Some(mut bb) = traced else { return Ok(()) };
+    if caps.protocol.is_y_up() {
+        // The encoder puts the lowest traced point at the origin.
+        bb = (0.0, bb.1, bb.2 - bb.0, bb.3);
+    }
+    check_area(caps, job, bb).map_err(|e| match e {
+        MachineError::Limit(m) => {
+            MachineError::Limit(format!("{m}, with the overcut past its corners. Move the design away from the edge or reduce the overcut"))
+        }
+        e => e,
+    })
+}
+
+/// Check that a box of the job's geometry lies inside the area it may use.
+fn check_area(caps: &Capabilities, job: &CutJob, bb: BBoxMm) -> Result<(), MachineError> {
+    let limit = |m: String| Err(MachineError::Limit(format!("{}: {m}", caps.id)));
     let (shift_d, shift_r) = job.registration.map_or((0.0, 0.0), |r| (r.origin_down_mm, r.origin_right_mm));
     let top = bb.0 + job.origin_down_mm - shift_d;
     let left = bb.1 + job.origin_right_mm - shift_r;
@@ -648,7 +688,9 @@ pub fn validate(caps: &Capabilities, job: &CutJob) -> Result<(), MachineError> {
     Ok(())
 }
 
-fn validate_op(caps: &Capabilities, op: &Operation, holders: u8) -> Result<(), MachineError> {
+/// Check one operation's settings. `traces` tells whether the machine traces
+/// anything with them.
+fn validate_op(caps: &Capabilities, op: &Operation, holders: u8, traces: bool) -> Result<(), MachineError> {
     let limit = |m: String| Err(MachineError::Limit(format!("{}: {m}", caps.id)));
     let s = &op.settings;
     let max_passes = if caps.multi_pass { MAX_PASSES } else { 1 };
@@ -686,6 +728,13 @@ fn validate_op(caps: &Capabilities, op: &Operation, holders: u8) -> Result<(), M
             }
             _ => {}
         }
+    }
+    if traces
+        && op.tool == Some(ToolKind::Laser)
+        && s.force.is_none()
+        && let Some(r) = &caps.force
+    {
+        return limit(format!("the laser needs a power value: set force to {}..={} {}", r.min, r.max, r.unit).trim_end().to_string());
     }
     if op.tool == Some(ToolKind::AutoBlade)
         && let Some(d) = s.depth
