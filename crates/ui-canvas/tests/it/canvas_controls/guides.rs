@@ -117,7 +117,8 @@ fn a_set_value_request_moves_a_guide_that_can_move() {
             Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *shown.borrow_mut())).interactive(live.get()).bounds(BOUNDS).show_at(ui, cx.rect);
     });
     let fixture = fixture.fixture();
-    fixture.settle();
+    // A room that holds the bounds: a guide out of view has no part, so it has neither the focus nor the arrows.
+    fixture.room(Vec2::new(700.0, 500.0)).settle();
     let positions = || guides.borrow().iter().map(|guide| guide.position).collect::<Vec<_>>();
     let sliders = fixture.by_role(Role::SLIDER);
     let [target] = sliders[..] else { panic!("the unlocked guide alone has a node: {}", sliders.len()) };

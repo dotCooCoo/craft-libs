@@ -441,6 +441,9 @@ pub struct KeyUse {
     /// footer: the unit list beside a size, which Tab from the size passes on its way to the next field. Elsewhere it
     /// keeps its place.
     pub tab_last: bool,
+    /// The component reads what is typed through an editor part (`Cx::editor_input`): the input method's edits, the text
+    /// and the keys of a pass in the order they arrived. A text field applies the input method's edits first.
+    pub(crate) arrival_order: bool,
 }
 
 /// Where a dialog with the default first focus (`Initial::FirstField`) puts the focus when it opens.
@@ -495,6 +498,7 @@ impl KeyUse {
         shift_tab_leaves: false,
         tab_moves_on: false,
         tab_last: false,
+        arrival_order: false,
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
@@ -544,6 +548,7 @@ impl KeyUse {
             shift_tab_leaves: false,
             tab_moves_on: false,
             tab_last: false,
+            arrival_order: false,
         }
     }
 
