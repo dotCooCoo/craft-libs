@@ -1590,6 +1590,11 @@ fn the_list_of_functions_with_a_font_type_matches_the_code() {
     assert_eq!(found(src, Path::new("crates/x/src/character_map.rs")), [(FONT_TYPE, 4, new), (FONT_TYPE, 5, map.clone())]);
     assert_eq!(found(&src.replace("-> GlyphId", "-> u32"), listed), [(FONT_TYPE, 1, map.clone())]);
 
+    // One finding names each function that is gone, in the order of the list.
+    let gone = analyze_tests(&src.replace("-> GlyphId", "-> u32").replace("&FontRef", "&[u8]"), listed, false, &|_| true);
+    let names: Vec<_> = gone.iter().map(|f| (f.line, f.message.split('`').skip(1).step_by(2).collect::<Vec<_>>())).collect();
+    assert_eq!(names, [(1, vec!["CharacterMap::new", "CharacterMap::map", "test_lint/font_type.rs"])]);
+
     // A type of that name in a module is another one.
     let nested = "pub mod extra {\n    pub struct CharacterMap;\n    impl CharacterMap {\n        pub fn map(&self) -> skrifa::GlyphId { todo!() }\n    }\n}\n";
     let (both, extra) = (format!("{src}{nested}"), "extra::CharacterMap::map".to_owned());
