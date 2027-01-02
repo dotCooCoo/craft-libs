@@ -670,6 +670,27 @@ fn a_frame_edited_after_a_choice_stays_when_the_choice_is_canceled() {
     assert_eq!(tool.frame(), edited, "the frame stays");
 }
 
+/// Escape in the preset list leaves the frame and its box steps also when the edits after the applied entry end on the
+/// frame that the entry made.
+#[trial]
+fn box_steps_that_end_on_the_frame_of_a_choice_stay_when_the_choice_is_canceled() {
+    let rig = selected(CropRatio::Free);
+    let stored = rig.host.borrow().settings.clone();
+    let mut guard = rig.host.borrow_mut();
+    let Host { tool, settings, document, .. } = &mut *guard;
+    *settings = CropSettings { ratio: CropRatio::sides(1.0, 1.0), ratio_fields: [1.0, 1.0], ..stored.clone() };
+    assert!(tool.refit(settings, document, &units(), false).is_some(), "the choice fits the frame");
+    let chosen = tool.frame().expect("the frame of the choice");
+    let other = upright(20.0, 30.0, 120.0, 90.0);
+    for frame in [other, chosen] {
+        assert!(tool.crop_to(frame).is_some(), "{frame:?} is a box step");
+    }
+    assert!(!tool.cancel_refit(&stored, document), "the edits after the choice stay");
+    assert_eq!(tool.frame(), Some(chosen));
+    assert!(tool.undo(), "the box steps stay");
+    assert_eq!(tool.frame(), Some(other));
+}
+
 #[trial]
 fn escape_while_scrubbing_a_ratio_field_over_the_selection_brings_the_stored_ratio_back() {
     for ratio in [CropRatio::sides(1.0, 1.0), CropRatio::sides(16.0, 9.0)] {

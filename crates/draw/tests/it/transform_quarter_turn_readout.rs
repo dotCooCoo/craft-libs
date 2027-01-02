@@ -274,6 +274,8 @@ fn a_pivot_edit_on_a_flat_box_holds_the_corner_when_width_opens() {
     h.fixture.settle();
     type_into(&mut h, "Width", "100");
     let state = *h.session.borrow().state();
+    let width = state.quad[0].distance(state.quad[1]);
+    assert!((width - FRAME.width()).abs() < 1e-6, "the box opens at its full width: {state:?}");
     let corner = state.point_at(anchor);
     assert!(state.pivot.distance(corner) < 1e-6, "the pivot is at the bottom-right corner: {state:?}");
     assert!((corner.x - flat_x).abs() < 1e-6, "the corner stays at x = {flat_x}: {corner:?}");

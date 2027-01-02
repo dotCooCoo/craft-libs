@@ -10,6 +10,8 @@ use craft_host::{AppInfo, Host as AppHost};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::{Role, ShowContainer as _};
 use craft_ui::runtime::env::{Env, InchSpelling, UnitKind};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Key, Modifiers};
@@ -157,13 +159,54 @@ fn escape_in_the_preset_list_of_the_bar_puts_the_stored_ratio_back() {
     assert_eq!(*held.borrow(), (start, true));
 }
 
-/// Escape during a typed W or Resolution puts back the stored length, with its unit and every digit, and the resolution.
+/// Escape in the Height field of a ratio puts the height back and leaves the width that the app sets in the same pass.
+#[trial]
+fn escape_in_one_ratio_side_leaves_the_other_side_set_in_the_same_pass() {
+    let start = CropSettings { ratio: CropRatio::sides(2.0, 3.0), ratio_fields: [2.0, 3.0], ..CropSettings::default() };
+    let (mut fixture, host) = strict_bar(start, "en");
+    let width = fixture.by_label("Width").expect("the Width field");
+    let height = fixture.by_label("Height").expect("the Height field");
+    fixture.click(&height).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+    assert_eq!(host.borrow().settings.ratio, CropRatio::sides(2.0, 7.0), "the typed height applies");
+    let set = access_request_on(AccessActionKind::SetValue(4.0), &width);
+    let focus = access_request_on(AccessActionKind::Focus, &height);
+    fixture.frame(vec![set, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
+    let held = host.borrow();
+    assert_eq!((held.settings.ratio, held.settings.ratio_fields), (CropRatio::sides(4.0, 3.0), [4.0, 3.0]));
+}
+
+/// A refused text in a ratio field puts the named ratio from before the typing back, and Escape leaves it.
+#[trial]
+fn a_refused_ratio_side_puts_the_original_ratio_back() {
+    let start = CropSettings { ratio: CropRatio::Original, ..CropSettings::default() };
+    let (mut fixture, host) = strict_bar(start.clone(), "en");
+    let width = fixture.by_label("Width").expect("the Width field");
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("400").settle();
+    assert_eq!(host.borrow().settings.ratio, CropRatio::sides(400.0, 600.0), "the typed width applies");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("x").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().settings, start, "the refused text");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().settings, start, "Escape");
+}
+
+/// Escape during a typed W or Resolution, and a refused text after it, put back the stored length, with its unit and every
+/// digit, and the exact resolution.
 #[trial]
 fn escape_in_a_size_field_puts_the_stored_size_back() {
-    let size =
-        CropSizeFields { width: Some(CropLength::new(2.123_456, UnitKind::Inches)), resolution: "300".to_owned(), ..CropSizeFields::default() };
+    let width = Some(CropLength::new(2.123_456, UnitKind::Inches));
+    let size = CropSizeFields { width, resolution: "300.123456".to_owned(), ..CropSizeFields::default() };
     let start = CropSettings { ratio: CropRatio::Size, size, ..CropSettings::default() };
     for (label, typed) in [("Width", "5"), ("Width", "5 cm"), ("Resolution", "150")] {
+        let (mut fixture, host) = strict_bar(start.clone(), "en");
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        assert_ne!(host.borrow().settings, start, "{label}: {typed} applies before the refused text");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("x").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(host.borrow().settings, start, "{label}: a refused text after {typed}");
+
         let (mut fixture, host) = strict_bar(start.clone(), "en");
         let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
         fixture.click(&field).settle();

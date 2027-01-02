@@ -26,11 +26,11 @@ fn names(list: &FileList) -> Vec<String> {
 }
 
 /// Another entry of Use drops the selected file. Escape in the open list puts the entry and the file back, or keeps the
-/// file that the app selected while the list was open.
+/// file that the app selected while the list was open. The entry from before puts the file back also when the app sets it.
 #[trial]
 fn escape_in_the_use_list_puts_the_selected_file_back() {
     let files = paths(&["a.png", "b.png"]);
-    for app_selects in [false, true] {
+    for (app_selects, app_sets_entry) in [(false, false), (true, false), (false, true)] {
         let mut start = FileList::default();
         start.files.clone_from(&files);
         start.selected = Some(files[0].clone());
@@ -51,8 +51,12 @@ fn escape_in_the_use_list_puts_the_selected_file_back() {
             start.selected = Some(files[1].clone());
             fixture.settle();
         }
+        if app_sets_entry {
+            list.borrow_mut().mode = start.mode;
+            fixture.settle();
+        }
         fixture.key(Key::Escape, Modifiers::NONE).settle();
-        assert_eq!(*list.borrow(), start, "the app selects a file: {app_selects}");
+        assert_eq!(*list.borrow(), start, "the app selects a file: {app_selects}, the app sets the entry: {app_sets_entry}");
     }
 }
 

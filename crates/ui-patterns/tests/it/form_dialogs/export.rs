@@ -476,10 +476,10 @@ fn escape_in_the_export_format_list_holds_a_quality_of_the_app_to_the_steps_from
 }
 
 /// Escape in the open Format list puts back the format and the quality that the other format's steps replaced, and keeps
-/// a quality that the app set while the list was open.
+/// a quality that the app set while the list was open. A format that the app sets then puts the quality back too.
 #[trial]
 fn escape_in_the_export_format_list_puts_the_quality_back() {
-    for (app, left) in [(None, 85), (Some(5), 5)] {
+    for (app, left) in [(None, 85), (Some(("jpg", 5)), 5), (Some(("webp", 7)), 85)] {
         let options = Rc::new(RefCell::new(ExportOptions::default()));
         options.borrow_mut().format = "webp".to_owned();
         options.borrow_mut().quality = 85;
@@ -495,12 +495,13 @@ fn escape_in_the_export_format_list_puts_the_quality_back() {
         fixture.click(&format).settle();
         fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
         assert_eq!(held(), ("jpg".to_owned(), 7), "the arrow key applies JPG, which holds the quality to its steps");
-        if let Some(quality) = app {
+        if let Some((format, quality)) = app {
+            options.borrow_mut().format = format.to_owned();
             options.borrow_mut().quality = quality;
             fixture.settle();
         }
         fixture.key(Key::Escape, Modifiers::NONE).settle();
-        assert_eq!(held(), ("webp".to_owned(), left), "the quality of the app: {app:?}");
+        assert_eq!(held(), ("webp".to_owned(), left), "the format and quality of the app: {app:?}");
     }
 }
 

@@ -2,7 +2,7 @@
 
 use super::options::{CropLength, FIELD_MAX, LENGTH_MIN, ResolutionUnit, trim_number};
 use super::{CropBarWords, CropDocument, CropSizeFields};
-use craft_behavior::{Applied, EditEvent, IconId, NumberCodec, newer_or_start};
+use craft_behavior::{Applied, EditEvent, EditedPart, IconId, NumberCodec, newer_or_start};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::form::Field;
@@ -218,7 +218,7 @@ pub(super) fn show(
     let (low, high) = limits.resolution_bounds(unit);
     let resolution = resolution_of(&size.resolution);
     let mut alert = None;
-    Field::new(words.resolution.clone()).id_salt("size-resolution").show(ui, |ui, _| {
+    Field::new(words.resolution.clone()).id_salt("size-resolution").show(ui, |ui, cx| {
         let codec = NumberCodec::new(units.reader(None), limits.resolution_decimals);
         // An options bar's field: a drag on its body selects the text (photocraft#16814).
         let field = NumberField::new(words.resolution.clone(), Bind::given(resolution))
@@ -228,11 +228,15 @@ pub(super) fn show(
             .label_scrub_only()
             .show(ui);
         // The field compares numbers only. A unit that the app sets during the typing stays with the number that it is for.
+        // A cleared field gives no resolution. While its text is deleted or refused, the exact text from before the typing
+        // holds, also with more decimals than the field shows.
         let mut entry = (size.resolution.clone(), unit);
-        let applied = field.edit.apply_to(&mut entry, |(text, _), value| {
+        let events = field.edit.events.clone().map(Some);
+        let edited = cx.memory::<EditedPart<(String, ResolutionUnit)>>();
+        edited.land_whole(&events, field.empty_draft, &mut entry, |(text, _), value: Option<f64>| {
             *text = value.filter(|v| *v > 0.0).map_or_else(String::new, |v| trim_number(v.clamp(low, high), limits.resolution_decimals));
         });
-        if applied != Applied::Unchanged {
+        if entry != (size.resolution.clone(), unit) {
             (size.resolution, size.resolution_unit) = entry;
             changed = true;
         }
@@ -391,9 +395,12 @@ impl LengthCell<'_> {
                 EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => before.same().copied(),
                 _ => None,
             });
-            for event in &field.edit.events {
+            let count = field.edit.events.len();
+            for (i, event) in field.edit.events.iter().enumerate() {
                 match event {
                     EditEvent::Begin { .. } => *start = Some(put_back.take().unwrap_or((*value, *empty_unit))),
+                    // While the text is deleted or refused, the length from before the typing holds with its unit.
+                    EditEvent::Update { .. } if field.empty_draft && i + 1 == count => put_back = *start,
                     // Without a value from before the edit, the app changed the length and it stays.
                     EditEvent::Cancel { before, .. } => put_back = start.take().filter(|_| before.is_some()),
                     EditEvent::Commit { .. } => (*start, put_back) = (None, None),

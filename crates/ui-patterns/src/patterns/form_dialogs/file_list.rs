@@ -191,10 +191,13 @@ impl<'a> FileListPicker<'a> {
                 Field::new(words.use_label.clone()).id_salt("use").show(ui, |ui, cx| {
                     let chosen = Select::new(words.use_label.clone(), Bind::given(now.mode), &modes).id_salt("mode").show(ui);
                     let mut next = (now.mode, now.selected.clone());
-                    let edited = cx.memory::<EditedPart<(FileListMode, Option<PathBuf>)>>();
-                    // Escape keeps a file that the app selected while the list was open.
-                    edited.take_in(&next, |start, left, now| (newer_or_start(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1)));
-                    if edited.land(&chosen.events.clone().map(Some), false, &mut next, |next, mode| *next = (mode, None)) {
+                    type Use = (FileListMode, Option<PathBuf>);
+                    let edited = cx.memory::<EditedPart<Use>>();
+                    // Escape keeps a file that the app selected while the list was open. An entry that the app sets then puts
+                    // the selected file from before back.
+                    let merged =
+                        |start: &Use, left: &Use, now: &Use| (newer_or_start(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1));
+                    if edited.land_merged(&chosen.events.clone().map(Some), false, &mut next, merged, |next, mode| *next = (mode, None)) {
                         (now.mode, now.selected) = next;
                     }
                 });

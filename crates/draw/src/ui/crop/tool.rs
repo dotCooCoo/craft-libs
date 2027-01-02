@@ -270,7 +270,7 @@ pub struct CropTool {
 struct ChosenFrom {
     document: CropDocKey,
     session: CropSession,
-    /// The frame that the choices since then left.
+    /// The frame that the choices since then left. Any other edit of the frame drops the whole entry.
     left: Option<CropBox>,
 }
 
@@ -427,6 +427,9 @@ impl CropTool {
                     self.session.mirror(&event);
                 }
             }
+            if matches!(event, EditEvent::Set { .. } | EditEvent::Commit { .. }) {
+                self.chosen_from = None;
+            }
             self.synced = self.session.frame();
             out.events.push(CropEvent::Frame(event));
         }
@@ -468,7 +471,14 @@ impl CropTool {
             return None;
         }
         self.end_nudges();
-        Some(CropEvent::Frame(self.session.set(frame, false, &self.step)))
+        Some(CropEvent::Frame(self.edit_frame(frame)))
+    }
+
+    /// Sets the frame to `next` as one box step. A choice in the preset list is not canceled after it, also when `next` is
+    /// the frame that the choice made ([`cancel_refit`](Self::cancel_refit)).
+    fn edit_frame(&mut self, next: CropBox) -> EditEvent<CropBox> {
+        self.chosen_from = None;
+        self.session.set(next, false, &self.step)
     }
 
     /// A Straighten line levelled the frame by `angle`, as one box step: with `fit` (the button was armed)
@@ -477,7 +487,7 @@ impl CropTool {
         let Some(frame) = self.session.frame() else { return };
         let next = if fit { frame.fitted(document.size, angle) } else { Some(CropBox::new(frame.rect, normalized_angle(angle))) };
         if let Some(next) = next {
-            let event = self.session.set(next, false, &self.step);
+            let event = self.edit_frame(next);
             self.synced = None;
             events.push(CropEvent::Frame(event));
             events.push(CropEvent::Straightened(angle));
@@ -619,7 +629,7 @@ impl CropTool {
         self.session.show_frame();
         // The next typed or scrubbed ratio fits from the swapped frame.
         self.session.ratio_base(false);
-        let event = self.session.set(next, false, &self.step);
+        let event = self.edit_frame(next);
         self.synced = None;
         self.swapped = Some(LastSwap { key: document.key, size: document.size, before: frame, after: next, ratio });
         Some(CropEvent::Frame(event))
@@ -676,6 +686,7 @@ impl CropTool {
         }
         self.end_nudges();
         let (next, _) = default_box(&self.session.framed(document), settings.ratio_value(document, units))?;
+        self.chosen_from = None;
         let event = self.session.reset(next, &self.step);
         self.synced = None;
         self.swapped = None;
@@ -764,7 +775,7 @@ impl CropTool {
         self.end_nudges();
         self.forget_cleared();
         self.session.show_frame();
-        let event = self.session.set(frame, false, &self.step);
+        let event = self.edit_frame(frame);
         self.synced = None;
         Some(CropEvent::Frame(event))
     }
@@ -781,7 +792,7 @@ impl CropTool {
         if self.on_selection_frame() {
             self.clears_options = true;
         }
-        let event = self.session.set(frame, false, &self.step);
+        let event = self.edit_frame(frame);
         self.synced = None;
         Some(CropEvent::Frame(event))
     }
@@ -939,6 +950,7 @@ impl CropTool {
         self.kept = None;
         self.last_nudge = None;
         self.swapped = None;
+        self.chosen_from = None;
     }
 }
 
@@ -1020,7 +1032,7 @@ impl CropToolPass<'_> {
     /// Sets the frame from a key: one box step; the view follows in image mode.
     fn key_frame(&mut self, next: CropBox, view: Option<CanvasView>, cx: &mut ToolContext<'_>) {
         self.tool.end_nudges();
-        let event = self.tool.session.set(next, false, &self.tool.step);
+        let event = self.tool.edit_frame(next);
         self.push(CropEvent::Frame(event));
         match view {
             Some(view) => {
@@ -1130,7 +1142,7 @@ impl CanvasTool for CropToolPass<'_> {
             && let Some(frame) = self.tool.session.frame().filter(|frame| frame.angle != 0.0)
         {
             self.tool.end_nudges();
-            let event = self.tool.session.set(CropBox::upright(frame.rect), false, &self.tool.step);
+            let event = self.tool.edit_frame(CropBox::upright(frame.rect));
             self.push(CropEvent::Frame(event));
             self.tool.synced = None;
         }

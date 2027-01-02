@@ -1640,22 +1640,24 @@ impl Pass<'_> {
         let entries: Vec<Entry<usize>> = self.formats.iter().enumerate().map(|(at, format)| Entry::new(at, format.name)).collect();
         Field::new(words.format.clone()).id_salt("format").show(ui, |ui, cx| {
             let picked = Select::new(words.format.clone(), Bind::given(chosen), &entries).edit_target(self.row.get()).show(ui);
-            // A format sets the quality and Lossless too. Escape puts all three back, except what the app set since.
-            let mut part = (options.format.clone(), options.quality, options.lossless);
-            let edited = cx.memory::<EditedPart<(String, u8, bool)>>();
-            edited.take_in(&part, |start, left, now| {
+            // A format sets the quality and Lossless too. Escape, and a format that the app sets while the list is open, put
+            // the others back, except what the app set since.
+            type FormatPart = (String, u8, bool);
+            let mut part: FormatPart = (options.format.clone(), options.quality, options.lossless);
+            let edited = cx.memory::<EditedPart<FormatPart>>();
+            let merged = |start: &FormatPart, left: &FormatPart, now: &FormatPart| {
                 let format = newer_or_start(&start.0, &left.0, &now.0);
                 let mut quality = newer_or_start(&start.1, &left.1, &now.1);
-                // A quality that the app set for the other format is held to the steps of the format from before.
-                if quality != start.1
+                // A quality that was set for another format is held to the steps of this one.
+                if (quality, &format) != (start.1, &start.0)
                     && let Some(format) = self.formats.iter().find(|known| known.id == format)
                 {
                     quality = held_quality(format, quality);
                 }
                 (format, quality, newer_or_start(&start.2, &left.2, &now.2))
-            });
+            };
             let base = options.clone();
-            let wrote = edited.land(&picked.events.clone().map(Some), false, &mut part, |part, at| {
+            let wrote = edited.land_merged(&picked.events.clone().map(Some), false, &mut part, merged, |part, at| {
                 if self.formats.get(at).is_some_and(|format| format.id != part.0) {
                     let mut switched = base.clone();
                     (switched.format, switched.quality, switched.lossless) = part.clone();

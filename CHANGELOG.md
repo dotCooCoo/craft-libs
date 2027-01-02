@@ -29,7 +29,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   fields, stay when the edit goes on, and Escape takes back only the edit. A warp that is set during an edit ends the edit
   and keeps the box. `TransformEdit::Pivot` on a box whose width or height is 0 sets the point that the box opens from.
 
-### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-text, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: Escape in an open list puts back the value from before
+### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-text, craft-theme-store, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: Escape in an open list puts back the value from before
 
 - Escape in the open list of a choice or blend row of `ParamRows`, and in a text row, puts back the value from before the
   edit. Before, the row kept the value that the arrow keys reached. What the change rule of the row set comes back too.
@@ -43,7 +43,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   store after the pass.
 - Escape in the width, height and resolution of the crop bar, and in the lengths of New Guide Layout, puts back the stored
   value with its unit. Before, the typed number stayed in the crop bar, and a percentage of a guide layout became a
-  length in the ruler unit.
+  length in the ruler unit. Text that is deleted or that Enter refuses puts back the same value, and in a ratio field of
+  the crop bar also a ratio with a name, such as the original ratio.
+- Escape in the preset list of the crop bar leaves the frame and its box steps when the frame was edited after the choice,
+  also when the last edit ends on the frame that the choice made.
+- Escape in a list of the appearance page leaves a choice unset that was unset before.
 - Two controls of an editor that report in the same pass both apply. Before, the later one replaced the earlier one, or
   only the first one was reported. This is so in `StrokeEditor`, the artboard bar and the panels of Fill, Liquify, Select
   and Mask, raw development, Wide Angle and Vanishing Point.
