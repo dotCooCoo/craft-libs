@@ -7,7 +7,7 @@ use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{ExportAsAsset, ExportAsResult, ExportOptions, ExportSize, HostedExportAs, SizeEstimate};
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -374,44 +374,56 @@ fn row_options(host: &Rc<RefCell<DialogHost>>) -> Vec<ExportOptions> {
 }
 
 /// Export As over two rows of equal assets with the settings `first` and `second`, after an edit of the first row's control
-/// named `label` that is still open: `typed` is typed into a field, and the Down key steps an open list.
-fn edit_first_row(label: &str, typed: Option<&str>, first: &ExportOptions, second: &ExportOptions) -> (Rc<RefCell<DialogHost>>, Fixture) {
+/// named `label` that is still open: a drag by `by` points holds a field or a slider, and without `by` the Down key steps an
+/// open list. Also returns where the pointer holds the drag.
+fn edit_first_row(
+    (role, label, by): (Role, &str, Option<f32>),
+    first: &ExportOptions,
+    second: &ExportOptions,
+) -> (Rc<RefCell<DialogHost>>, Fixture, Option<Pos2>) {
     let asset = |id: &str, options: &ExportOptions| ExportAsAsset::new(id, id, PixelSize::new(400, 300)).options(options.clone());
     let (host, mut fixture) = over(vec![asset("first", first), asset("second", second)], Vec2::new(1500.0, 1000.0));
-    let role = if typed.is_some() { Role::SPIN_BUTTON } else { Role::COMBO_BOX };
     let controls = fixture.by_role(role);
     let control = controls.into_iter().find(|target| fixture.tree().name_of(target.node) == Some(label)).expect("the control");
-    fixture.click(&control).idle(4);
-    match typed {
-        Some(text) => fixture.key(Key::A, Modifiers::COMMAND).type_text(text).idle(4),
-        None => fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4),
-    };
-    (host, fixture)
+    let held = by.map(|by| {
+        let (from, by) = (control.center(), Vec2::new(by, 0.0));
+        fixture.drag_hold_at(from, by).idle(4);
+        from + by
+    });
+    if held.is_none() {
+        fixture.click(&control).idle(4);
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    }
+    (host, fixture, held)
 }
 
 /// Escape after automation selects another row during an edit leaves that row's settings as they are, also where they equal
 /// what the edit made of the row before.
 #[trial]
 fn escape_after_a_row_change_keeps_the_settings_of_the_new_row() {
-    for (format, label, typed) in [
-        ("png", "Width", Some("200")),
-        ("png", "Height", Some("150")),
-        ("jpg", "Quality", Some("3")),
-        ("png", "Format", None),
-        ("tga", "Bits/Pixel", None),
-        ("png", "Resample", None),
+    for (format, edit) in [
+        ("png", (Role::SPIN_BUTTON, "Width", Some(30.0))),
+        ("png", (Role::SPIN_BUTTON, "Height", Some(30.0))),
+        ("jpg", (Role::SLIDER, "Quality", Some(-30.0))),
+        ("png", (Role::COMBO_BOX, "Format", None)),
+        ("tga", (Role::COMBO_BOX, "Bits/Pixel", None)),
+        ("png", (Role::COMBO_BOX, "Resample", None)),
     ] {
+        let (_, label, _) = edit;
         let start = settings(format);
-        let (host, _) = edit_first_row(label, typed, &start, &start);
+        let (host, ..) = edit_first_row(edit, &start, &start);
         let edited = row_options(&host)[0].clone();
         assert_ne!(edited, start, "{label}: the edit applies");
 
-        let (host, mut fixture) = edit_first_row(label, typed, &start, &edited);
+        let (host, mut fixture, held) = edit_first_row(edit, &start, &edited);
         assert_eq!(row_options(&host), [edited.clone(), edited.clone()], "{label}: the edit makes the first row equal to the second");
         let set = host.borrow_mut().get_mut::<HostedExportAs>().map(|dialog| dialog.set_json_field(fixture.ctx(), "row", "second".into()));
         assert_eq!(set, Some(Ok(())), "{label}: automation selects the second row");
         fixture.idle(4);
         fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+        if let Some(at) = held {
+            fixture.release_at(at).idle(4);
+        }
         assert_eq!(row_options(&host), [edited.clone(), edited], "{label}: both rows keep their settings");
     }
 }

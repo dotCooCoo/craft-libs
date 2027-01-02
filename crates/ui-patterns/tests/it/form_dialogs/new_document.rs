@@ -924,6 +924,8 @@ fn top_to_bottom(fixture: &Fixture, texts: &[&str]) -> Vec<String> {
 #[trial]
 fn escape_in_the_color_mode_list_puts_the_profile_back() {
     let mut start = DocumentOptions::default();
+    // The dialog gives a document without a name its own one.
+    start.name = "Poster".to_owned();
     start.profile = Some("display-p3".to_owned());
     let held = Rc::new(RefCell::new(start.clone()));
     let shared = held.clone();
@@ -954,6 +956,8 @@ fn a_profile_that_the_app_sets_under_the_color_mode_list_has_to_suit_the_mode_fr
     use craft_ui::patterns::form_dialogs::ColorProfiles;
     for (app, left) in [("gracol", "display-p3"), ("adobe-rgb", "adobe-rgb"), ("none", "none")] {
         let mut start = DocumentOptions::default();
+        // The dialog gives a document without a name its own one.
+        start.name = "Poster".to_owned();
         start.profile = Some("display-p3".to_owned());
         assert_eq!(start.color_mode, ColorMode::Rgb);
         let held = Rc::new(RefCell::new(start.clone()));

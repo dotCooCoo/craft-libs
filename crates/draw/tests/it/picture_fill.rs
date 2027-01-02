@@ -35,6 +35,15 @@ fn click_on(fixture: &Fixture, name: &str) -> Event {
     access_request_on(AccessActionKind::Click, &check.expect("the check box"))
 }
 
+/// Clicks the check box named `name` in the frame in which Escape ends the typing in the field named `offset`. The click
+/// moves the focus to the check box. The focus returns in the same frame, so Escape reaches the field.
+fn click_and_cancel(fixture: &mut Fixture, name: &str, offset: &str) {
+    let click = click_on(fixture, name);
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some(offset));
+    let focus = access_request_on(AccessActionKind::Focus, &field.expect("the offset field"));
+    fixture.frame(vec![click, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
+}
+
 /// A check box clicked in the pass in which a typed offset is canceled stays, and the offset is the one from before the
 /// typing.
 #[trial]
@@ -42,8 +51,7 @@ fn a_check_box_clicked_while_an_offset_is_canceled_stays() {
     let mut start = PictureFill::new("Picture 1");
     start.mode = PictureMode::tile([1.234_56, 0.0], [100.0; 2], TileAlignment::TopLeft, TileMirror::None);
     let (mut fixture, held) = typed_offset(&start, "Offset X");
-    let click = click_on(&fixture, "Rotate with shape");
-    fixture.frame(vec![click, key_press(Key::Escape, Modifiers::NONE)]).settle();
+    click_and_cancel(&mut fixture, "Rotate with shape", "Offset X");
     start.rotate_with_shape = false;
     assert_eq!(*held.borrow(), start, "the offset is back and the check box is off");
 }
@@ -55,8 +63,7 @@ fn a_mode_switched_while_an_offset_is_canceled_keeps_the_offset_from_before() {
     let mut start = PictureFill::new("Picture 1");
     start.mode = PictureMode::stretch([1.234_56, 0.0, 0.0, 0.0]);
     let (mut fixture, held) = typed_offset(&start, "Offset left");
-    let click = click_on(&fixture, "Tile picture as texture");
-    fixture.frame(vec![click, key_press(Key::Escape, Modifiers::NONE)]).settle();
+    click_and_cancel(&mut fixture, "Tile picture as texture", "Offset left");
     let tiled = PictureMode::tile([0.0; 2], [100.0; 2], TileAlignment::default(), TileMirror::default());
     assert_eq!(held.borrow().mode, tiled, "the picture is tiled");
     let click = click_on(&fixture, "Tile picture as texture");

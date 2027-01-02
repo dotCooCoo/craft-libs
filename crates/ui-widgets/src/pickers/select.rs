@@ -15,7 +15,7 @@ use crate::contract::overlay::{Popup, Trigger};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, CollectionEvent, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, InBar, LeadOnOpen, LeadSource,
     MeasureCx, Name, Numeric, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, PopupHandle, PopupKind, Props as _, Remember as _,
-    Role, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, lead_position, step_stop, step_stops,
+    Role, SettledLead, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, lead_position, step_stop, step_stops,
 };
 use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
@@ -751,7 +751,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let description = cx.resolved.description.map_or_else(|| value.to_owned(), |description| format!("{description}. {value}"));
             access.description(description);
         }
-        access.numeric(numeric.step(1.0));
+        // With no entry to pick there is nothing to step to or to set.
+        access.numeric(if stops.is_empty() { numeric.settable(false) } else { numeric.step(1.0) });
         if let (Some(named), Some(value)) = (&self.named_by, cx.value()) {
             // The name stands in for an enclosing field label too, which then describes the node.
             access.name(Name::Text(cx.env.resolve(&(named.0)(value)).as_str().to_owned())).keeps_name();
@@ -821,11 +822,16 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let selection = held.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, Selection::single);
             // While a query narrows the list the lead starts nowhere, so Down lands on the first match and Enter picks it.
             let lead = if query.trim().is_empty() { LeadOnOpen::First } else { LeadOnOpen::Selected };
+            // With the preview on, the entry the lead comes to is proposed however the lead came there, as Enter picks it.
+            // A proposed entry that left the list, such as one the wheel reached, gives way to the one in its place.
+            let proposing = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
+            let settled = if self.preview || (proposing && held.is_none()) { SettledLead::Reported } else { SettledLead::Silent };
             let options = List::options(name.clone())
                 .id(list)
                 .tree_leaves(TreeLeaves::NoDisclosure)
                 .empty(words.no_matches.clone())
                 .selection(Bind::given(selection))
+                .settled_lead(settled)
                 .lead_on_open(lead);
             // Under command rows as wide as the list's widest row, each option spans the list too, its pick filling
             // the row (a workspace menu's longest command is wider than its names).

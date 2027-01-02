@@ -317,6 +317,64 @@ fn a_turn_with_mirrored_margins_in_one_frame_turns_the_margins_that_escape_puts_
     assert_eq!(*state.borrow(), PageSetup { margins, ..landscape });
 }
 
+/// The bottom margin or the width changes in the frame in which Landscape turns the page while the top margin is typed. The
+/// margin from before the typing is back on the side that the turn gives it, and the other control's value stays.
+#[trial]
+fn a_turn_beside_another_change_in_one_frame_turns_the_margin_from_before_the_typing() {
+    let margins = Margins { top: 50.0, bottom: 60.0, left: 70.0, right: 80.0 };
+    let start = PageSetup { width: 600.0, height: 800.0, margins, ..PageSetup::default() };
+    // The old right, top, bottom and left margins are the new bottom, right, left and top ones.
+    let turned = Margins { top: 70.0, bottom: 80.0, left: 60.0, right: 50.0 };
+    let landscape = PageSetup { width: 800.0, height: 600.0, orientation: Orientation::Landscape, margins: turned, ..start.clone() };
+    // The fields take inches. The bottom margin is set before the turn and the width after it, in the order of the dialog.
+    let bottom = PageSetup { margins: Margins { left: 144.0, ..turned }, ..landscape.clone() };
+    let width = PageSetup { width: 648.0, ..landscape };
+    for (label, inches, want) in [("Bottom", 2.0, bottom), ("Width", 9.0, width)] {
+        let state = Rc::new(RefCell::new(start.clone()));
+        let seen = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            PageSetupDialog::new(Bind::bound(&mut *seen.borrow_mut())).opened(Bind::given(true)).show(ui);
+        });
+        fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+        let [top, landscape, other] = ["Top", "Landscape", label].map(|name| fixture.by_label(name).expect("the control"));
+        fixture.click(&top).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+        assert_eq!(state.borrow().margins, Margins { top: 216.0, ..margins }, "{label}: the typed margin applies");
+        let requests = [(AccessActionKind::SetValue(inches), &other), (AccessActionKind::Click, &landscape), (AccessActionKind::Focus, &top)];
+        fixture.frame(requests.map(|(action, control)| access_request_on(action, control)).to_vec()).settle();
+        assert_eq!(*state.borrow(), want, "{label}");
+    }
+}
+
+/// The app answers a click on Landscape with the swapped sides and the margins in their places, while the top margin is
+/// typed. Escape puts the top margin back at the top.
+#[trial]
+fn a_landscape_click_that_the_app_takes_without_the_margins_leaves_them_in_their_places() {
+    let margins = Margins { top: 50.0, bottom: 60.0, left: 70.0, right: 80.0 };
+    let start = PageSetup { width: 600.0, height: 800.0, margins, ..PageSetup::default() };
+    let state = Rc::new(RefCell::new(start.clone()));
+    let seen = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut setup = seen.borrow_mut();
+        let before = setup.clone();
+        PageSetupDialog::new(Bind::bound(&mut *setup)).opened(Bind::given(true)).show(ui);
+        if setup.orientation != before.orientation {
+            setup.margins = before.margins;
+        }
+    });
+    fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+    let [top, landscape] = ["Top", "Landscape"].map(|name| fixture.by_label(name).expect("the control"));
+    fixture.click(&top).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+    let requests = [(AccessActionKind::Click, &landscape), (AccessActionKind::Focus, &top)];
+    fixture.frame(requests.map(|(action, control)| access_request_on(action, control)).to_vec()).settle();
+    let swapped = PageSetup { width: 800.0, height: 600.0, orientation: Orientation::Landscape, ..start };
+    let typed = PageSetup { margins: Margins { top: 216.0, ..margins }, ..swapped.clone() };
+    assert_eq!(*state.borrow(), typed, "the page has the swapped sides and the typed margin");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*state.borrow(), swapped);
+}
+
 /// The app swaps the width and the height while the top margin is typed, which does not turn the margins. Escape puts the
 /// top margin back in its place, also where the typed margins are all equal, and where the Landscape button turned the
 /// same page before the typing and the app turned it back.

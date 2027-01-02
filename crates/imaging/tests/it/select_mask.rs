@@ -303,12 +303,13 @@ fn select_mask_preview_is_asked_for_only_when_it_changes() {
     assert_eq!(jobs.load(Ordering::SeqCst), first + 2, "a document edit asks for a new preview of the same request");
 }
 
-/// Escape in the Opacity field puts the view's opacity back with its fraction, in the state and in the change that the app
-/// gets. After the app showed another view with the typed opacity, it leaves that view alone.
+/// A typed opacity waits for Enter, so Escape in the Opacity field leaves the view as it is and reports no change. Escape
+/// during a drag on the Opacity slider puts the view's opacity back with its fraction, in the state and in the change that
+/// the app gets. After the app showed another view with the dragged opacity, it leaves both views alone.
 #[trial]
 fn escape_in_the_opacity_field_changes_only_the_view_that_was_edited() {
     let (edited, other) = (MaskViewMode::Overlay, MaskViewMode::OnBlack);
-    for (app_switches, expected) in [(false, [Some(50.25), Some(70.0)]), (true, [Some(70.0), Some(70.0)])] {
+    for app_switches in [false, true] {
         let mut start = MaskViewState::default();
         start.apply(MaskViewChange::Mode(edited));
         start.apply(MaskViewChange::Opacity(edited, 50.25));
@@ -322,17 +323,31 @@ fn escape_in_the_opacity_field_changes_only_the_view_that_was_edited() {
             }
         });
         fixture.settle();
+        let opacities = || [edited, other].map(|mode| state.borrow().opacity(mode));
         let field = fixture.by_role(Role::SPIN_BUTTON)[0];
+        let text = |fixture: &Fixture| fixture.tree().value_of(field.node).map(|text| text.trim_end_matches(['%', ' ', '\u{a0}']).to_owned());
+        let before = text(&fixture);
         fixture.click(&field).settle();
         fixture.key(Key::A, Modifiers::COMMAND).type_text("70").settle();
-        assert_eq!(state.borrow().opacity(edited), Some(70.0), "the typed opacity shows at once");
-        if app_switches {
-            state.borrow_mut().apply(MaskViewChange::Mode(other));
-            fixture.settle();
-        }
+        assert_eq!(text(&fixture).as_deref(), Some("70"), "the field shows the typed opacity");
+        assert_eq!(opacities(), [Some(50.25), Some(70.0)], "the typed opacity waits for Enter");
         fixture.key(Key::Escape, Modifiers::NONE).settle();
-        let opacities = [edited, other].map(|mode| state.borrow().opacity(mode));
-        assert_eq!(opacities, expected, "the app shows another view: {app_switches}");
+        assert_eq!(text(&fixture), before, "the field shows the opacity of the view again");
+        assert_eq!((opacities(), *last.borrow()), ([Some(50.25), Some(70.0)], None), "Escape ends the typing without a change");
+
+        let (from, by) = (fixture.by_role(Role::SLIDER)[0].center(), Vec2::new(30.0, 0.0));
+        fixture.drag_hold_at(from, by);
+        let dragged = state.borrow().opacity(edited).expect("the view has an opacity");
+        assert_ne!(dragged, 50.25, "the dragged opacity shows at once");
+        if app_switches {
+            let mut state = state.borrow_mut();
+            state.set_opacity(other, dragged);
+            state.apply(MaskViewChange::Mode(other));
+        }
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).release_at(from + by).settle();
+        let expected = if app_switches { [Some(dragged); 2] } else { [Some(50.25), Some(70.0)] };
+        assert_eq!(opacities(), expected, "the app shows another view: {app_switches}");
         let change = expected[0].map(|percent| MaskViewChange::Opacity(edited, percent));
         assert_eq!(*last.borrow(), change, "the last change that the app gets");
     }

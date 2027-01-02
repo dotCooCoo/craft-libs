@@ -2,6 +2,7 @@
 
 pub(crate) mod behind_modal;
 pub(crate) mod bounds;
+pub(crate) mod by_label;
 pub(crate) mod controls;
 pub(crate) mod disabled_actions;
 pub(crate) mod face_record;
@@ -19,5 +20,6 @@ pub(crate) mod scrolled;
 pub(crate) mod set_sizes;
 pub(crate) mod static_text;
 pub(crate) mod sub_node_keys;
+pub(crate) mod value_actions;
 pub(crate) mod viewports;
 pub(crate) mod web_aria;
