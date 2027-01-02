@@ -176,7 +176,7 @@ pub fn scripts(tag: &str) -> &'static [Script] {
         "zh" | "yue" | "wuu" => &[Hani],
         "be" | "bg" | "ba" | "ce" | "cv" | "kk" | "ky" | "mk" | "mn" | "ru" | "sah" | "sr" | "tg" | "tt" | "uk" => &[Cyrl],
         "el" => &[Grek],
-        "ar" | "ckb" | "fa" | "ks" | "ps" | "sd" | "ug" | "ur" => &[Arab],
+        "ar" | "ckb" | "fa" | "ks" | "prs" | "ps" | "sd" | "ug" | "ur" => &[Arab],
         "he" | "yi" => &[Hebr],
         "syr" => &[Syrc],
         "dv" => &[Thaa],

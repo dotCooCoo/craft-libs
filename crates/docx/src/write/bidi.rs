@@ -36,10 +36,18 @@ fn text_lang(text: &str) -> Option<&'static str> {
     text.chars().find_map(script_lang)
 }
 
-/// A language tag of a right-to-left language (`he-IL`, `yi`, `fa-IR`, `ar-EG`…)?
+/// A language tag of a right-to-left language (`he-IL`, `yi`, `fa-IR`, `ar-EG`…)? A script subtag decides before the
+/// language: `pa-Arab` is one, `prs-Latn` is none.
 fn is_rtl_lang(tag: &str) -> bool {
-    let primary = tag.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
-    matches!(primary.as_str(), "he" | "iw" | "yi" | "ar" | "fa" | "ur" | "ps" | "sd" | "ug" | "ckb" | "syr" | "dv" | "ku")
+    let mut parts = tag.split(['-', '_']);
+    let primary = parts.next().unwrap_or("").to_ascii_lowercase();
+    // A single letter begins an extension, whose subtags name no script.
+    let script = parts.take_while(|p| p.len() != 1).find(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_alphabetic()));
+    if let Some(script) = script {
+        const RTL: [&str; 11] = ["Adlm", "Arab", "Aran", "Hebr", "Nkoo", "Rohg", "Syrc", "Syre", "Syrj", "Syrn", "Thaa"];
+        return RTL.iter().any(|s| s.eq_ignore_ascii_case(script));
+    }
+    matches!(primary.as_str(), "he" | "iw" | "yi" | "ar" | "fa" | "prs" | "ur" | "ps" | "sd" | "ug" | "ckb" | "ks" | "syr" | "dv" | "ku")
 }
 
 /// Does a paragraph of style `para_style` inherit a bidi language from the document defaults or
@@ -143,6 +151,23 @@ mod tests {
         assert_eq!(text_lang("سلام"), Some("ar-SA"));
         assert_eq!(text_lang("ܫܠܡܐ"), Some("syr-SY"));
         assert_eq!(text_lang(". ,"), None);
-        assert!(is_rtl_lang("he-IL") && is_rtl_lang("yi") && is_rtl_lang("FA_ir") && !is_rtl_lang("en-US") && !is_rtl_lang(""));
+        for tag in ["he-IL", "yi", "FA_ir", "prs-AF", "ks", "pa-Arab-PK", "ks_arab", "syr-Syrj", "ar-u-nu-latn"] {
+            assert!(is_rtl_lang(tag), "{tag}");
+        }
+        for tag in ["en-US", "", "prs-Latn", "ks-Deva-IN", "ku-latn-TR", "pa"] {
+            assert!(!is_rtl_lang(tag), "{tag}");
+        }
+    }
+
+    /// The right-to-left piece of a run in a left-to-right script takes the language of its letters.
+    #[test]
+    fn a_piece_keeps_the_runs_language_only_when_that_is_right_to_left() {
+        for (lang, want) in [("prs-AF", "prs-AF"), ("prs-Latn", "ar-SA")] {
+            let props = CharProps { lang: Some(lang.to_string()), ..CharProps::default() };
+            let text = "Kabul کابل";
+            let out = direction_spans(text, false, std::iter::once((0..text.len(), &props)), |_| false);
+            let given: Vec<_> = out.iter().filter_map(|(_, p)| p.lang_bidi.as_deref()).collect();
+            assert_eq!(given, [want], "{lang}");
+        }
     }
 }

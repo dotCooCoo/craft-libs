@@ -419,6 +419,21 @@ fn extensions_and_private_use_do_not_set_script_or_region() {
     }
 }
 
+/// CLDR's likely subtags give Dari (`prs`) the Arabic script and Afghanistan.
+#[test]
+fn dari_is_written_right_to_left_in_arabic_script() {
+    use Script::{Arab, Latn};
+    for (tag, want, dir) in [
+        ("prs", &[Arab][..], Direction::Rtl),
+        ("prs-AF", &[Arab], Direction::Rtl),
+        ("prs_AF.UTF-8", &[Arab], Direction::Rtl),
+        ("prs-Latn", &[Latn], Direction::Ltr),
+    ] {
+        assert_eq!(scripts(tag), want, "{tag}");
+        assert_eq!(direction(tag), dir, "{tag}");
+    }
+}
+
 /// Build the example separately so a workspace build cannot supply browser features.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

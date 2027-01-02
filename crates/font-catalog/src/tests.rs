@@ -2010,6 +2010,94 @@ fn a_confined_folder_follows_only_links_that_stay_inside_it() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Confined folders set after a scan are a change, and the rescan drops or adds the fonts behind links that lead out of
+/// them. Setting the folders that the scan used is none.
+#[cfg(unix)]
+#[test]
+fn other_confined_folders_are_a_change_of_the_installed_fonts() {
+    let root = temp("confined-change");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("picked");
+    write(&picked.join("Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    write(&root.join("elsewhere/Outside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+    std::os::unix::fs::symlink(root.join("elsewhere/Outside.ttf"), picked.join("outer.ttf")).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    assert!(!cat.installed_fonts_changed(), "there is no scan to compare with yet");
+    cat.rescan();
+    let found = || ["Inside Face", "Outside Face"].map(|family| cat.family(family).is_some());
+    assert_eq!(found(), [true, false]);
+
+    for (dirs, expected, what) in [
+        (vec![], [true, true], "no confined folder"),
+        (vec![picked.clone()], [true, false], "the app's folder"),
+        (vec![picked.clone(), root.join("elsewhere")], [true, true], "the link's target too"),
+    ] {
+        cat.set_confined_dirs(dirs.clone());
+        assert!(cat.installed_fonts_changed(), "{what}");
+        assert!(cat.rescan_if_changed(), "{what}");
+        assert_eq!(found(), expected, "{what}");
+        cat.set_confined_dirs(dirs);
+        assert!(!cat.rescan_if_changed(), "{what}, set again");
+    }
+    cat.set_confined_dirs(vec![root.join("elsewhere"), picked.clone(), picked]);
+    assert!(!cat.installed_fonts_changed(), "the same folders in another order, one of them twice");
+}
+
+/// An app folder whose link was led into a confined folder is taken to be in it once the confined folders are set
+/// again, which is a change also when neither list names other folders.
+#[cfg(unix)]
+#[test]
+fn an_app_folder_that_moved_into_a_confined_one_is_a_change() {
+    use std::os::unix::fs::symlink;
+    let root = temp("confined-moved");
+    let _remove = RemoveOnDrop(root.clone());
+    let (picked, elsewhere, link) = (root.join("picked"), root.join("elsewhere"), root.join("link"));
+    // Empty folders with one modification time, so that only where the link leads tells them apart.
+    for folder in [&picked, &elsewhere] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::File::open(folder).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000)).unwrap();
+    }
+    symlink(&elsewhere, &link).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![link.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    cat.rescan();
+    std::fs::remove_file(&link).unwrap();
+    symlink(&picked, &link).unwrap();
+    assert!(!cat.installed_fonts_changed(), "the folders are resolved when they are set");
+
+    cat.set_confined_dirs(vec![picked]);
+    assert!(cat.rescan_if_changed());
+    assert!(!cat.installed_fonts_changed());
+}
+
+/// A scan uses the confined folders that were set when it started. Ones set while it runs are a change after it.
+#[test]
+fn confined_folders_set_during_the_first_scan_are_a_change_after_it() {
+    use std::sync::{OnceLock, Weak};
+    let root = temp("confined-during-scan");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("picked");
+    write(&picked.join("Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    let scanning = Arc::new(OnceLock::<Weak<Catalog>>::new());
+    let (own, confined) = (Arc::clone(&scanning), picked.clone());
+    let lister: Lister = Arc::new(move || {
+        own.get().and_then(Weak::upgrade).unwrap().set_confined_dirs(vec![confined.clone()]);
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    scanning.set(Arc::downgrade(&cat)).unwrap();
+    cat.set_app_dirs(vec![picked]);
+
+    let confined = || cat.resolve("Inside Face", "Regular").unwrap().0.is_confined();
+    assert!(!confined(), "the first scan started without confined folders");
+    assert!(cat.rescan_if_changed());
+    assert!(confined());
+    assert!(!cat.installed_fonts_changed(), "the second scan started with the folders that are set during it");
+}
+
 /// Every way to read a face of a confined folder gives the file that is in it.
 #[test]
 fn a_font_in_a_confined_folder_loads() {
@@ -2778,6 +2866,8 @@ fn a_legacy_family_name_in_another_script_is_listed() {
     assert_eq!(listed(("nb-NO", "Testfamilie"), ("nn", "Testfamilien")), ["Testfamilie", "Testfamilien"], "Nynorsk beside Bokmål");
     assert_eq!(listed(("ku-Arab-IQ", "تاقیکردنەوە"), ("ckb", "تاقیکردنەوە Light")), ["تاقیکردنەوە"], "a legacy name tagged ckb");
     assert_eq!(listed(("ku-Arab-IQ", "تاقیکردنەوە"), ("ku", "Ceribandin")), ["تاقیکردنەوە", "Ceribandin"], "Kurdish in Latin letters");
+    assert_eq!(listed(("prs-Arab", "آزمایش"), ("prs-AF", "آزمایش Light")), ["آزمایش"], "Dari, its script named by the typographic tag");
+    assert_eq!(listed(("prs-AF", "آزمایش"), ("prs-Latn", "Azmayesh")), ["آزمایش", "Azmayesh"], "Dari in Latin letters");
 }
 
 /// The script the catalog reads from a language tag without one is the one craft-i18n gives the tag, which the font
@@ -2788,7 +2878,7 @@ fn languages_and_regions_have_the_script_craft_i18n_gives_them() {
     let pairs = || ('a'..='z').flat_map(|a| ('a'..='z').map(move |b| format!("{a}{b}")));
     let by_region = ["az", "de", "ha", "kk", "ku", "ky", "ms", "pa", "sd", "sr", "tg", "ug", "uz", "wuu", "yue", "zh"];
     let regions = by_region.iter().flat_map(|language| pairs().map(move |region| format!("{language}-{region}")));
-    let three_letters = ["bho", "ckb", "kok", "mai", "mni", "sah", "syr", "wuu", "yue"].map(str::to_owned);
+    let three_letters = ["bho", "ckb", "kok", "mai", "mni", "prs", "sah", "syr", "wuu", "yue"].map(str::to_owned);
     let read = |tag: &str| (scripts(tag), han(tag) == Some(Han::Simplified));
     for tag in pairs().chain(three_letters).chain(regions) {
         let (language, script) = crate::scan::written_language(&tag);

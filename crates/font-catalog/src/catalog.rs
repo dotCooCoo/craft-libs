@@ -663,6 +663,10 @@ fn read_from_list(files: &mut HashMap<PathBuf, Cached>, walk: &Walk, file: &Walk
 #[derive(Default)]
 struct Stamp {
     app_dirs: Vec<PathBuf>,
+    /// The confined folders the scan used, which can be others than the catalog has by the end of the scan.
+    confinement: Option<Confinement>,
+    /// The app's folders that the scan took to be in a confined folder.
+    held_app_dirs: Vec<PathBuf>,
     /// Every folder the scan listed, and the folders holding the files listers named, with their
     /// modification times (`None`: missing).
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
@@ -679,6 +683,13 @@ struct Stamp {
     loaded: Vec<PathBuf>,
     /// What the listers named, sorted.
     listed: Named,
+}
+
+impl Stamp {
+    /// Whether the app's folders or the confined folders are others than the scan used.
+    fn has_other_folders(&self, config: &Config) -> bool {
+        self.app_dirs != config.app_dirs || self.confinement != config.confinement || self.held_app_dirs != config.held_app_dirs
+    }
 }
 
 /// What an app's listers name.
@@ -818,7 +829,7 @@ pub struct Catalog {
     files: Mutex<HashMap<(PathBuf, Option<Confinement>), FileSlot>>,
     on_ready: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     on_scan_failure: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
-    /// The watches to tell of each scan and of new app folders ([`Catalog::watch`]).
+    /// The watches to tell of each scan and of new app or confined folders ([`Catalog::watch`]).
     watches: Mutex<Vec<(Weak<()>, Sender<Notice>)>>,
     /// The scans, change checks and watches that run, for [`Catalog::stop`].
     work: Arc<Work>,
@@ -1220,7 +1231,8 @@ impl Catalog {
 
     /// Folders in which a link is followed only when it stays inside a confined folder, from the next scan on: a link
     /// in one of them (or in a folder below) that leads outside all of them is skipped, so a folder the user picked
-    /// reads no fonts from elsewhere.
+    /// reads no fonts from elsewhere. A change shows in [`Catalog::installed_fonts_changed`], also one made while a scan
+    /// runs.
     ///
     /// The folders are the ones the paths lead to during this call. One that is replaced by a link later doesn't take
     /// the link's target in: call this again to read a folder that moved, or one made after the call under a name of
@@ -1231,9 +1243,12 @@ impl Catalog {
     /// opened file, gives no fonts.
     pub fn set_confined_dirs(&self, dirs: Vec<PathBuf>) {
         let confinement = (!dirs.is_empty()).then(|| Confinement::new(&dirs));
-        let mut config = self.write_config();
-        config.confinement = confinement;
-        config.hold_app_dirs();
+        {
+            let mut config = self.write_config();
+            config.confinement = confinement;
+            config.hold_app_dirs();
+        }
+        self.tell_watches(|| Notice::Folders { paths: Vec::new(), lost: false });
     }
 
     /// Keeps a list of the scanned fonts in `dir`, from the next scan on, so the first scan of the next launch reads
@@ -1507,10 +1522,11 @@ impl Catalog {
 
     /// Whether fonts were installed, removed or rewritten since the last scan: a folder the scan read (or
     /// the folder of a file the font service named) changed, a missing one appeared, a font file the scan read changed
-    /// size or modification time (a font saved again under the same name), the app's
-    /// folders changed, or on Windows the registry's font list changed ([`Catalog::with_registry`]). It reads the
-    /// folders' and files' metadata, not the files, so it costs far less than a scan. It compares at most 8,192 font
-    /// files one by one, those in the app's folders and the font store first. `false` before the first scan.
+    /// size or modification time (a font saved again under the same name), the app's folders or the confined folders
+    /// ([`Catalog::set_confined_dirs`]) are others than the scan used, or on Windows the registry's font list changed
+    /// ([`Catalog::with_registry`]). It reads the folders' and files' metadata, not the files, so it costs far less than
+    /// a scan. It compares at most 8,192 font files one by one, those in the app's folders and the font store first.
+    /// `false` before the first scan.
     ///
     /// It doesn't ask the font service, so it doesn't see a font that a font manager turns on or off without installing
     /// it: [`Catalog::font_services_changed`] does.
@@ -1520,7 +1536,9 @@ impl Catalog {
         let go_on = || !self.is_stopped();
         let registered_others =
             || self.read_config().registry && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files();
-        let changed = stamp.app_dirs != self.read_config().app_dirs
+        // A statement of its own, so that the configuration is not locked while the folders are looked at.
+        let other_folders = stamp.has_other_folders(&self.read_config());
+        let changed = other_folders
             || stamp.dirs.iter().take_while(|_| go_on()).any(|(p, t)| modified(p) != *t)
             || stamp.files.iter().take_while(|_| go_on()).any(|(p, s)| FileStamp::now(p) != Some(*s))
             || go_on() && registered_others();
@@ -1572,7 +1590,7 @@ impl Catalog {
         WatchedFolders { roots: font_store_dir(&self.env).into_iter().collect(), all: stamp.store_dirs.iter().map(|(dir, _)| dir.clone()).collect() }
     }
 
-    /// Tells `inbox` of each scan and of new app folders until the watch is dropped.
+    /// Tells `inbox` of each scan and of new app or confined folders until the watch is dropped.
     pub(crate) fn add_watch(&self, alive: Weak<()>, inbox: Sender<Notice>) {
         let mut watches = lock(&self.watches);
         watches.retain(|(alive, _)| alive.strong_count() != 0);
@@ -2385,6 +2403,8 @@ impl Catalog {
         state.list.unsaved |= list_dir.is_some() && (!unchanged || mended);
         *lock(&self.stamp) = Stamp {
             app_dirs,
+            confinement: walk.confinement,
+            held_app_dirs,
             dirs: walk.dirs,
             store_dirs: walk.store_dirs,
             files: stamped_files,
@@ -2408,6 +2428,11 @@ impl Catalog {
         self.pending.store(false, Ordering::Release);
         self.scans.fetch_add(1, Ordering::Release);
         self.tell_watches(|| Notice::Scanned);
+        // A watch told of them during the scan compared them with the scan before this one.
+        let set_meanwhile = lock(&self.stamp).has_other_folders(&self.read_config());
+        if set_meanwhile {
+            self.tell_watches(|| Notice::Folders { paths: Vec::new(), lost: false });
+        }
         true
     }
 }

@@ -637,7 +637,7 @@ fn usual_script(language: &str) -> &'static str {
         "yue" => "hant",
         "be" | "bg" | "ba" | "ce" | "cv" | "kk" | "ky" | "mk" | "mn" | "ru" | "sah" | "sr" | "tg" | "tt" | "uk" => "cyrl",
         "el" => "grek",
-        "ar" | "ckb" | "fa" | "ks" | "ps" | "sd" | "ug" | "ur" => "arab",
+        "ar" | "ckb" | "fa" | "ks" | "prs" | "ps" | "sd" | "ug" | "ur" => "arab",
         "he" | "yi" => "hebr",
         "syr" => "syrc",
         "dv" => "thaa",

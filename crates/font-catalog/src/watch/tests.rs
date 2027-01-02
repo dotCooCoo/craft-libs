@@ -694,6 +694,64 @@ fn a_watch_reads_new_app_folders() {
     wait_until(&changes, "no app folder", || cat.family("App Font").is_none());
 }
 
+/// Setting the confined folders asks for a look, as setting the app's folders does.
+#[test]
+fn a_watch_reads_the_fonts_again_for_new_confined_folders() {
+    let root = temp("watch-confined");
+    let _remove = RemoveOnDrop(root.clone());
+    let fonts = root.join("usr/share/fonts");
+    write(&fonts.join("Here.ttf"), font(&spec("Here", "Regular", 400)));
+    let cat = catalog(&root, &Service::default());
+    cat.rescan();
+    let (tx, inbox) = mpsc::channel();
+    let alive = Arc::new(());
+    cat.add_watch(Arc::downgrade(&alive), tx);
+    let mut worker = worker(&cat, Arc::downgrade(&alive), TIMING, |_| {});
+    for (dirs, confined) in [(vec![fonts], true), (Vec::new(), false)] {
+        cat.set_confined_dirs(dirs);
+        let look = worker.hear(&inbox.try_recv().unwrap()).unwrap();
+        assert_eq!(look, Look { folders: true, service: false });
+        worker.look(&cat, look);
+        assert_eq!(cat.resolve("Here", "Regular").unwrap().0.is_confined(), confined);
+        assert!(matches!(inbox.try_recv(), Ok(Notice::Scanned)));
+        assert!(inbox.try_recv().is_err(), "the scan used the folders that are set");
+    }
+}
+
+/// A watch that looks at folders set during a scan compares them with the scan before it, which can have used the same
+/// ones. So it is told of them once more when the scan is done.
+#[test]
+fn a_watch_hears_of_folders_set_during_a_scan_after_it() {
+    type Set = fn(&Catalog, Vec<PathBuf>);
+    for (name, set) in [("confined", Catalog::set_confined_dirs as Set), ("app", Catalog::set_app_dirs as Set)] {
+        let root = temp(&format!("watch-{name}-during-scan"));
+        let _remove = RemoveOnDrop(root.clone());
+        let during = Arc::new(Mutex::new(None::<Weak<Catalog>>));
+        let armed = Arc::clone(&during);
+        let lister: Lister = Arc::new(move || {
+            if let Some(cat) = armed.lock().unwrap().take().and_then(|cat| cat.upgrade()) {
+                set(&cat, Vec::new());
+            }
+            Vec::new()
+        });
+        let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+        cat.rescan();
+        set(&cat, vec![root.join("picked")]);
+        *during.lock().unwrap() = Some(Arc::downgrade(&cat));
+        let (tx, inbox) = mpsc::channel();
+        let alive = Arc::new(());
+        cat.add_watch(Arc::downgrade(&alive), tx);
+
+        cat.rescan();
+        assert!(matches!(inbox.try_recv(), Ok(Notice::Folders { .. })), "{name}: set during the scan");
+        assert!(matches!(inbox.try_recv(), Ok(Notice::Scanned)), "{name}");
+        assert!(matches!(inbox.try_recv(), Ok(Notice::Folders { lost: false, .. })), "{name}: after the scan");
+        assert!(cat.rescan_if_changed(), "{name}");
+        assert!(matches!(inbox.try_recv(), Ok(Notice::Scanned)), "{name}");
+        assert!(inbox.try_recv().is_err(), "{name}: the second scan used the folders that are set");
+    }
+}
+
 /// Each change is made after the change before it was reported, so the watch is waiting for a notice by then.
 #[cfg(feature = "system")]
 #[test]
