@@ -48,14 +48,15 @@ impl Recent {
 
     /// Whether a folder or file whose time is still the noted one holds something else, by what `read` gives now. Once
     /// the clock has moved on by more than a step, every later change shows in the time: `recent` is then emptied, and
-    /// nothing is read any more. That counts from when it was noted, so a time in the future ends it too.
+    /// nothing is read any more. That counts from when it was noted, so a time in the future ends it too. What couldn't
+    /// be read then or now is compared again each time: it can have changed meanwhile.
     pub(crate) fn changed(recent: &mut Option<Self>, read: impl FnOnce() -> Option<u64>) -> bool {
         let Some(seen) = *recent else { return false };
         let now = saved::now();
         if read() != seen.holds {
             return true;
         }
-        if saved::is_settled(seen.noted, now) {
+        if seen.holds.is_some() && saved::is_settled(seen.noted, now) {
             *recent = None;
         }
         false
