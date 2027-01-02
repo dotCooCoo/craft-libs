@@ -363,7 +363,7 @@ struct NeededProfile {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
 struct NeededPair {
-    name: String,
+    name: Option<String>,
     look: NeededLook,
 }
 
@@ -406,7 +406,7 @@ fn repairing_a_required_list_keeps_the_other_values_of_its_map_entry() {
             "[pairs.work]\nname = \"Work\"\nlook = { themes = [\"light\", \"plaid\", \"dark\"] }\n".into(),
             &["pairs.work.look.themes"],
             Needed {
-                pairs: [("work".into(), NeededPair { name: "Work".into(), look: NeededLook { themes: [Light, Dark] } })].into(),
+                pairs: [("work".into(), NeededPair { name: Some("Work".into()), look: NeededLook { themes: [Light, Dark] } })].into(),
                 ..Needed::default()
             },
         ),

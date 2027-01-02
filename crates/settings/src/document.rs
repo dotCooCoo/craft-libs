@@ -372,16 +372,15 @@ fn fitting_list<T: Settings>(defaults: &DocumentMut, recovered: &DocumentMut, do
         place(context.as_table_mut(), parent, table.clone());
     }
     remove_at(context.as_table_mut(), path);
-    if let Some(kept) = fitting_entries::<T>(&context, path, item, &entries) {
-        return Some(FittingList { kept, entry: None });
-    }
-    // A required list leaves nothing of its map's entry in `recovered`, so the entry's other values come from `doc`.
-    (1..path.len()).rev().map(|end| &path[..end]).take_while(|entry| item_at(context.as_table(), entry).is_none()).find_map(|entry| {
+    // A required list leaves nothing of its map's entry in `recovered`, so the entry's other values come from `doc`. The
+    // outermost table is tried first, because it keeps the most values.
+    let completed = (1..path.len()).map(|end| &path[..end]).filter(|entry| item_at(context.as_table(), entry).is_none()).find_map(|entry| {
         let mut context = context.clone();
         place(context.as_table_mut(), entry, item_at(doc.as_table(), entry)?.clone());
         remove_at(context.as_table_mut(), path);
         Some(FittingList { kept: fitting_entries::<T>(&context, path, item, &entries)?, entry: Some(entry.to_vec()) })
-    })
+    });
+    completed.or_else(|| Some(FittingList { kept: fitting_entries::<T>(&context, path, item, &entries)?, entry: None }))
 }
 
 /// `item`, a list at `path` with the values `entries`, cut to the entries that `T` reads when the list is put into
