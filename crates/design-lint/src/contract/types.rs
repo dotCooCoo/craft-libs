@@ -117,6 +117,16 @@ pub(crate) fn segments(path: &syn::Path) -> Vec<String> {
     start.chain(path.segments.iter().map(|segment| segment.ident.to_string())).collect()
 }
 
+/// Whether `path` is the type or the trait `name` of the module `module` of the standard library, written alone or in full, as
+/// in `std::option::Option`.
+pub(crate) fn is_standard(path: &[String], module: &str, name: &str) -> bool {
+    match path.strip_prefix(&["::".to_owned()]).unwrap_or(path) {
+        [only] => only == name,
+        [krate, around, last] => matches!(krate.as_str(), "std" | "core") && around == module && last == name,
+        _ => false,
+    }
+}
+
 /// The names that `import` brings in with the path of each, which starts with `::` where the item does. Globs are left out.
 pub(crate) fn imported(import: &syn::ItemUse) -> impl Iterator<Item = (String, Vec<String>)> + use<> {
     let mut names = Vec::new();
@@ -298,7 +308,7 @@ pub(crate) fn variants_holding(item: &syn::ItemEnum, is_item: &dyn Fn(&[String])
     let held = |(at, field): (usize, &syn::Field)| {
         let mut names = Names { is_item, found: false };
         names.visit_type(&field.ty);
-        // A type that `shape` does not read, such as `dyn Iterator<Item = Row>`, counts as a list.
+        // A type that `shape` does not read, such as `dyn AsRef<Row>`, counts as a list.
         let held = || shape(&field.ty, is_item).unwrap_or_else(|| Held::each(Held::One));
         names.found.then(|| (field.ident.as_ref().map_or_else(|| at.to_string(), ToString::to_string), held()))
     };
@@ -322,11 +332,13 @@ fn shape(ty: &syn::Type, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
         syn::Type::Group(inner) => shape(&inner.elem, is_item),
         syn::Type::Slice(list) => shape(&list.elem, is_item).map(Held::each),
         syn::Type::Array(list) => shape(&list.elem, is_item).map(Held::each),
+        syn::Type::TraitObject(object) => shape(item_of(object)?, is_item).map(Held::each),
         syn::Type::Tuple(tuple) => {
             let parts: Vec<_> = tuple.elems.iter().map(|part| shape(part, is_item)).collect();
             parts.iter().any(Option::is_some).then_some(Held::Tuple(parts))
         }
-        syn::Type::Path(ty) if ty.qself.is_none() => {
+        syn::Type::Path(ty) if ty.qself.is_some() => projected(ty, is_item),
+        syn::Type::Path(ty) => {
             let last = ty.path.segments.last()?;
             let syn::PathArguments::AngleBracketed(arguments) = &last.arguments else {
                 return leads_to(&ty.path, is_item).then_some(Held::One);
@@ -350,7 +362,72 @@ fn shape(ty: &syn::Type, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
     }
 }
 
-/// Looks for a type that `is_item` knows. The parameters and the result of a function type are no values that it holds.
+/// The lists, maps and iterators of the standard library, and those like them, whose items are their type arguments.
+const LISTS: &[&str] = &[
+    "Vec",
+    "VecDeque",
+    "LinkedList",
+    "BinaryHeap",
+    "HashSet",
+    "BTreeSet",
+    "IndexSet",
+    "HashMap",
+    "BTreeMap",
+    "IndexMap",
+    "Option",
+    "Result",
+    "IntoIter",
+    "Iter",
+    "IterMut",
+];
+
+/// Whether the items of an iterator over `ty` are the ones that its [`shape`] shows. Those of an adapter such as `Map` are not.
+fn shows_items(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Reference(inner) => shows_items(&inner.elem),
+        syn::Type::Paren(inner) => shows_items(&inner.elem),
+        syn::Type::Group(inner) => shows_items(&inner.elem),
+        syn::Type::Slice(_) | syn::Type::Array(_) | syn::Type::TraitObject(_) => true,
+        syn::Type::Path(ty) if ty.qself.is_none() => ty.path.segments.last().is_some_and(|last| match &last.arguments {
+            syn::PathArguments::AngleBracketed(arguments) if last.ident == "Box" => {
+                matches!(arguments.args.first(), Some(syn::GenericArgument::Type(inner)) if shows_items(inner))
+            }
+            _ => LISTS.iter().any(|list| last.ident == list),
+        }),
+        _ => false,
+    }
+}
+
+/// The type of `Item` in `dyn Iterator<Item = Row>`.
+fn item_of(object: &syn::TypeTraitObject) -> Option<&syn::Type> {
+    object.bounds.iter().find_map(|bound| {
+        let syn::TypeParamBound::Trait(bound) = bound else { return None };
+        let last = bound.path.segments.last().filter(|last| last.ident.to_string().ends_with("Iterator"))?;
+        let syn::PathArguments::AngleBracketed(arguments) = &last.arguments else { return None };
+        arguments.args.iter().find_map(|argument| match argument {
+            syn::GenericArgument::AssocType(item) if item.ident == "Item" => Some(&item.ty),
+            _ => None,
+        })
+    })
+}
+
+/// The [`shape`] of an associated type such as `<Vec<Row> as IntoIterator>::Item`. Only those of the iterator traits on a type
+/// that [`shows_items`] tell what they are; any other associated type is not known.
+fn projected(ty: &syn::TypePath, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
+    let names = segments(&ty.path);
+    let (name, of_trait) = names.split_last()?;
+    let of = &*ty.qself.as_ref()?.ty;
+    let item = || if shows_items(of) { shape(of, is_item)?.item() } else { None };
+    let into_iterator = is_standard(of_trait, "iter", "IntoIterator");
+    match name.as_str() {
+        "Item" if into_iterator || is_standard(of_trait, "iter", "Iterator") => item(),
+        "IntoIter" if into_iterator => item().map(Held::each),
+        _ => None,
+    }
+}
+
+/// Looks for a type that `is_item` knows. The parameters and the result of a function type are no values that it holds, and an
+/// associated type holds what [`projected`] tells.
 struct Names<'a> {
     is_item: &'a dyn Fn(&[String]) -> bool,
     found: bool,
@@ -358,8 +435,12 @@ struct Names<'a> {
 
 impl<'ast> Visit<'ast> for Names<'_> {
     fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
-        self.found |= ty.qself.is_none() && leads_to(&ty.path, self.is_item);
-        visit::visit_type_path(self, ty);
+        if ty.qself.is_some() {
+            self.found |= projected(ty, self.is_item).is_some();
+        } else {
+            self.found |= leads_to(&ty.path, self.is_item);
+            visit::visit_type_path(self, ty);
+        }
     }
 
     fn visit_type_bare_fn(&mut self, _: &'ast syn::TypeBareFn) {}

@@ -59,6 +59,16 @@ fn one_is_named_in_a_macro(row: &Row) -> bool {
     }
 }
 
+fn one_is_named_in_a_macro_with_its_crate(row: &Row) -> bool {
+    if std::matches!(row, Row::Submenu(rows) if rows.is_empty()) {
+        return false;
+    }
+    match row {
+        Row::Keyed(_, row) => one_is_named_in_a_macro_with_its_crate(row),
+        _ => true,
+    }
+}
+
 fn no_arm_takes_the_rest(row: &Row) -> bool {
     match row {
         Row::Keyed(_, row) => no_arm_takes_the_rest(row),

@@ -6,6 +6,8 @@ use syn::{Block, Expr, ExprMatch, Macro, Pat, Token};
 
 use crate::test_lint::evaluated_macro_args;
 
+use super::types::segments;
+
 /// What a pattern is matched with.
 #[derive(Clone, Copy)]
 pub(super) enum Source<'e> {
@@ -105,9 +107,7 @@ pub(super) fn visit_match<'ast, V: Visit<'ast> + Scopes>(visitor: &mut V, e: &'a
 
 /// Reads the expressions that a macro evaluates, the guard of a `matches!` with the names of its pattern.
 pub(super) fn visit_evaluated<V: for<'x> Visit<'x> + Scopes>(visitor: &mut V, mac: &Macro) {
-    if mac.path.is_ident("matches")
-        && let Ok((value, pat, guard)) = mac.parse_body_with(matched)
-    {
+    if let Some((value, pat, guard)) = matched(mac) {
         visitor.visit_expr(&value);
         let around = visitor.bound();
         visitor.enter(&pat, Source::Value(&value));
@@ -122,8 +122,21 @@ pub(super) fn visit_evaluated<V: for<'x> Visit<'x> + Scopes>(visitor: &mut V, ma
     }
 }
 
-/// The value, the pattern and the guard of `matches!(value, pattern if guard)`.
-pub(super) fn matched(input: ParseStream<'_>) -> syn::Result<(Expr, Pat, Option<Expr>)> {
+/// Whether `path` is the macro `name` of the standard library, written alone or behind its crate, as in `std::matches`.
+pub(super) fn is_std_macro(path: &syn::Path, name: &str) -> bool {
+    let names = segments(path);
+    let Some((last, of)) = names.split_last() else { return false };
+    let of = of.strip_prefix(&["::".to_owned()]).unwrap_or(of);
+    last == name && (of.is_empty() || matches!(of, [only] if matches!(only.as_str(), "std" | "core" | "alloc")))
+}
+
+/// The value, the pattern and the guard of `mac` when it is a `matches!`.
+pub(super) fn matched(mac: &Macro) -> Option<(Expr, Pat, Option<Expr>)> {
+    if is_std_macro(&mac.path, "matches") { mac.parse_body_with(matches_input).ok() } else { None }
+}
+
+/// Reads `value, pattern if guard`.
+fn matches_input(input: ParseStream<'_>) -> syn::Result<(Expr, Pat, Option<Expr>)> {
     let value = input.parse()?;
     input.parse::<Token![,]>()?;
     let pat = Pat::parse_multi_with_leading_vert(input)?;

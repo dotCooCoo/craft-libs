@@ -88,9 +88,7 @@ impl<'ast> Visit<'ast> for Written {
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        if mac.path.is_ident("matches")
-            && let Ok((value, pat, guard)) = mac.parse_body_with(matched)
-        {
+        if let Some((value, pat, guard)) = matched(mac) {
             self.visit_expr(&value);
             self.visit_pat(&pat);
             guard.iter().for_each(|guard| self.visit_expr(guard));
