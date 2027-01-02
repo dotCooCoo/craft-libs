@@ -12,7 +12,7 @@ use craft_ui::runtime::requests::PathRequest;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -504,7 +504,16 @@ fn escape_in_the_export_format_list_puts_the_quality_back() {
     }
 }
 
-/// Escape in the Quality field gives the export the quality from before the typing.
+/// Holds a drag of the Quality slider by `by` points. Returns where the pointer is.
+fn hold_quality(fixture: &mut Fixture, by: f32) -> Pos2 {
+    let sliders = fixture.by_role(Role::SLIDER);
+    let quality = sliders.into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Quality")).expect("the quality slider");
+    let (from, by) = (quality.center(), Vec2::new(by, 0.0));
+    fixture.drag_hold_at(from, by);
+    from + by
+}
+
+/// Escape during a drag in the Quality row gives the export the quality from before the drag.
 #[trial]
 fn escape_in_the_quality_field_puts_the_quality_back() {
     let options = Rc::new(RefCell::new(options("jpg", 5)));
@@ -514,16 +523,13 @@ fn escape_in_the_quality_field_puts_the_quality_back() {
         let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
     });
     fixture.settle();
-    let fields = fixture.by_role(Role::SPIN_BUTTON);
-    let quality = fields.into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Quality")).expect("the quality field");
-    fixture.click(&quality).settle();
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
-    assert_eq!(options.borrow().quality, 3, "the typed quality shows at once");
-    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let at = hold_quality(&mut fixture, -1000.0);
+    assert_eq!(options.borrow().quality, 1, "the dragged quality applies at once");
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(at).settle();
     assert_eq!(options.borrow().quality, 5);
 }
 
-/// The quality that Escape puts back is held to the steps of a format that the app sets during the typing.
+/// The quality that Escape puts back is held to the steps of a format that the app sets during the drag.
 #[trial]
 fn escape_in_the_quality_field_holds_the_quality_to_the_steps_of_a_new_format() {
     let options = Rc::new(RefCell::new(options("webp", 85)));
@@ -533,15 +539,12 @@ fn escape_in_the_quality_field_holds_the_quality_to_the_steps_of_a_new_format() 
         let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
     });
     fixture.settle();
-    let fields = fixture.by_role(Role::SPIN_BUTTON);
-    let quality = fields.into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Quality")).expect("the quality field");
-    fixture.click(&quality).settle();
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
-    assert_eq!(options.borrow().quality, 5, "the typed quality shows at once");
+    let at = hold_quality(&mut fixture, -1000.0);
+    assert_eq!(options.borrow().quality, 1, "the dragged quality applies at once");
     options.borrow_mut().format = "jpg".to_owned();
     fixture.settle();
-    assert_eq!(options.borrow().quality, 5, "JPG takes the typed quality");
-    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(options.borrow().quality, 1, "JPG takes the dragged quality");
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(at).settle();
     assert_eq!(options.borrow().quality, 7, "JPG has 7 steps");
 }
 

@@ -15,7 +15,7 @@ use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::measure;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Key, Modifiers, Pos2, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::fmt::Debug;
@@ -559,29 +559,47 @@ fn escape_in_the_guide_layout_preset_list_puts_the_whole_layout_back() {
     assert_eq!(listed(&host, id), before, "Escape puts the layout back");
 }
 
-/// Escape during a typed width or gutter of New Guide Layout puts back the stored percentage, while the fields show
-/// pixels.
+/// Types `number` over the text of the field `label`. The edit goes on.
+fn type_over(fixture: &mut Fixture, label: &str, number: &str) {
+    let field = fixture.by_label(label).expect("the field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(number).settle();
+}
+
+/// Deletes the text of the field that has the focus and leaves the field, which ends its edit and keeps the dialog open.
+/// Escape during the typing closes the dialog.
+fn leave_empty(fixture: &mut Fixture) {
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+}
+
+/// Holds a drag on the field `label` that raises its number. Returns where the pointer is.
+fn hold_field(fixture: &mut Fixture, label: &str) -> Pos2 {
+    let (from, by) = (fixture.by_label(label).expect("the field").center(), Vec2::new(30.0, 0.0));
+    fixture.drag_hold_at(from, by);
+    from + by
+}
+
+/// Escape during a drag on the width or gutter of New Guide Layout puts back the stored percentage, while the fields show
+/// pixels. A gutter left empty has its percentage again too.
 #[trial]
 fn escape_in_a_guide_layout_length_puts_the_percentage_back() {
-    for label in ["Width", "Gutter"] {
+    for (label, drags) in [("Width", true), ("Gutter", true), ("Gutter", false)] {
         let mut values = GuideLayoutValues::default();
         values.options.columns = GuideGroup::new(true, 3, Some(GuideLength::percent(20.0)), GuideLength::percent(1.5));
-        let dialog =
-            HostedGuideLayoutDialog::new(values, |values| GuideLayoutDialog::new(guide_units(), GuideRect::new(0.0, 0.0, 3000.0, 2000.0), values));
-        let host = Rc::new(RefCell::new(DialogHost::new()));
-        let shown = host.clone();
-        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-        let id = host.borrow_mut().open(dialog);
-        fixture.settle();
+        let (mut fixture, host, id) = open_guide_layout(values);
         let columns = || listed(&host, id)["columns"].clone();
         let before = columns();
         assert!(before.is_object(), "the dialog lists its columns");
-        let field = fixture.by_label(label).expect("the length field");
-        fixture.click(&field).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
-        assert_ne!(columns(), before, "{label}: the typed length applies");
-        fixture.key(Key::Escape, Modifiers::NONE).settle();
-        assert_eq!(columns(), before, "{label}: Escape puts the percentage back");
+        if drags {
+            let at = hold_field(&mut fixture, label);
+            assert_ne!(columns(), before, "{label}: the dragged length applies");
+            fixture.key(Key::Escape, Modifiers::NONE).release_at(at).settle();
+        } else {
+            type_over(&mut fixture, label, "50");
+            assert_ne!(columns(), before, "{label}: the typed length applies");
+            leave_empty(&mut fixture);
+        }
+        assert_eq!(columns(), before, "{label}, a drag: {drags}: the percentage is back");
     }
 }
 
@@ -653,46 +671,48 @@ fn open_guide_layout(values: GuideLayoutValues) -> (Fixture, Rc<RefCell<DialogHo
     (fixture, host, id)
 }
 
-/// A number typed into a field turns the preset to Custom. Escape puts the number and the preset back; Enter keeps both.
+/// A changed number turns the preset to Custom. Escape during a drag on the field, or leaving the field empty, puts the
+/// number and the preset back. Leaving the field with the typed number keeps both.
 #[trial]
 fn escape_in_a_field_of_a_guide_layout_preset_puts_the_preset_back() {
     let mut values = GuideLayoutValues::default();
     GuideLayoutPreset::EightColumns.apply(&mut values.options);
-    for key in [Key::Escape, Key::Enter] {
+    for ending in ["Escape", "empty", "Tab"] {
         let (mut fixture, host, id) = open_guide_layout(values);
         let before = listed(&host, id);
-        let field = fixture.by_label("Gutter").expect("the gutter of the columns");
-        fixture.click(&field).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
-        let typed = listed(&host, id);
-        assert_ne!(typed["preset"], before["preset"], "{key:?}: the typed gutter turns the preset to Custom");
-        // Tab ends the edit as Enter does, and leaves the dialog open.
-        let key = if key == Key::Enter { Key::Tab } else { key };
-        fixture.key(key, Modifiers::NONE).settle();
-        assert_eq!(listed(&host, id), if key == Key::Escape { before } else { typed }, "{key:?}");
+        let held = (ending == "Escape").then(|| hold_field(&mut fixture, "Gutter"));
+        if held.is_none() {
+            type_over(&mut fixture, "Gutter", "50");
+        }
+        let edited = listed(&host, id);
+        assert!(edited.is_object() && edited["preset"] != before["preset"], "{ending}: the changed gutter turns the preset to Custom");
+        match held {
+            Some(at) => _ = fixture.key(Key::Escape, Modifiers::NONE).release_at(at).settle(),
+            None if ending == "empty" => leave_empty(&mut fixture),
+            None => _ = fixture.key(Key::Tab, Modifiers::NONE).settle(),
+        }
+        assert_eq!(listed(&host, id), if ending == "Tab" { edited } else { before }, "{ending}");
     }
 }
 
-/// Escape leaves a length that the app sets during the typing, also when only its unit differs from the typed one.
+/// Escape leaves a length that the app sets during a drag on its field, also when only its unit differs from the dragged
+/// one.
 #[trial]
 fn a_guide_length_that_the_app_sets_in_another_unit_during_the_typing_stays() {
-    for label in ["Width", "Gutter"] {
-        let layout = |width, gutter| {
-            let mut values = GuideLayoutValues::default();
-            values.options.columns = GuideGroup::new(true, 3, Some(width), gutter);
-            open_guide_layout(values)
-        };
-        let (_, app, app_id) = layout(GuideLength::pixels(50.0), GuideLength::pixels(50.0));
-        let set = listed(&app, app_id)["columns"].clone();
-        let (mut fixture, host, id) = layout(GuideLength::percent(20.0), GuideLength::percent(1.5));
-        let field = fixture.by_label(label).expect("the length field");
-        fixture.click(&field).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
-        assert_ne!(listed(&host, id)["columns"], set, "{label}: the typed length keeps the percentage");
+    for (label, key) in [("Width", "size"), ("Gutter", "gutter")] {
+        let mut values = GuideLayoutValues::default();
+        values.options.columns = GuideGroup::new(true, 3, Some(GuideLength::percent(20.0)), GuideLength::percent(1.5));
+        let (mut fixture, host, id) = open_guide_layout(values);
+        let at = hold_field(&mut fixture, label);
+        let mut set = listed(&host, id)["columns"].clone();
+        assert_eq!(set[key]["unit"], json!("pixels"), "{label}: the dragged length is in pixels");
+        // The columns are laid out over 3000 pixels, so the field shows the same number for this percentage.
+        let pixels = set[key]["value"].as_f64().expect("the dragged number");
+        set[key] = json!({ "unit": "percent", "value": pixels / 30.0 });
         host.borrow_mut().set_json_field(fixture.ctx(), id, "columns", set.clone()).expect("the dialog takes the columns");
         fixture.settle();
-        fixture.key(Key::Escape, Modifiers::NONE).settle();
-        assert_eq!(listed(&host, id)["columns"], set, "{label}: the lengths of the app stay");
+        fixture.key(Key::Escape, Modifiers::NONE).release_at(at).settle();
+        assert_eq!(listed(&host, id)["columns"], set, "{label}: the length of the app stays");
     }
 }
 
@@ -1222,8 +1242,8 @@ fn image_size_resample_off_width_in_centimetres_changes_only_the_resolution() {
 }
 
 /// Image Size in inches with Resample and the link on. Automation sets the width while a resolution is typed, or the
-/// resolution while a width is typed. Escape puts back the typed number and keeps the one that automation set, so the
-/// pixels are the ones that give both.
+/// resolution while a width is typed. The edited field left empty has its number from before the typing and keeps the one
+/// that automation set, so the pixels are the ones that give both.
 #[trial]
 fn a_size_that_automation_sets_during_an_edit_of_the_resolution_keeps_its_length() {
     for (label, typed, field, value, [width, resolution], side) in [
@@ -1242,12 +1262,10 @@ fn a_size_that_automation_sets_during_an_edit_of_the_resolution_keeps_its_length
         fixture.settle();
         let number = |key: &str| open_fields(&host)[key].as_f64().unwrap_or(f64::NAN);
         assert!((number("width") - 1.0).abs() < 1e-9 && (number("resolution") - 100.0).abs() < 1e-9, "{case}: the start");
-        let target = fixture.by_label(label).expect("the edited field");
-        fixture.click(&target).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        type_over(&mut fixture, label, typed);
         set_open_field(&mut fixture, &host, field, json!(value));
         assert!((number(field) - value).abs() < 1e-9, "{case}: the number of automation applies");
-        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        leave_empty(&mut fixture);
         assert!((number("width") - width).abs() < 1e-9, "{case}: the width is {}", number("width"));
         assert!((number("resolution") - resolution).abs() < 1e-9, "{case}: the resolution is {}", number("resolution"));
         let ctx = fixture.ctx().clone();
