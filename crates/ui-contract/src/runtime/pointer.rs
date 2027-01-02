@@ -885,12 +885,15 @@ pub fn secondary_lost(ctx: &Context) -> bool {
 }
 
 /// Where the secondary press that comes up on `part` of `root` in this pass went down and came up, in the viewport's
-/// coordinates, whatever the press went down on. `None` where the pointer moved past slop in between, or where
-/// something else lies on top of the part.
+/// coordinates, whatever the press went down on. `None` where the pointer moved past slop in between, where something
+/// ended the press before (Escape, the window losing focus), or where something else lies on top of the part.
 #[doc(hidden)]
 pub fn secondary_click_on(ctx: &Context, root: Id, part: PartRef) -> Option<(Pos2, Pos2)> {
     // The tracked read that the release steps: a memoized view runs again on it.
     crate::runtime::replay::note_input(ctx, Input::Press);
+    if cancel_of_pass(ctx).is_some() {
+        return None;
+    }
     let (origin, up) = with_pass_raw(ctx, |pass| pass.frame.as_ref().and_then(|frame| frame.secondary_click))?;
     hover_at(ctx, root, up).filter(|hit| hit.owner == root && hit.part == Some(part)).map(|_| (origin, up))
 }
@@ -1112,7 +1115,11 @@ pub(crate) fn cancel_press(ctx: &Context, reason: PressCancel) {
 /// viewport's, else in that viewport's next pass.
 pub(crate) fn cancel_press_in(ctx: &Context, viewport: ViewportId, reason: PressCancel) {
     let pass_nr = pass::pass_nr(ctx, viewport);
-    PerViewport::<Memory>::with(ctx, viewport, |memory| memory.requested = Some((pass_nr, reason)));
+    PerViewport::<Memory>::with(ctx, viewport, |memory| {
+        memory.requested = Some((pass_nr, reason));
+        // The release that is still to come is no click on what it comes up on.
+        memory.secondary_origin = None;
+    });
 }
 
 /// Whether the arena of `root` resolves the presses and hover of the next pass without its members' shapes. A canvas
