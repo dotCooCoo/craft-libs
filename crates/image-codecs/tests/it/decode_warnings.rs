@@ -58,6 +58,27 @@ fn truncated_jpeg_decodes_with_a_warning() {
     }
 }
 
+/// A baseline file whose black has more samples than the other inks opens with the warning when its
+/// scan stops early, also when an end-of-image marker follows what is left of it.
+#[test]
+fn a_short_scan_with_an_end_marker_is_reported_when_black_has_the_most_samples() {
+    let img = synth(64, 48, ChannelLayout::Cmyk, SampleType::U8, 3, 0.3);
+    let mut full = Vec::new();
+    let mut enc = jpeg_encoder::Encoder::new(&mut full, 90);
+    enc.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_2);
+    enc.encode(img.data(), 64, 48, jpeg_encoder::ColorType::Cmyk).unwrap();
+    assert_eq!(decode(&full).unwrap().warnings, []);
+    let mut short = full[..(scan_start(&full) + full.len()) / 2].to_vec();
+    // An FF at the cut would be a fill byte of the end marker.
+    while short.last() == Some(&0xFF) {
+        short.pop();
+    }
+    short.extend([0xFF, 0xD9]);
+    let read = decode(&short).unwrap();
+    assert_eq!(read.warnings, [TRUNCATED]);
+    assert_eq!(read.dimensions(), (64, 48));
+}
+
 #[test]
 fn truncated_jpeg_message_names_the_problem() {
     let s = TRUNCATED.to_string();

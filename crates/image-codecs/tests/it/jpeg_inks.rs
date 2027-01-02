@@ -199,7 +199,7 @@ fn matches_the_reference_reader() {
 }
 
 /// A small progressive file whose K has more samples than C, M and Y (`jpeg-encoder` writes K at 2×2
-/// and the others at 1×1) is read with its inks.
+/// and the others at 1×1) is read with its inks, and the check of a picture for the renderer accepts it.
 #[test]
 fn a_small_file_with_k_sampled_largest_has_its_inks() {
     for (w, h) in [(1u16, 1u16), (3, 3)] {
@@ -210,6 +210,7 @@ fn a_small_file_with_k_sampled_largest_has_its_inks() {
         enc.encode(&[20, 90, 160, 230].repeat(usize::from(w * h)), w, h, jpeg_encoder::ColorType::Cmyk).unwrap();
         let read = decode_jpeg_inks(&out, &Limits::default()).unwrap();
         assert_eq!(read.dimensions(), (u32::from(w), u32::from(h)));
+        validate_jpeg_rgba8(&out, u64::from(w) * u64::from(h)).unwrap_or_else(|e| panic!("{w}x{h}: {e}"));
         for inks in read.data().as_chunks::<4>().0 {
             assert!(inks.iter().zip([20u8, 90, 160, 230]).all(|(a, b)| a.abs_diff(b) <= 4), "{w}x{h}: {inks:?}");
         }

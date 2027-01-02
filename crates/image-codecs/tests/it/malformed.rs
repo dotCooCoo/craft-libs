@@ -34,6 +34,13 @@ fn samples() -> Vec<(Format, Vec<u8>)> {
     v.push((Format::Png, encode(&img, Format::Png, &EncodeOptions { png_interlaced: true, ..Default::default() }).unwrap()));
     v.push((Format::Pnm, b"P3\n2 2\n255\n0 1 2 3 4 5 6 7 8 9 10 11\n".to_vec()));
     v.push((Format::Jpeg, encode(&synth(19, 13, ChannelLayout::Cmyk, SampleType::U8, 1, 0.3), Format::Jpeg, &EncodeOptions::default()).unwrap()));
+    // A progressive CMYK JPEG whose black has more samples than the other inks.
+    let mut more_black = Vec::new();
+    let mut enc = jpeg_encoder::Encoder::new(&mut more_black, 70);
+    enc.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+    enc.set_progressive(true);
+    enc.encode(synth(19, 13, ChannelLayout::Cmyk, SampleType::U8, 1, 0.3).data(), 19, 13, jpeg_encoder::ColorType::Cmyk).unwrap();
+    v.push((Format::Jpeg, more_black));
     v.push((Format::Ico, ico(1, &indexed_png(1, 1, &[10, 20, 30]).unwrap())));
     v.push((Format::Ico, ico(1, &cut_palette_png(1, 1).unwrap())));
     // JPEG 2000 is read-only. Its decoder panics on the second file and, in a build with overflow
