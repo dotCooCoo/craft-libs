@@ -269,6 +269,14 @@ fn a_resolution_value_that_shares_bytes_is_not_rewritten() {
                 assert_eq!(ifd0_values(e, &out), want[2..], "{name}, {ppi:?}");
             }
         }
+        // XResolution shares its bytes and keeps its value, so YResolution changes in place.
+        let mut src = base.clone();
+        src[FIRST..FIRST + 4].copy_from_slice(&e.u32(82));
+        let want = [(X, e.rational(300, 1)), (Y, e.rational(120, 1)), (UNIT, e.short(2)), (WHITE_POINT, white.clone())];
+        for out in [exif_with_resolution(&src, (300.0, 120.0)), export_exif_in_place(&src, Some((300.0, 120.0)))] {
+            assert_eq!(out.len(), src.len());
+            assert_eq!(ifd0_values(e, &out), want);
+        }
         // YResolution alone has no resolution to complete, so it is removed.
         let mut src = e.build(&[e.y(300, 1), e.unit(2), white_entry()]);
         src[FIRST..FIRST + 4].copy_from_slice(&e.u32(62));
