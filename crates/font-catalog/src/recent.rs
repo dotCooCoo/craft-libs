@@ -16,7 +16,7 @@ pub(crate) mod tests;
 /// The most names compared of one folder, as many as a scan looks at in all. Of a folder with more, only the time counts.
 const MAX_NAMES: usize = 200_000;
 /// The most bytes compared of one file, the size of the largest font file loaded.
-const MAX_CONTENTS: u64 = 512 << 20;
+pub(crate) const MAX_CONTENTS: u64 = 512 << 20;
 /// How much of a file is read at a time.
 const PART: usize = 64 << 10;
 
@@ -26,7 +26,7 @@ pub(crate) struct Recent {
     /// The time then, no earlier than the modification time was read.
     noted: i128,
     /// The digest of the folder's names or the file's bytes; `None` when they couldn't be read.
-    holds: Option<u64>,
+    pub(crate) holds: Option<u64>,
 }
 
 impl Recent {
@@ -37,8 +37,12 @@ impl Recent {
         if saved::is_settled(saved::nanos(modified?), start) {
             return None;
         }
+        Some(Self::now(read))
+    }
+
+    fn now(read: impl FnOnce() -> Option<u64>) -> Self {
         let noted = saved::now();
-        Some(Self { noted, holds: read() })
+        Self { noted, holds: read() }
     }
 
     /// Whether a folder or file whose time is still the noted one holds something else, by what `read` gives now. Once
@@ -55,10 +59,32 @@ impl Recent {
         }
         false
     }
+}
 
-    /// The digest noted, if it could be read.
-    pub(crate) fn holds(&self) -> Option<u64> {
-        self.holds
+/// What a scan finds of a file that has the size and time of the one that the last scan read, or of a new file.
+pub(crate) struct Compared {
+    /// What the change checks compare the file with.
+    pub(crate) recent: Option<Recent>,
+    /// What the next scan compares the file with: the last bytes that could be read, as the faces are still theirs.
+    pub(crate) known: Option<Recent>,
+    /// The digest of the file's bytes, when they are others than the last scan read.
+    pub(crate) others: Option<u64>,
+}
+
+impl Compared {
+    /// Compares what `read` gives of the file with `known`, which the last scan gave. `modified` and `start` are those
+    /// of [`Recent::of`].
+    pub(crate) fn with(known: Option<Recent>, modified: Option<SystemTime>, start: i128, read: impl Fn() -> Option<u64>) -> Self {
+        let recent = Recent::of(modified, start, &read);
+        let Some((last, held)) = known.and_then(|last| Some((last, last.holds?))) else {
+            return Self { recent, known: recent, others: None };
+        };
+        let now = recent.unwrap_or_else(|| Recent::now(&read));
+        match now.holds {
+            Some(digest) => Self { recent, known: recent, others: Some(digest).filter(|digest| *digest != held) },
+            // It can't be read for the moment. The change checks notice when it can be.
+            None => Self { recent: Some(now), known: Some(last), others: None },
+        }
     }
 }
 
@@ -121,11 +147,12 @@ fn names(dir: &Path, go_on: &dyn Fn() -> bool) -> Option<u64> {
 }
 
 /// The digest of the font file at `path`, of a suitcase font's resource fork; `None` when it can't be read, or is opened
-/// outside `confinement`. It is read in parts, so a large file takes no more memory.
-pub(crate) fn contents(path: &Path, confinement: Option<&Confinement>) -> Option<u64> {
+/// outside `confinement`. It is read in parts, so a large file takes no more memory, and no further than `most` bytes or
+/// [`MAX_CONTENTS`].
+pub(crate) fn contents(path: &Path, confinement: Option<&Confinement>, most: u64) -> Option<u64> {
     let suitcase = crate::suitcase::is_suitcase(path);
     let file = if suitcase { crate::suitcase::open_fork(path, confinement).ok()? } else { open_font(path, confinement).ok()? };
-    let mut file = file.take(MAX_CONTENTS);
+    let mut file = file.take(most.min(MAX_CONTENTS));
     let mut part = vec![0; PART];
     let mut so_far = saved::DIGEST_START;
     loop {

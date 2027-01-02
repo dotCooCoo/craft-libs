@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::confined::{Confinement, FoundIn, is_refused, open_font};
 use crate::env::is_store_working_folder;
-use crate::recent::{self, FolderStamp, Recent};
+use crate::recent::{self, Compared, FolderStamp, MAX_CONTENTS, Recent};
 use crate::saved::{self, SavedList};
 use crate::scan::{self, Face, FaceInfo, IndexedStamp, Rewritten, Source, norm, style_italic, style_weight, style_width};
 use crate::watch::{self, Notice, Watch, WatchedFolders};
@@ -341,7 +341,7 @@ impl Index {
             .iter()
             .map(|f| &f.info)
             .chain(self.versions.values().flatten())
-            .any(|info| info == face && info.indexed_stamp.for_fallback() == Some(expected))
+            .any(|info| info == face && info.indexed_stamp.for_fallback() == Some(expected) && info.rewritten.0 == face.rewritten.0)
             .then_some(expected)
     }
 
@@ -531,7 +531,7 @@ impl Config {
 struct Cached {
     len: u64,
     modified: Option<SystemTime>,
-    /// What the file held, when it had changed shortly before the scan.
+    /// What the file held that gave the faces, when it had changed shortly before the scan.
     recent: Option<Recent>,
     faces: Vec<Face>,
     /// The file couldn't be opened, the system failed to read a part of it or it changed while it was read, so it can have
@@ -702,7 +702,7 @@ impl StampedFile {
 
     /// Whether the file holds other bytes with the same size and modification time.
     fn has_other_bytes(&mut self) -> bool {
-        Recent::changed(&mut self.recent, || recent::contents(&self.path, self.confinement.as_ref()))
+        Recent::changed(&mut self.recent, || recent::contents(&self.path, self.confinement.as_ref(), MAX_CONTENTS))
     }
 }
 
@@ -1029,7 +1029,9 @@ fn refresh_added_files(added: &mut Added) -> bool {
         // A path that now names a FIFO or a device keeps its faces: opening a FIFO waits for a writer.
         let Some(meta) = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file) else { continue };
         let stamp = FileStamp::of(&meta);
-        let contents = || recent::contents(path, None);
+        let file_limit = file.max_file_bytes.saturating_add(1);
+        // A file now larger than the limit has another stamp, so this reads no more than that.
+        let contents = || recent::contents(path, None, file_limit);
         let restamped = Some(stamp.hash()) != file_stamp.observed() || file_stamp.for_fallback().is_none();
         let rewritten = !restamped && Recent::changed(&mut file.recent, contents);
         // Once it is too old to change unseen, its bytes are not read again.
@@ -1050,7 +1052,7 @@ fn refresh_added_files(added: &mut Added) -> bool {
         }
         stamp.record_parse(path, &mut new);
         if rewritten {
-            let contents = Rewritten(recent.map_or_else(contents, |recent| recent.holds()));
+            let contents = Rewritten(recent.map_or_else(contents, |recent| recent.holds));
             for face in &mut new {
                 face.info.rewritten = contents;
             }
@@ -2009,7 +2011,9 @@ impl Catalog {
             let HeldBytes { bytes, stamp, .. } = held.as_ref()?;
             let bytes = bytes.upgrade()?;
             let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
-            (index.file_stamp(face) == Some(stamp.hash())).then_some(bytes)
+            // Of a file saved again with the same size and time, the face tells which bytes it was indexed from.
+            let indexed = |bytes: &Arc<[u8]>| face.rewritten.0.is_none_or(|contents| contents == recent::contents_of(bytes));
+            (index.file_stamp(face) == Some(stamp.hash()) && indexed(&bytes)).then_some(bytes)
         };
         let started = saved::now();
         // A face found in a confined folder has its file opened and checked first, also when its bytes are still held.
@@ -2026,13 +2030,15 @@ impl Catalog {
             Ok(inspected) => inspected,
             Err(error) => return indexed_bytes(&held).ok_or(error),
         };
+        let size = stamp.len;
+        // Bytes of a file that was just saved are compared with it, which reads it, so not past `max`.
         if let Some(HeldBytes { bytes, recent, .. }) = held.as_mut().filter(|held| held.stamp == stamp)
             && let Some(bytes) = bytes.upgrade()
-            && !Recent::changed(recent, || recent::contents(path, face.confinement()))
+            && (recent.is_none() || size <= max)
+            && !Recent::changed(recent, || recent::contents(path, face.confinement(), size.saturating_add(1)))
         {
             return Ok(bytes);
         }
-        let size = stamp.len;
         if size > max {
             return Err(FontFileError::TooLarge { size, max });
         }
@@ -2177,7 +2183,7 @@ impl Catalog {
         if size > limits.max_file_bytes {
             return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
         }
-        let recent = Recent::of(stamp.modified, started, || recent::contents(path, None));
+        let recent = Recent::of(stamp.modified, started, || recent::contents(path, None, limits.max_file_bytes.saturating_add(1)));
         let mut faces = scan::file_faces(path, limits.max_file_bytes, source)?;
         // The file can grow between the check above and the read.
         if let Some(size) = read_size(&faces).filter(|s| *s > limits.max_file_bytes) {
@@ -2376,7 +2382,7 @@ impl Catalog {
                     None => look.found = Faces::None,
                 }
             }
-            let Look { stamp, recent, rewritten, hidden, mut found } = look;
+            let Look { stamp, recent, known, rewritten, hidden, mut found } = look;
             let WalkedFile { path, key, source, first, confined } = file;
             let confinement = walk.confinement.as_ref().filter(|_| confined);
             let unlisted = source == Source::Store && listed.as_ref().is_some_and(|keys| !keys.contains(&key));
@@ -2434,7 +2440,7 @@ impl Catalog {
             // Also a file with no faces: one read while it was being written is read again once it changes.
             stamped.push((source == Source::System && !first, StampedFile { path: path.clone(), stamp, recent, confinement: confinement.cloned() }));
             // What was read of a file that changed meanwhile says nothing of the one with `stamp`, which can come back.
-            files.insert(path, Cached { len, modified: mtime, recent, faces, unread: unread || !verified, recalled: None });
+            files.insert(path, Cached { len, modified: mtime, recent: known, faces, unread: unread || !verified, recalled: None });
         }
         stamped.sort_by_key(|(later, ..)| *later);
         let stamped_files: Vec<StampedFile> = stamped.into_iter().take(MAX_STAMPED_FILES).map(|(_, file)| file).collect();
@@ -2527,8 +2533,10 @@ pub(crate) struct WalkedFile {
 /// What a scan sees of a file the walk found.
 struct Look {
     stamp: FileStamp,
-    /// What the file held before it was read, when it had changed shortly before the scan.
+    /// What the change checks compare the file with ([`Compared::recent`]).
     recent: Option<Recent>,
+    /// What the next scan compares the file with ([`Compared::known`]).
+    known: Option<Recent>,
     /// It holds other bytes than the last scan read, with the same size and modification time.
     rewritten: bool,
     hidden: bool,
@@ -2876,16 +2884,10 @@ impl Walk {
             })
         });
         // Only of a file that is read as a font: a folder can hold large files of other kinds.
-        let contents = || if matches!(self.is_scanned(file), Ok(false)) { None } else { recent::contents(path, confinement) };
-        // Before the faces are read, so that what is written from here on differs from it.
-        let recent = Recent::of(stamp.modified, self.started, contents);
+        let contents = || if matches!(self.is_scanned(file), Ok(false)) { None } else { recent::contents(path, confinement, MAX_CONTENTS) };
         let of_same_stamp = cached.filter(|c| stamp == FileStamp { len: c.len, modified: c.modified });
-        // What the file holds now, when that is not what the last scan noted. Bytes that couldn't be read then are no
-        // earlier version.
-        let others = of_same_stamp.and_then(|c| c.recent?.holds()).and_then(|held| {
-            let now = recent.map_or_else(contents, |recent| recent.holds());
-            now.filter(|now| *now != held)
-        });
+        // Before the faces are read, so that what is written from here on differs from it.
+        let Compared { recent, known, others } = Compared::with(of_same_stamp.and_then(|c| c.recent), stamp.modified, self.started, contents);
         let found = if unchanged && others.is_none() {
             Faces::Unchanged
         } else {
@@ -2912,7 +2914,7 @@ impl Walk {
                 Err(_) => Faces::Failed { refused: false },
             }
         };
-        Some(Look { stamp, recent, rewritten: others.is_some(), hidden, found })
+        Some(Look { stamp, recent, known, rewritten: others.is_some(), hidden, found })
     }
 
     /// Whether a scan reads `file` as a font: a lister named it, or it is one by its name or as a suitcase. An error when

@@ -104,12 +104,14 @@ pub(crate) fn is_settled(time: i128, now: i128) -> bool {
 pub(crate) fn now() -> i128 {
     let now = nanos(SystemTime::now());
     #[cfg(test)]
-    let now = now + AHEAD.get();
+    let now = STOPPED.get().unwrap_or(now) + AHEAD.get();
     now
 }
 
 #[cfg(test)]
 thread_local! {
+    /// The time at which this thread's [`now`] stands still, so a test doesn't depend on how long its steps take.
+    pub(crate) static STOPPED: std::cell::Cell<Option<i128>> = const { std::cell::Cell::new(None) };
     /// How far this thread's [`now`] is ahead, so a test needn't wait for a file it has just written to settle.
     pub(crate) static AHEAD: std::cell::Cell<i128> = const { std::cell::Cell::new(0) };
 }

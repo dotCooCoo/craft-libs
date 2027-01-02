@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::tests::{RemoveOnDrop, font, linux_env, spec, temp, write};
-use crate::{Catalog, FontEnv, Limits, Source};
+use crate::{Catalog, FontEnv, FontFileError, Limits, Source};
 
 /// Longer than any file system's step, in nanoseconds.
 const HOUR: i128 = 3_600_000_000_000;
@@ -35,6 +35,13 @@ pub(crate) fn in_the_same_step(path: &Path, change: impl FnOnce()) {
     assert_eq!(modified(path), Some(was));
 }
 
+/// Stops this thread's clock, so that what a test makes stays recent however long its steps take, and gives the time.
+pub(crate) fn stop_clock() -> SystemTime {
+    let now = SystemTime::now();
+    saved::STOPPED.set(Some(saved::nanos(now)));
+    now
+}
+
 fn plain(root: &Path) -> Catalog {
     Catalog::new(linux_env(root)).with_font_service(false)
 }
@@ -46,7 +53,7 @@ fn noted(time: SystemTime, later: i128, holds: Option<u64>) -> Option<Recent> {
 
 #[test]
 fn what_a_folder_or_file_holds_is_read_only_while_its_time_can_hide_a_change() {
-    let now = SystemTime::now();
+    let now = stop_clock();
     let year = Duration::from_secs(365 * 24 * 60 * 60);
     assert!(Recent::of(None, saved::now(), || panic!("there is nothing to read")).is_none());
     assert!(noted(now - year, 0, Some(1)).is_none(), "it was left alone for long enough");
@@ -76,6 +83,7 @@ fn what_a_folder_or_file_holds_is_read_only_while_its_time_can_hide_a_change() {
 
 #[test]
 fn a_font_added_or_removed_within_the_step_of_a_scan_is_a_change() {
+    stop_clock();
     let root = temp("recent-folder");
     let _remove = RemoveOnDrop(root.clone());
     let env = FontEnv { font_store: Some(root.join("store")), ..linux_env(&root) };
@@ -106,6 +114,7 @@ fn a_font_added_or_removed_within_the_step_of_a_scan_is_a_change() {
 
 #[test]
 fn a_font_saved_again_within_the_step_of_a_scan_is_read_again() {
+    stop_clock();
     let root = temp("recent-file");
     let _remove = RemoveOnDrop(root.clone());
     let (scanned, added) = (root.join("usr/share/fonts/Scanned.ttf"), root.join("elsewhere/Added.ttf"));
@@ -143,6 +152,61 @@ fn a_font_saved_again_within_the_step_of_a_scan_is_read_again() {
     }
 }
 
+/// The fonts of a collection can have changed places, so bytes read before belong to another face.
+#[test]
+fn bytes_held_from_before_a_save_do_not_stand_in_for_a_file_that_is_gone() {
+    stop_clock();
+    let root = temp("recent-held");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("usr/share/fonts/Held.ttf");
+    write(&file, font(&spec("Held", "Regular", 400)));
+    let cat = plain(&root);
+    cat.rescan();
+    let old_face = cat.styles("Held")[0].clone();
+    let old = cat.load(&old_face).unwrap();
+    let max = old.bytes.len() as u64;
+    assert!(Arc::ptr_eq(&old.bytes, &cat.load_within(&old_face, max).unwrap().bytes));
+    assert!(matches!(cat.load_within(&old_face, max - 1), Err(FontFileError::TooLarge { .. })), "the file is not read past the limit");
+
+    in_the_same_step(&file, || write(&file, font(&spec("Held", "Regular", 350))));
+    cat.rescan();
+    let face = cat.styles("Held")[0].clone();
+    let (data, time) = (std::fs::read(&file).unwrap(), modified(&file).unwrap());
+    std::fs::remove_file(&file).unwrap();
+    assert!(matches!(cat.load(&face), Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound));
+
+    // Those read since do.
+    write(&file, &data);
+    set_time(&file, time);
+    let new = cat.load(&face).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert!(Arc::ptr_eq(&new.bytes, &cat.load(&face).unwrap().bytes));
+}
+
+/// Another program can keep a file from being read for a moment.
+#[test]
+fn a_file_that_cannot_be_read_for_a_moment_is_still_compared_with_its_last_bytes() {
+    let now = stop_clock();
+    let with = |known, ahead, read: Option<u64>| Compared::with(known, Some(now), saved::now() + ahead, || read);
+    for ahead in [0, HOUR] {
+        let first = with(None, 0, Some(1));
+        assert_eq!((first.others, first.known.and_then(|known| known.holds)), (None, Some(1)));
+        let mut unread = with(first.known, ahead, None);
+        assert_eq!((unread.others, unread.known.and_then(|known| known.holds)), (None, Some(1)), "the faces are still those of the last bytes");
+        assert!(!Recent::changed(&mut unread.recent, || None), "no scan after another meanwhile");
+        let mut unread = with(unread.known, ahead, None);
+        assert!(Recent::changed(&mut unread.recent, || Some(1)), "it can be read again");
+
+        for (digest, others) in [(1, None), (2, Some(2))] {
+            let again = with(unread.known, ahead, Some(digest));
+            assert_eq!(again.others, others);
+            let noted = (ahead == 0).then_some(digest);
+            assert_eq!(again.recent.and_then(|recent| recent.holds), noted, "nothing is noted once the time tells a change");
+            assert_eq!(again.known.and_then(|known| known.holds), noted);
+        }
+    }
+}
+
 /// On a network drive whose clock is ahead every scan finds the folder and the file recent.
 #[test]
 fn fonts_with_a_time_in_the_future_are_no_change_by_themselves() {
@@ -151,7 +215,7 @@ fn fonts_with_a_time_in_the_future_are_no_change_by_themselves() {
     let folder = root.join("usr/share/fonts/drive");
     let file = folder.join("Ahead.ttf");
     write(&file, font(&spec("Ahead", "Regular", 400)));
-    let time = SystemTime::now() + Duration::from_secs(365 * 24 * 60 * 60);
+    let time = stop_clock() + Duration::from_secs(365 * 24 * 60 * 60);
     set_time(&file, time);
     set_time(&folder, time);
     let cat = plain(&root);
@@ -171,7 +235,7 @@ fn a_suitcase_font_is_compared_by_its_resource_fork() {
     let file = root.join("Suitcase");
     let digest_with = |weight| {
         crate::suitcase::tests::write_suitcase(&file, &[font(&spec("Suitcase", "Regular", weight))]);
-        contents(&file, None)
+        contents(&file, None, MAX_CONTENTS)
     };
     let (regular, bold) = (digest_with(400), digest_with(700));
     assert!(regular.is_some() && bold.is_some());
@@ -187,18 +251,20 @@ fn a_file_is_compared_to_its_end_and_only_inside_its_confined_folders() {
     let file = root.join("inside/Large.ttf");
     let mut bytes = vec![7; 2 * PART + 1];
     write(&file, &bytes);
-    let whole = contents(&file, None);
+    let whole = contents(&file, None, MAX_CONTENTS);
     assert_eq!(whole, Some(contents_of(&bytes)));
     *bytes.last_mut().unwrap() = 8;
     write(&file, &bytes);
-    assert_eq!(contents(&file, None), Some(contents_of(&bytes)));
-    assert_ne!(contents(&file, None), whole);
+    let changed = contents(&file, None, MAX_CONTENTS);
+    assert_eq!(changed, Some(contents_of(&bytes)));
+    assert_ne!(changed, whole);
+    assert_eq!(contents(&file, None, 2), Some(contents_of(&[7, 7])), "no further than asked");
 
     for (confined, read) in [("inside", true), ("beside", false)] {
         let folder = root.join(confined);
         std::fs::create_dir_all(&folder).unwrap();
         let confinement = Confinement::new(&[folder]);
-        assert_eq!(contents(&file, Some(&confinement)).is_some(), read, "{confined}");
+        assert_eq!(contents(&file, Some(&confinement), MAX_CONTENTS), changed.filter(|_| read), "{confined}");
     }
-    assert_eq!(contents(&root.join("missing.ttf"), None), None);
+    assert_eq!(contents(&root.join("missing.ttf"), None, MAX_CONTENTS), None);
 }

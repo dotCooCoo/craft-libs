@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use super::*;
-use crate::recent::tests::in_the_same_step;
+use crate::recent::tests::{in_the_same_step, stop_clock};
 use crate::tests::{RemoveOnDrop, font, linux_env, spec, temp, write};
 use crate::{FontEnv, Lister, Os};
 
@@ -233,6 +233,7 @@ fn a_store_watch_reloads_for_the_store_alone() {
 /// is the only one, and the folder's time can be the one the scan noted.
 #[test]
 fn a_font_that_leaves_its_folders_time_as_it_was_is_one_rescan() {
+    stop_clock();
     let root = temp("watch-same-step");
     let _remove = RemoveOnDrop(root.clone());
     let everything = Look { folders: true, service: true };
