@@ -416,7 +416,7 @@ fn item_of(object: &syn::TypeTraitObject) -> Option<&syn::Type> {
 fn projected(ty: &syn::TypePath, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
     let names = segments(&ty.path);
     let (name, of_trait) = names.split_last()?;
-    let of =&*ty.qself.as_ref()?.ty;
+    let of = &*ty.qself.as_ref()?.ty;
     let item = || if shows_items(of) { shape(of, is_item)?.item() } else { None };
     let into_iterator = is_standard(of_trait, "iter", "IntoIterator");
     match name.as_str() {
