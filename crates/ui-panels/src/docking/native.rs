@@ -635,7 +635,7 @@ impl Edits {
             *self = Self { pos: space.position(app).map_or([None; 2], |pos| pos.map(Some)), size: app.normal.size.map(Some), ..Self::default() };
             return;
         };
-        let across = (self.pos[0], self.size[0]);
+        let (mut moved_across, mut resized_across) = (false, false);
         // A change of more than half a physical pixel, as the window host sends one.
         let scale = app.scale.max(1.0);
         let changed = |a: f32, b: f32| (a - b).abs() * scale > SETTLED;
@@ -646,25 +646,35 @@ impl Edits {
                     if moved(app[i], base[i]) {
                         self.pos[i] = Some(app[i]);
                         self.clear_pos = false;
+                        moved_across |= i == 0;
                     }
                 }
             }
             (Some(app), None) => {
                 self.pos = app.map(Some);
                 self.clear_pos = false;
+                moved_across = true;
             }
             (None, Some(_)) => {
                 self.pos = [None; 2];
                 self.clear_pos = true;
+                moved_across = true;
             }
             (None, None) => {}
         }
         for i in 0..2 {
             if changed(app.normal.size[i], base.normal.size[i]) {
                 self.size[i] = Some(app.normal.size[i]);
+                resized_across |= i == 0;
             }
         }
-        self.keeps_right &= across == (self.pos[0], self.size[0]);
+        if self.keeps_right && (moved_across || resized_across) {
+            self.keeps_right = false;
+            // A new width alone goes with the left edge of `base`, which can be the one at a limited width.
+            if !moved_across && let Some([x, _]) = space.position(base) {
+                self.pos[0] = Some(x);
+            }
+        }
     }
 
     /// Takes `next`, with these edits in it, to the `width` that the window's limits leave it, at the right edge it has
