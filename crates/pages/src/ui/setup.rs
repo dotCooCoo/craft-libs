@@ -177,8 +177,9 @@ enum PaperChoice {
 #[derive(Clone, Default)]
 struct CustomSize(bool);
 
-/// The orientation, the width, the height and the margins as the dialog's last click on an orientation left them. A swapped
-/// size does not tell whether the margins turned with the page where the margins look the same either way.
+/// The orientation, the width, the height and the margins as the dialog left them in the pass of its last click on an
+/// orientation. A swapped size does not tell whether the margins turned with the page where the margins look the same
+/// either way, or where another control changed one of them in the same frame.
 #[derive(Clone, Default, PartialEq)]
 struct Turned(Option<(Orientation, f64, f64, Margins)>);
 
@@ -188,10 +189,15 @@ impl Turned {
         Turned(Some((setup.orientation, setup.width, setup.height, setup.margins)))
     }
 
-    /// Whether the dialog's own orientation control turned the page to the one of `setup`. Mirrored margins and the other
-    /// values that a turn leaves alone do not count.
+    /// Whether the dialog's own orientation control turned the page to the one of `setup`, which the app has not changed
+    /// since. Mirrored margins and the other values that a turn leaves alone do not count.
     fn gave(form: &mut FormCx<'_, '_>, setup: &PageSetup) -> bool {
         *form.memory::<Turned>() == Turned::of(setup)
+    }
+
+    /// Notes the size and the margins that a control of the dialog left in `setup` after [`gave`](Self::gave) was true.
+    fn goes_on(form: &mut FormCx<'_, '_>, setup: &PageSetup) {
+        *form.memory::<Turned>() = Turned::of(setup);
     }
 }
 
@@ -240,6 +246,9 @@ fn apply(form: &mut FormCx<'_, '_>, key: &'static str, setup: &mut PageSetup, fi
     let edited = form.memory_at::<EditedPart<PageSetup>>(key);
     let merged = |start: &PageSetup, left: &PageSetup, now: &PageSetup| merged(start, left, now, turned_here);
     edited.land_merged(&field.edit.events, field.empty_draft, setup, merged, write);
+    if turned_here {
+        Turned::goes_on(form, setup);
+    }
 }
 
 /// The setup that a cancel puts back after another control changed `left`, the setup of the running edit, to `now`: the
@@ -247,14 +256,16 @@ fn apply(form: &mut FormCx<'_, '_>, key: &'static str, setup: &mut PageSetup, fi
 /// other control turned the page, the size and the margins of `start` are turned the same way. In every other case the
 /// orientation follows the merged size.
 ///
-/// A size that only changed its sides is no turn: the margins then stay in their places. Where the margins of `left` are
-/// the same turned and unturned, `turned_here` tells that the dialog's own control turned the page.
+/// A size that only changed its sides is no turn: the margins then stay in their places. `turned_here` tells that the
+/// dialog's own control turned the page. Without it, a turn shows in the size and the margins of `now`, which are then the
+/// ones of `left` turned, and equal margins do not show one.
 fn merged(start: &PageSetup, left: &PageSetup, now: &PageSetup, turned_here: bool) -> PageSetup {
     let (mut start, mut left, mut next) = (start.clone(), left.clone(), now.clone());
     if left.orientation != now.orientation {
         let mut turned = left.clone();
         turned.set_orientation(now.orientation);
-        if turned.width == now.width && turned.height == now.height && turned.margins == now.margins {
+        let is_turn = turned.width == now.width && turned.height == now.height && turned.margins == now.margins;
+        if turned_here || is_turn {
             let margins = start.margins;
             start.set_orientation(now.orientation);
             if left.margins == turned.margins && !turned_here {
@@ -476,6 +487,9 @@ impl Rows<'_> {
             });
             if wrote {
                 (*setup, form.memory::<CustomSize>().0, _) = next;
+                if turned_here {
+                    Turned::goes_on(form, setup);
+                }
             }
         });
         let sides = MIN_PAGE_SIDE..=MAX_PAGE_SIDE;
