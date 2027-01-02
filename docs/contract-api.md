@@ -4587,7 +4587,7 @@ Per-pass and per-frame services and the one egui adapter.
 - `craft_ui::runtime::InstallError`: re-export of `craft_ui::runtime::install::InstallError`.
 - `craft_ui::runtime::InstallSpec`: re-export of `craft_ui::runtime::install::InstallSpec`.
 - `craft_ui::runtime::LinkOpener`: re-export of `craft_ui::runtime::install::LinkOpener`.
-- `craft_ui::runtime::RecordShift`: re-export of `craft_ui::runtime::egui::RecordShift` (defined outside these crates).
+- `craft_ui::runtime::RecordShift`: re-export of `egui::RecordShift` (outside these crates).
 - `craft_ui::runtime::Shift`: `pub trait Shift`. A value a record holds, at the place a replay adds the record (`RecordShift`): rects and points move with the record, clip rects (`Clip`) go through the replay's clip, and everything else stays.
   - `fn shifted(&self, by: &RecordShift) -> Self`. `self` at the place `by` names.
   - `fn snapped(&self, to: &Self, within: f32) -> Self`. `self` with each coordinate `shifted` moves, and each distance a hit shape holds (`reach`, `min_across`), taken from `to` where the two lie within `within` points; everything else, a bare float included, stays.

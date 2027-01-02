@@ -851,6 +851,10 @@ impl Tree {
                 Err(reason) => miss = miss.or(reason),
             }
         }
+        // An import by name comes before the globs, also when its own target is not certain.
+        if matches!(miss, Miss::Unsure(_)) {
+            return Err(miss);
+        }
         let mut unparsed = (!imported && entry.may_declare(name)).then_some(place);
         let guessed = unparsed.is_some();
         for import in uses().filter(|import| import.glob) {

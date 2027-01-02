@@ -362,7 +362,10 @@ fn a_source_that_cannot_be_used_is_named_and_no_page_is_written() {
     let beside_a_call = b"pub mod base { pub struct Two; }\nuse base::*;\nobserve!(Two);\nimpl Two { pub fn two() {} }\n";
     let beside_a_file = b"pub mod base { pub struct Two; }\nuse base::*;\ninclude!(\"rows.rs\");\nimpl Two { pub fn two() {} }\n";
     let module_beside_a_call = b"mod up { pub mod base { pub struct Two; } }\nuse up::*;\nobserve!(base);\nimpl base::Two { pub fn two() {} }\n";
+    let import_before_glob = b"mod bridge { pub mod base { pub struct Two; } pub use base::*; observe!(Two); }\n\
+        mod other { pub struct Chosen; }\nuse bridge::Two as Chosen;\nuse other::*;\nimpl Chosen { pub fn two() {} }\n";
     let cases: [(&str, &str, Option<&[u8]>, &str); _] = [
+        ("an import that is not certain before a glob", module, Some(import_before_glob), "may be craft_behavior::more::bridge::base::Two or"),
         ("a method of an imported type that is not found", module, Some(imported), "the type Gone"),
         ("a method of a type that a macro call names by its path", module, Some(called_path), "the type Gone"),
         ("a method of a type that is looked up in another type", module, Some(in_a_type), "the type Two::Gone"),
