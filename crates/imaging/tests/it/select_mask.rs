@@ -325,10 +325,14 @@ fn escape_in_the_opacity_field_changes_only_the_view_that_was_edited() {
         fixture.settle();
         let opacities = || [edited, other].map(|mode| state.borrow().opacity(mode));
         let field = fixture.by_role(Role::SPIN_BUTTON)[0];
+        let text = |fixture: &Fixture| fixture.tree().value_of(field.node).map(|text| text.trim_end_matches(['%', ' ', '\u{a0}']).to_owned());
+        let before = text(&fixture);
         fixture.click(&field).settle();
         fixture.key(Key::A, Modifiers::COMMAND).type_text("70").settle();
+        assert_eq!(text(&fixture).as_deref(), Some("70"), "the field shows the typed opacity");
         assert_eq!(opacities(), [Some(50.25), Some(70.0)], "the typed opacity waits for Enter");
         fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(text(&fixture), before, "the field shows the opacity of the view again");
         assert_eq!((opacities(), *last.borrow()), ([Some(50.25), Some(70.0)], None), "Escape ends the typing without a change");
 
         let (from, by) = (fixture.by_role(Role::SLIDER)[0].center(), Vec2::new(30.0, 0.0));
