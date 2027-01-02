@@ -5,7 +5,8 @@
 //! `cl cargo run -p craft-ui-gallery --bin contract-api` rewrites the file; with `--print` it writes the page to the
 //! standard output and leaves the file alone. The `contract_api` trials of craft-ui-gallery compare the items of the
 //! file with the items of the printed page. When a source is missing or cannot be read or parsed, the program names it,
-//! writes no page and fails. It does the same for an impl with public members whose type it does not find.
+//! writes no page and fails. It does the same for an impl with public members whose type it does not find, or whose type
+//! may be one that a glob brings in or one that a macro call or an included file declares. An import by name settles that.
 //!
 //! The sources are those of the workspace whose package `CARGO_MANIFEST_DIR` names while the program runs, as Cargo and
 //! nextest set it. Without that variable they are those of the workspace that the program was built in.
@@ -93,9 +94,9 @@ struct Module {
     imports: Vec<Import>,
     /// Each module declared here, also one marked `#[doc(hidden)]`, which is not read, and whether it is private.
     submodules: BTreeMap<String, bool>,
-    /// The names in the macro calls of the module, which may declare types that the parser does not see.
+    /// The names in the macro calls of the module, which may declare types and modules that the parser does not see.
     called: BTreeSet<String>,
-    /// The module includes another file, which may declare any type.
+    /// The module includes another file, which may declare any type or module.
     includes: bool,
     children: Vec<String>,
 }
@@ -114,7 +115,7 @@ struct Tree {
     /// Exported macros, by crate root.
     macros: Vec<(String, Def)>,
     /// A message for each source that is missing or that cannot be read or parsed, and for each impl with public members
-    /// whose type is not found.
+    /// whose type is not found or not certain.
     unread: Vec<String>,
 }
 
@@ -413,11 +414,17 @@ fn bitflags_defs(tokens: &proc_macro2::TokenStream) -> Vec<Def> {
     defs
 }
 
-/// Adds each name in `tokens` to `names`, also those inside brackets.
+/// Adds each name in `tokens` to `names`, also those inside brackets. The names of a path with `::` are left out, because
+/// a declaration has a single name.
 fn names_in(tokens: proc_macro2::TokenStream, names: &mut BTreeSet<String>) {
-    for token in tokens {
+    let tokens: Vec<proc_macro2::TokenTree> = tokens.into_iter().collect();
+    let separator = |at: usize| {
+        matches!(tokens.get(at..at + 2), Some([proc_macro2::TokenTree::Punct(first), proc_macro2::TokenTree::Punct(second)])
+            if first.as_char() == ':' && first.spacing() == proc_macro2::Spacing::Joint && second.as_char() == ':')
+    };
+    for (at, token) in tokens.iter().enumerate() {
         match token {
-            proc_macro2::TokenTree::Ident(name) => {
+            proc_macro2::TokenTree::Ident(name) if !separator(at + 1) && !at.checked_sub(2).is_some_and(separator) => {
                 names.insert(name.to_string());
             }
             proc_macro2::TokenTree::Group(group) => names_in(group.stream(), names),
@@ -476,6 +483,22 @@ fn absolute(path: &[String], here: &str, known: &dyn Fn(&str) -> bool) -> Option
     Some(base)
 }
 
+/// The module that `path` starts from when code in the module `from` names it, and how many of its segments name that
+/// module: none when the path starts with a name of `from` itself.
+fn start_of(from: &str, path: &[String]) -> Option<(String, usize)> {
+    let rooted = path.first().is_some_and(|first| matches!(first.as_str(), "crate" | "self" | "super") || listed_crate(first).is_some());
+    if !rooted {
+        return Some((from.to_owned(), 0));
+    }
+    let taken = 1 + path.iter().skip(1).take_while(|segment| *segment == "super").count();
+    Some((absolute(path.get(..taken)?, from, &|_| false)?.join("::"), taken))
+}
+
+/// The path of what the module `module` declares as `name`, or of the crate root `name` when `module` is empty.
+fn joined(module: &str, name: &str) -> String {
+    if module.is_empty() { name.to_owned() } else { format!("{module}::{name}") }
+}
+
 fn collect_use(tree: &UseTree, prefix: &mut Vec<String>, found: &mut Vec<(Vec<String>, String, bool)>) {
     match tree {
         UseTree::Path(path) => {
@@ -496,7 +519,10 @@ fn collect_use(tree: &UseTree, prefix: &mut Vec<String>, found: &mut Vec<(Vec<St
         }
         UseTree::Rename(rename) => {
             let mut full = prefix.clone();
-            full.push(rename.ident.to_string());
+            // `base::{self as types}` names the module `base`.
+            if full.is_empty() || rename.ident != "self" {
+                full.push(rename.ident.to_string());
+            }
             found.push((full, rename.rename.to_string(), false));
         }
         UseTree::Glob(_) => found.push((prefix.clone(), "*".to_owned(), true)),
@@ -667,18 +693,19 @@ impl Walker<'_> {
     fn uses(import: &ItemUse, entry: &mut Module) {
         let hidden = is_hidden(&import.attrs);
         let private = matches!(import.vis, Visibility::Inherited);
-        // A path that starts with `::` names another crate.
-        let followed = import.leading_colon.is_none() && !is_test_only(&import.attrs);
         let mut found = Vec::new();
         collect_use(&import.tree, &mut Vec::new(), &mut found);
         for (path, alias, glob) in found {
-            if followed {
+            // A path that starts with `::` names a crate, which may be one of the parsed crates, and never a module that
+            // is declared here.
+            let parsed = import.leading_colon.is_none() || path.first().is_some_and(|name| listed_crate(name).is_some());
+            if parsed && !is_test_only(&import.attrs) {
                 entry.imports.push(Import { alias: alias.clone(), path: path.clone(), glob, private });
             }
             if is_public(&import.vis) {
                 let written = path.join("::");
                 // The target resolves once every module is parsed.
-                entry.reexports.push(Reexport { alias, target: Some(path), written, glob, hidden });
+                entry.reexports.push(Reexport { alias, target: parsed.then_some(path), written, glob, hidden });
             }
         }
     }
@@ -687,12 +714,36 @@ impl Walker<'_> {
 /// The steps of a search for a name: the module that looks, the module it looks in and the name.
 type Tried = BTreeSet<[String; 3]>;
 
+/// Why a search for a name ends without the place that declares it.
+enum Miss {
+    /// Nothing that the search reads declares the name.
+    Absent,
+    /// The name may have two declarations. The text names both.
+    Unsure(String),
+}
+
+impl Miss {
+    /// This reason, or `later` when this one only says that nothing declares the name.
+    fn or(self, later: Self) -> Self {
+        match self {
+            Self::Absent => later,
+            Self::Unsure(_) => self,
+        }
+    }
+}
+
 impl Module {
     /// Whether the module declares a type or a module called `name`, a private one only when the code that looks is
     /// `inside` the module.
     fn declares(&self, name: &str, inside: bool) -> bool {
         self.defs.iter().any(|def| def.is_type && def.name == name && (inside || !def.private))
             || self.submodules.get(name).is_some_and(|private| inside || !private)
+    }
+
+    /// Whether a macro call or an included file of the module may declare `name`. It does not when the module has a parsed
+    /// type of that name.
+    fn may_declare(&self, name: &str) -> bool {
+        (self.includes || self.called.contains(name)) && !self.defs.iter().any(|def| def.is_type && def.name == name)
     }
 }
 
@@ -711,14 +762,21 @@ impl Tree {
     }
 
     /// Gives each type the members of its impls, which any module of the crate may hold. Adds a message for each impl with
-    /// public members whose type is not found. A type without a parsed declaration takes none: one that a macro call or
-    /// an included file may declare, or one in a module marked `#[doc(hidden)]`.
+    /// public members whose type is not found or not certain. A type without a parsed declaration takes none: one that a
+    /// macro call or an included file may declare, or one in a module marked `#[doc(hidden)]`.
     fn attach_impls(&mut self) {
         let impls = std::mem::take(&mut self.impls);
         for imp in impls.into_iter().filter(|imp| !imp.members.is_empty()) {
-            let Some((module, name)) = self.resolve(&imp.module, &imp.type_path, &mut BTreeSet::new()) else {
-                self.unread.push(format!("the type {} of an impl in {} is not found", imp.type_path.join("::"), imp.module));
-                continue;
+            let (module, name) = match self.resolve(&imp.module, &imp.type_path, &mut BTreeSet::new()) {
+                Ok(place) => place,
+                Err(miss) => {
+                    let reason = match miss {
+                        Miss::Absent => "not found".to_owned(),
+                        Miss::Unsure(names) => format!("not certain: {names}"),
+                    };
+                    self.unread.push(format!("the type {} of an impl in {} is {reason}", imp.type_path.join("::"), imp.module));
+                    continue;
+                }
             };
             if let Some(def) = self.modules.get_mut(&module).and_then(|module| module.defs.iter_mut().find(|def| def.is_type && def.name == name)) {
                 def.members.extend(imp.members);
@@ -726,76 +784,96 @@ impl Tree {
         }
     }
 
-    /// The module that declares the type or module that `path` names in the module `from`, and its name there.
-    fn resolve(&self, from: &str, path: &[String], tried: &mut Tried) -> Option<(String, String)> {
-        let (name, parents) = path.split_last()?;
+    /// The module that declares the type or module that `path` names in the module `from`, and its name there. A crate root
+    /// has an empty module.
+    fn resolve(&self, from: &str, path: &[String], tried: &mut Tried) -> Result<(String, String), Miss> {
+        let (name, parents) = path.split_last().ok_or(Miss::Absent)?;
+        // `crate`, `super::super` and the name of a parsed crate name a module without a name of their own to look up.
+        if let Some((module, taken)) = start_of(from, path)
+            && taken == path.len()
+        {
+            let (parent, name) = module.rsplit_once("::").unwrap_or(("", &module));
+            return Ok((parent.to_owned(), name.to_owned()));
+        }
         let module = self.module_at(from, parents, tried)?;
         self.home(from, &module, name, tried)
     }
 
-    /// The module that `path` names in the module `from`, which is `from` itself for an empty path.
-    fn module_at(&self, from: &str, path: &[String], tried: &mut Tried) -> Option<String> {
-        let rooted = path.first().is_some_and(|first| matches!(first.as_str(), "crate" | "self" | "super") || listed_crate(first).is_some());
-        let start = if rooted { 1 + path.iter().skip(1).take_while(|segment| *segment == "super").count() } else { 0 };
-        let mut module = if rooted { absolute(&path[..start], from, &|_| false)?.join("::") } else { from.to_owned() };
-        for segment in &path[start..] {
+    /// The module that `path` names in the module `from`, which is `from` itself for an empty path. The sources of the
+    /// module may be unread: it may be marked `#[doc(hidden)]`, or a macro call or an included file may declare it.
+    fn module_at(&self, from: &str, path: &[String], tried: &mut Tried) -> Result<String, Miss> {
+        let (mut module, taken) = start_of(from, path).ok_or(Miss::Absent)?;
+        for segment in path.iter().skip(taken) {
             // What lies below a module that is not read is not known.
             if !self.modules.contains_key(&module) {
                 break;
             }
             let (parent, name) = self.home(from, &module, segment, tried)?;
-            if !self.modules.get(&parent)?.submodules.contains_key(&name) {
-                return None;
+            if self.modules.get(&parent).is_some_and(|entry| !entry.submodules.contains_key(&name) && !entry.may_declare(&name)) {
+                return Err(Miss::Absent);
             }
-            module = format!("{parent}::{name}");
+            module = joined(&parent, &name);
         }
-        Some(module)
+        Ok(module)
     }
 
     /// The module that declares the type or module that code in the module `here` finds as `name` in `module`, and the
     /// name it has there. `tried` ends a circle of `use` declarations.
-    fn home(&self, here: &str, module: &str, name: &str, tried: &mut Tried) -> Option<(String, String)> {
+    fn home(&self, here: &str, module: &str, name: &str, tried: &mut Tried) -> Result<(String, String), Miss> {
         let step = [here, module, name].map(str::to_owned);
         if !tried.insert(step.clone()) {
-            return None;
+            return Err(Miss::Absent);
         }
         let found = self.search(here, module, name, tried);
-        if found.is_some() {
+        if found.is_ok() {
             tried.remove(&step);
         }
         found
     }
 
-    /// The search of [`Self::home`]: the declarations of `module`, then the names it imports one by one, then its macro
-    /// calls and included files, which may declare `name`, and last its globs.
-    fn search(&self, here: &str, module: &str, name: &str, tried: &mut Tried) -> Option<(String, String)> {
+    /// The search of [`Self::home`]: the declarations of `module`, then the names it imports one by one, and then its
+    /// globs, its macro calls and its included files. A name that a glob brings in from a parsed declaration, and that a
+    /// macro call or an included file of `module` may declare too, is not certain.
+    fn search(&self, here: &str, module: &str, name: &str, tried: &mut Tried) -> Result<(String, String), Miss> {
         let place = (module.to_owned(), name.to_owned());
-        let Some(entry) = self.modules.get(module) else { return Some(place) };
+        let Some(entry) = self.modules.get(module) else { return Ok(place) };
         let inside = here.strip_prefix(module).is_some_and(|below| below.is_empty() || below.starts_with("::"));
         if entry.declares(name, inside) {
-            return Some(place);
+            return Ok(place);
         }
         let uses = || entry.imports.iter().filter(move |import| inside || !import.private);
+        let mut miss = Miss::Absent;
         let mut imported = false;
         for import in uses().filter(|import| !import.glob && import.alias == name) {
             imported = true;
-            if let Some(found) = self.resolve(module, &import.path, tried) {
-                return Some(found);
+            match self.resolve(module, &import.path, tried) {
+                Ok(found) => return Ok(found),
+                Err(reason) => miss = miss.or(reason),
             }
         }
-        if !imported && (entry.includes || entry.called.contains(name)) {
-            return Some(place);
-        }
-        let mut unparsed = None;
+        let mut unparsed = (!imported && entry.may_declare(name)).then_some(place);
+        let guessed = unparsed.is_some();
         for import in uses().filter(|import| import.glob) {
-            let Some(from) = self.module_at(module, &import.path, tried) else { continue };
-            let Some(found) = self.home(module, &from, name, tried) else { continue };
-            if self.modules.get(&found.0).is_some_and(|entry| entry.declares(&found.1, true)) {
-                return Some(found);
+            match self.module_at(module, &import.path, tried).and_then(|from| self.home(module, &from, name, tried)) {
+                Ok((parent, own)) if self.is_parsed(&parent, &own) => {
+                    if guessed {
+                        let other = joined(&parent, &own);
+                        return Err(Miss::Unsure(format!("{name} in {module} may be {other} or a declaration of a macro call or an included file")));
+                    }
+                    return Ok((parent, own));
+                }
+                Ok(found) => {
+                    unparsed.get_or_insert(found);
+                }
+                Err(reason) => miss = miss.or(reason),
             }
-            unparsed.get_or_insert(found);
         }
-        unparsed
+        unparsed.ok_or(miss)
+    }
+
+    /// Whether the sources declare the type or module `name` in `module`, or the crate root `name` when `module` is empty.
+    fn is_parsed(&self, module: &str, name: &str) -> bool {
+        module.is_empty() || self.modules.get(module).is_some_and(|entry| entry.declares(name, true))
     }
 
     fn def(&self, module: &str, name: &str, depth: usize) -> Option<(String, &Def)> {
@@ -952,7 +1030,7 @@ fn write_module(tree: &Tree, path: &str, out: &mut String) {
 }
 
 /// The text of the page from the sources below `root`, or a message for each source that could not be used or, when each
-/// one could, for each impl with public members whose type is not found.
+/// one could, for each impl with public members whose type is not found or not certain.
 fn listing(root: &Path) -> Result<String, Vec<String>> {
     let mut tree = Tree::default();
     for (name, file) in CRATES {
