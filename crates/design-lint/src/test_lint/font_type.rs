@@ -145,7 +145,7 @@ struct Module<'a> {
     /// The functions, constants, constructors, types, type aliases and traits.
     defined: HashMap<Name, Vec<Reach>>,
     /// The paths of the types that the type aliases stand for: more than one for a name when each is for another system.
-    aliases: HashMap<String, Vec<Vec<String>>>,
+    aliases: HashMap<String, Vec<(Reach, Vec<String>)>>,
 }
 
 /// A function and a type or a module can have one name.
@@ -318,7 +318,8 @@ impl<'a> Tree<'a> {
                 Item::Type(item) => {
                     let name = item.ident.to_string();
                     if let Some(path) = alias_path(item) {
-                        self.modules[at].aliases.entry(name.clone()).or_default().push(path);
+                        let reach = self.reach(at, &item.vis);
+                        self.modules[at].aliases.entry(name.clone()).or_default().push((reach, path));
                     }
                     (&item.vis, (Space::Type, name))
                 }
@@ -425,8 +426,10 @@ impl<'a> Tree<'a> {
 
     /// Adds the types behind the public type aliases to [`Self::named`], and to [`Self::passed`] those of other files.
     fn open_aliases(&mut self) {
-        let aliases = self.named.iter().filter(|(at, (space, name))| *space == Space::Type && self.modules[*at].aliases.contains_key(name));
-        let found: Vec<_> = aliases.map(|(at, (_, name))| self.types(*at, std::slice::from_ref(name))).collect();
+        let named = self.named.iter().filter(|(_, (space, _))| *space == Space::Type);
+        let aliases = named.flat_map(|(at, (_, name))| self.modules[*at].aliases.get(name).into_iter().flatten().map(move |alias| (*at, alias)));
+        let public = aliases.filter(|(_, (reach, _))| reach.is_none());
+        let found: Vec<_> = public.map(|(at, (_, path))| self.types(at, path)).collect();
         for (types, left) in found {
             self.named.extend(types.into_iter().map(|(home, name)| (home, (Space::Type, name))));
             self.passed.extend(left.into_iter().filter_map(|(home, mut path)| Some((home, path.pop()?))));
@@ -449,7 +452,7 @@ impl<'a> Tree<'a> {
                 let End::Item(home, name) = end else { continue };
                 let module = &self.modules[home];
                 let aliased = module.aliases.get(&name);
-                next.extend(aliased.into_iter().flatten().map(|path| (home, path.clone())));
+                next.extend(aliased.into_iter().flatten().map(|(_, path)| (home, path.clone())));
                 if aliased.is_none() || module.has_own(&(Space::Type, name.clone())) {
                     types.push((home, name));
                 }
@@ -555,13 +558,14 @@ impl<'a> Tree<'a> {
     }
 
     /// The modules and the name of the type or trait that `path` names in the module at `at`, or `None` when code outside the
-    /// file can not name it. Where the path or the one of a type alias leaves the file, its last name decides.
+    /// file can not name it. Where the path or the one of a type alias leaves the file, its last name decides, in the module at
+    /// `at` or in the one of the alias.
     fn shown_type(&self, at: usize, path: &[String]) -> Option<Vec<String>> {
         let (types, left) = self.types(at, path);
-        let of_file = types.iter().find(|(home, name)| self.shows(*home, Space::Type, name));
-        let of_file = of_file.map(|(home, name)| (*home, std::slice::from_ref(name)));
-        let leaves = || left.iter().find(|(_, path)| path.last().is_some_and(|name| self.shows(at, Space::Type, name)));
-        let (home, name) = of_file.or_else(|| leaves().map(|(_, path)| (at, path.as_slice())))?;
+        let of_file = types.iter().map(|(home, name)| (*home, std::slice::from_ref(name)));
+        let leaves = left.iter().flat_map(|(home, path)| [at, *home].map(|home| (home, path.as_slice())));
+        let (home, name) =
+            of_file.chain(leaves).find(|(home, path)| path.last().is_some_and(|name| self.shows(*home, Space::Type, name)))?;
         Some([self.modules[home].path.as_slice(), name].concat())
     }
 
@@ -627,15 +631,18 @@ struct Scope {
     /// The types, type aliases, traits and modules.
     declared: HashSet<String>,
     links: Vec<Link>,
+    /// The paths of the glob imports.
+    globs: Vec<Vec<String>>,
 }
 
-/// A `use` item or a type alias of a block.
+/// A name that a `use` item of a block brings in, or a type alias of a block.
 struct Link {
-    /// `None` for a glob import.
-    name: Option<String>,
+    name: String,
     path: Vec<String>,
     /// Whether it is a type alias.
     alias: bool,
+    /// Whether the path leads to a function, a constant or a constructor alone, which hides no type of its name.
+    value: bool,
 }
 
 impl Scope {
@@ -645,11 +652,17 @@ impl Scope {
         for item in items.filter(|item| !for_tests(item_attrs(item))) {
             let name = match item {
                 Item::Use(import) => {
-                    scope.links.extend(imported(import).into_iter().map(|(name, path)| Link { name, path, alias: false }));
+                    for (name, path) in imported(import) {
+                        match name {
+                            Some(name) => scope.links.push(Link { name, path, alias: false, value: false }),
+                            None => scope.globs.push(path),
+                        }
+                    }
                     continue;
                 }
                 Item::Type(item) => {
-                    scope.links.extend(alias_path(item).map(|path| Link { name: Some(item.ident.to_string()), path, alias: true }));
+                    let name = item.ident.to_string();
+                    scope.links.extend(alias_path(item).map(|path| Link { name, path, alias: true, value: false }));
                     &item.ident
                 }
                 Item::Struct(item) => &item.ident,
@@ -669,8 +682,6 @@ impl Scope {
 struct Way {
     /// Whether a type alias of a block stands for its type.
     aliases: bool,
-    /// Whether the glob imports of the blocks count. They do not for the path of a glob import itself.
-    globs: bool,
     /// The links that lead to the current path, by block and place. Each is followed once on the way, so links that lead to
     /// each other end.
     active: Vec<(usize, usize)>,
@@ -727,14 +738,21 @@ impl Functions<'_> {
     /// The paths that `path` stands for in the module, and none when it names what a block declares. There is more than one when
     /// a name has an import for each system. With `aliases`, a type alias of a block stands for its type.
     fn paths(&self, path: &[String], aliases: bool) -> Vec<Vec<String>> {
-        self.paths_within(self.blocks.len(), path, aliases, true)
+        let mut way = Way { aliases, active: Vec::new(), done: HashSet::new(), found: Vec::new() };
+        self.follow(self.blocks.len(), path, &mut way);
+        way.found
     }
 
-    /// [`Self::paths`] for code in the first `depth` blocks, with the glob imports of the blocks or without them.
-    fn paths_within(&self, depth: usize, path: &[String], aliases: bool, globs: bool) -> Vec<Vec<String>> {
-        let mut way = Way { aliases, globs, active: Vec::new(), done: HashSet::new(), found: Vec::new() };
-        self.follow(depth, path, &mut way);
-        way.found
+    /// Adds `block` to the blocks around the code. Its glob imports get the paths that they stand for in the module, which the
+    /// other names of the block and everything around it lead to.
+    fn enter(&mut self, block: &Block) {
+        let mut scope = Scope::of(block);
+        let globs = std::mem::take(&mut scope.globs);
+        let mut links = Vec::new();
+        self.blocks.push(scope);
+        if let Some(scope) = self.blocks.last_mut() {
+            links.append(&mut scope.links);
+        }
     }
 
     /// Adds the [`Self::paths`] of `path` to `way`, for code in the first `depth` blocks.
