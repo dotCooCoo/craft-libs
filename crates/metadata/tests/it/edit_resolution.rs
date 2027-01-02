@@ -229,6 +229,82 @@ fn a_value_shared_by_both_axes_is_split_for_different_values() {
     }
 }
 
+/// Resolution values can share bytes with another tag, with each other or with the block's own
+/// structure. Those bytes stay, and the resolution goes into a new IFD0 or is removed.
+#[test]
+fn a_resolution_value_that_shares_bytes_is_not_rewritten() {
+    const WHITE_POINT: u16 = 318;
+    // Where the value offsets of the first and the second entry are.
+    const FIRST: usize = 18;
+    const SECOND: usize = 30;
+    for e in [&LE, &BE] {
+        // The eight bytes from the middle of WhitePoint read as 300/1.
+        let white = [e.rational(7, 300), e.rational(1, 9)].concat();
+        let white_entry = || E(WHITE_POINT, RATIONAL, 2, white.clone());
+        let base = e.build(&[e.x(300, 1), e.y(2, 1), e.unit(2), white_entry()]);
+        assert_eq!(base[82..90], e.rational(300, 1), "the middle of WhitePoint");
+        let cases: [(&str, &[(usize, u32)]); 6] = [
+            ("XResolution in WhitePoint", &[(FIRST, 82)]),
+            ("YResolution in WhitePoint", &[(SECOND, 82)]),
+            ("both in WhitePoint", &[(FIRST, 82), (SECOND, 82)]),
+            ("YResolution in the middle of XResolution", &[(SECOND, 66)]),
+            ("XResolution in the header", &[(FIRST, 0)]),
+            ("XResolution in the table of IFD0", &[(FIRST, 10)]),
+        ];
+        for (name, offsets) in cases {
+            let mut src = base.clone();
+            for &(at, offset) in offsets {
+                src[at..at + 4].copy_from_slice(&e.u32(offset));
+            }
+            for (x, y) in [(240, 240), (240, 120)] {
+                let ppi = (x as f32, y as f32);
+                let want = [(X, e.rational(x, 1)), (Y, e.rational(y, 1)), (UNIT, e.short(2)), (WHITE_POINT, white.clone())];
+                for rewrite in [exif_with_resolution, exif_with_resolution_adding_missing] {
+                    let out = rewrite(&src, ppi);
+                    assert_eq!(out[..4], src[..4], "{name}, {ppi:?}");
+                    assert_eq!(ifd0_values(e, &out), want, "{name}, {ppi:?}");
+                }
+                let out = export_exif_in_place(&src, Some(ppi));
+                assert_eq!((out.len(), &out[..8]), (src.len(), &src[..8]), "{name}, {ppi:?}");
+                assert_eq!(ifd0_values(e, &out), want[2..], "{name}, {ppi:?}");
+            }
+        }
+        // XResolution shares its bytes and keeps its value, so YResolution changes in place.
+        let mut src = base.clone();
+        src[FIRST..FIRST + 4].copy_from_slice(&e.u32(82));
+        let want = [(X, e.rational(300, 1)), (Y, e.rational(120, 1)), (UNIT, e.short(2)), (WHITE_POINT, white.clone())];
+        for out in [exif_with_resolution(&src, (300.0, 120.0)), export_exif_in_place(&src, Some((300.0, 120.0)))] {
+            assert_eq!(out.len(), src.len());
+            assert_eq!(ifd0_values(e, &out), want);
+        }
+        // YResolution alone has no resolution to complete, so it is removed.
+        let mut src = e.build(&[e.y(300, 1), e.unit(2), white_entry()]);
+        src[FIRST..FIRST + 4].copy_from_slice(&e.u32(62));
+        let out = exif_with_resolution(&src, (240.0, 240.0));
+        assert_eq!((out.len(), ifd0_values(e, &out)), (src.len(), vec![(UNIT, e.short(2)), (WHITE_POINT, white.clone())]));
+    }
+}
+
+/// FocalPlaneXResolution in the Exif IFD can point to the value of XResolution.
+#[test]
+fn a_resolution_value_that_the_exif_ifd_uses_is_not_rewritten() {
+    for e in [&LE, &BE] {
+        let entries = |sub: u32| [e.x(300, 1), e.y(300, 1), e.unit(2), E(0x8769, LONG, 1, e.u32(sub).to_vec())];
+        let sub = e.build(&entries(0)).len() as u32;
+        let mut src = e.build(&entries(sub));
+        let value = 62..70;
+        src.extend_from_slice(&e.u16(1));
+        src.extend_from_slice(&[e.u16(0xA20E), e.u16(RATIONAL)].concat());
+        src.extend_from_slice(&[e.u32(1), e.u32(value.start as u32), e.u32(0)].concat());
+        assert_eq!(src[value.clone()], e.rational(300, 1), "the value of XResolution");
+        let ppi = (240.0, 240.0);
+        let out = exif_with_resolution(&src, ppi);
+        assert_eq!((exif_resolution(&out), &out[value.clone()]), (Some(ppi), &src[value.clone()]));
+        let out = export_exif_in_place(&src, Some(ppi));
+        assert_eq!((out.len(), exif_resolution(&out), &out[value.clone()]), (src.len(), None, &src[value]));
+    }
+}
+
 #[test]
 fn a_malformed_duplicate_does_not_force_a_resolution_split() {
     for e in [&LE, &BE] {

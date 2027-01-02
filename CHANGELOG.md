@@ -1644,6 +1644,8 @@ Each is off, or as before, unless the app sets it.
   uses it for EXIF that has no room in its segment for the added tags.
 - EXIF whose XResolution and YResolution point to one shared value gets a new IFD0 when the two axes differ. Both tags
   read as the vertical value.
+- A resolution value whose bytes also belong to another tag is not rewritten. The EXIF gets a new IFD0, or loses both
+  resolution tags where it must not get longer. The other tag changed with the resolution.
 - Resolution tags added to a BigTIFF structure hold their values. They held offsets, which read as another resolution.
 - A resolution below 1/1000 pixel per inch is written as a positive number in EXIF and XMP. It could become 0.
 - `fidelity_warnings` checks the size of a JPEG's EXIF and XMP with the resolution that is written into them. EXIF that

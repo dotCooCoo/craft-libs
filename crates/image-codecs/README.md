@@ -311,10 +311,15 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   RATIONAL values in place, ResolutionUnit set to 2, an entry that can't be rewritten removed
   from IFD0 without moving any other data. EXIF with a readable XResolution and no readable
   YResolution gets both tags and the unit in a new IFD0 at its end. If a JPEG segment has no room
-  for that, XResolution is rewritten in place for equal axes and removed for different ones; a CMYK
-  JPEG, which has no JFIF density, then leaves EXIF with different axes out, with a warning.
-  `export_exif` also removes the link to IFD1 (the thumbnail's) and blanks the thumbnail, while
-  `exif_with_resolution` leaves IFD1 as it is.
+  for that, XResolution is rewritten in place for equal axes and removed for different ones. A
+  resolution value whose bytes also belong to another tag is never rewritten: the tags get a new
+  IFD0 too, or are removed if there is no room. A CMYK JPEG, which has no JFIF density, leaves the
+  EXIF out, with a warning, when it can't hold the resolution.
+  `export_exif` also removes the link to IFD1 (the thumbnail's), while `exif_with_resolution`
+  leaves IFD1 as it is. `export_exif` sets the bytes of a JPEG thumbnail to zero, but don't rely on
+  it to erase the thumbnail: the bytes stay in BigTIFF, when the thumbnail's offset or length is
+  malformed, and when its range covers other metadata or the check for that reaches its limit of
+  1 048 576 entries. An uncompressed thumbnail always keeps its bytes.
 * **Resolution without decoding** (module `resolution_probe`): `file_resolution(bytes)` reads
   pixels per inch from the metadata of a JPEG, PNG, WebP, BMP, TIFF or BigTIFF without decoding
   pixels, so you can place a picture at its physical size. JPEG uses the same sources as `decode`.
