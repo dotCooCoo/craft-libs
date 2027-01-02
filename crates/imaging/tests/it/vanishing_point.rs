@@ -551,8 +551,8 @@ fn a_tool_set_during_a_momentary_zoom_drag_removes_its_marquee() {
     assert!(!has_marquee(&fixture.frame_shapes(), rect), "the ended drag draws no marquee while its key is held");
 }
 
-/// Escape in a number field of the bar gives the workspace the number from before the edit. So does deleting the text as the
-/// field loses the focus.
+/// Escape during a drag on a number field of the bar gives the workspace the number from before the edit. So does deleting
+/// the text as the field loses the focus. Escape in typed text closes the workspace, as in any dialog.
 #[trial]
 fn a_canceled_number_of_the_bar_comes_back_in_the_workspace() {
     for (tool, name, pointer, start, typed, kept) in [
@@ -560,8 +560,8 @@ fn a_canceled_number_of_the_bar_comes_back_in_the_workspace() {
         (VanishingTool::EditPlane, "Width", "/pasteWidth", 0.5, "75", 0.75),
         (VanishingTool::Stamp, "Diameter", "/stamp/diameter", 64.0, "80", 80.0),
     ] {
-        for ending in [vec![Key::Escape], vec![Key::Backspace, Key::Tab]] {
-            let case = format!("{name}, ended with {ending:?}");
+        for is_drag in [true, false] {
+            let case = format!("{name}, a drag: {is_drag}");
             let layer = Layer { scene: Flat { verdicts: Vec::new() }, renders: Arc::default(), clip: true };
             let (mut fixture, app) = open_hosted(tool, VanishingPointSession::default(), layer, LIMITS, false);
             let fields = [
@@ -579,11 +579,19 @@ fn a_canceled_number_of_the_bar_comes_back_in_the_workspace() {
             };
             assert_eq!(now(), Some(start), "{case}: the start");
             let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some(name));
-            fixture.click(&field.expect("the number field")).settle();
-            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
-            assert_eq!(now(), Some(kept), "{case}: the typed number applies");
-            fixture.key(Key::A, Modifiers::COMMAND);
-            fixture.frame(ending.iter().map(|&key| key_press(key, Modifiers::NONE)).collect()).settle();
+            let field = field.expect("the number field");
+            if is_drag {
+                let (from, by) = (field.center(), Vec2::new(20.0, 0.0));
+                fixture.drag_hold_at(from, by);
+                assert_ne!(now(), Some(start), "{case}: the dragged number applies");
+                fixture.key(Key::Escape, Modifiers::NONE).release_at(from + by).settle();
+            } else {
+                fixture.click(&field).settle();
+                fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+                assert_eq!(now(), Some(kept), "{case}: the typed number applies");
+                fixture.key(Key::A, Modifiers::COMMAND);
+                fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+            }
             assert_eq!(now(), Some(start), "{case}");
         }
     }

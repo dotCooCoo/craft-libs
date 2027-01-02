@@ -73,31 +73,67 @@ fn two_controls_that_report_in_the_same_pass_both_change_the_stroke() {
     assert_eq!(fields, [StrokeField::Cap, StrokeField::MiterLimit], "one pass reports both, in the order of the rows");
 }
 
+/// How the edit of a dash field ends in the pass of a pick.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    /// Escape cancels a drag on the field.
+    Drag,
+    /// The key goes to the field with a typed number: the focus returns to it after the click.
+    Typing(Key),
+    /// The text is already deleted, and the click takes the focus from the field.
+    Empty,
+}
+
 /// A line style picked in the pass in which a dash, a gap or the dash offset is canceled or deleted stays as it is picked:
 /// the field does not put its own number into the new pattern.
 #[trial]
 fn a_line_style_picked_while_a_dash_field_is_canceled_keeps_its_pattern() {
     let start = StrokeStyle { dashes: vec![4.0, 2.0], dash_offset: 1.0, ..StrokeStyle::default() };
-    // The check of a dashed stroke makes it solid.
-    for (pick, left) in [("Dotted", LineStyle::Dotted), ("Dashed line", LineStyle::Solid)] {
-        for label in ["Dash 1", "Gap 1", "Dash offset"] {
-            for end in [Key::Escape, Key::Backspace] {
-                let case = format!("{pick}, {end:?} in {label}");
-                let style = Rc::new(RefCell::new(start.clone()));
-                let shown = Rc::clone(&style);
-                let mut fixture = Fixture::new(move |ui| {
-                    let mut style = shown.borrow_mut();
-                    let _ = StrokeEditor::new("Stroke", Bind::bound(&mut *style)).sections(StrokeSections::PANEL | StrokeSections::PRESETS).show(ui);
-                });
-                fixture.room(vec2(400.0, 800.0)).settle();
-                let field = fixture.by_label(label).unwrap_or_else(|| panic!("the editor shows {label}"));
+    let fields = ["Dash 1", "Gap 1", "Dash offset"];
+    // The click on a preset moves the focus to the list, which ends typing with a commit. So Escape ends a drag there. A
+    // gap that is left empty ends the pattern and is no cancel. The check of a dashed stroke makes it solid.
+    for (pick, left, end, labels) in [
+        ("Dotted", LineStyle::Dotted, End::Drag, &fields[..]),
+        ("Dotted", LineStyle::Dotted, End::Empty, &["Dash 1", "Dash offset"][..]),
+        ("Dashed line", LineStyle::Solid, End::Drag, &fields[..]),
+        ("Dashed line", LineStyle::Solid, End::Typing(Key::Escape), &fields[..]),
+        ("Dashed line", LineStyle::Solid, End::Typing(Key::Backspace), &fields[..]),
+    ] {
+        for label in labels {
+            let case = format!("{pick}, {end:?} in {label}");
+            let style = Rc::new(RefCell::new(start.clone()));
+            let shown = Rc::clone(&style);
+            let mut fixture = Fixture::new(move |ui| {
+                let mut style = shown.borrow_mut();
+                let _ = StrokeEditor::new("Stroke", Bind::bound(&mut *style)).sections(StrokeSections::PANEL | StrokeSections::PRESETS).show(ui);
+            });
+            fixture.room(vec2(400.0, 800.0)).settle();
+            let field = fixture.by_label(label).unwrap_or_else(|| panic!("the editor shows {label}"));
+            let (from, by) = (field.center(), vec2(20.0, 0.0));
+            if matches!(end, End::Drag) {
+                fixture.drag_hold_at(from, by);
+            } else {
                 fixture.click(&field);
                 fixture.key(Key::A, Modifiers::COMMAND).type_text("9").settle();
-                assert_ne!(*style.borrow(), start, "{case}: the typed number applies");
-                let pick = fixture.by_label(pick).unwrap_or_else(|| panic!("the editor shows {pick}"));
-                fixture.frame(vec![access_request_on(AccessActionKind::Click, &pick), key_press(end, Modifiers::NONE)]).settle();
-                assert_eq!(*style.borrow(), start.with_line_style(left), "{case}");
             }
+            assert_ne!(*style.borrow(), start, "{case}: the number of the edit applies");
+
+            let pick = fixture.by_label(pick).unwrap_or_else(|| panic!("the editor shows {pick}"));
+            let click = access_request_on(AccessActionKind::Click, &pick);
+            match end {
+                End::Drag => fixture.frame(vec![click, key_press(Key::Escape, Modifiers::NONE)]).release_at(from + by),
+                End::Typing(key) => {
+                    let focus = access_request_on(AccessActionKind::Focus, &field);
+                    fixture.frame(vec![click, focus, key_press(key, Modifiers::NONE)])
+                }
+                End::Empty => {
+                    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+                    assert_eq!(*style.borrow(), start, "{case}: the empty field keeps the number from before the typing");
+                    fixture.frame(vec![click])
+                }
+            };
+            fixture.settle();
+            assert_eq!(*style.borrow(), start.with_line_style(left), "{case}");
         }
     }
 }

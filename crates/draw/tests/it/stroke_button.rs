@@ -2,7 +2,7 @@
 //! change of width. Its number fields over two strokes: an empty field gives each stroke its own style back.
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_draw::ui::stroke::{LineCap, LineStyle, StrokeButton, StrokeSections, StrokeStyle};
+use craft_draw::ui::stroke::{LineCap, LineStyle, StrokeAlign, StrokeButton, StrokeSections, StrokeStyle};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
@@ -82,16 +82,16 @@ struct Pair {
     open: bool,
 }
 
-/// A button over two strokes, its popover open. The value is mixed while the strokes differ. The host writes each value
-/// of an edit to both strokes, and gives each stroke its own style back when the edit is canceled.
-fn opened_pair(styles: [StrokeStyle; 2]) -> (Fixture, Rc<RefCell<Pair>>) {
+/// A button over two strokes, its popover open with `sections`. The value is mixed while the strokes differ. The host
+/// writes each value of an edit to both strokes, and gives each stroke its own style back when the edit is canceled.
+fn opened_pair(styles: [StrokeStyle; 2], sections: StrokeSections) -> (Fixture, Rc<RefCell<Pair>>) {
     let pair = Rc::new(RefCell::new(Pair { starts: styles.clone(), styles, sets: Vec::new(), open: false }));
     let shown = Rc::clone(&pair);
     let mut fixture = Fixture::new(move |ui| {
         let mut pair = shown.borrow_mut();
         let Pair { styles, starts, sets, open } = &mut *pair;
         let value = if styles[0] == styles[1] { Mixed::Same(styles[0].clone()) } else { Mixed::Mixed };
-        let out = StrokeButton::new("Stroke Options", Bind::given(value), Bind::bound(open)).show(ui);
+        let out = StrokeButton::new("Stroke Options", Bind::given(value), Bind::bound(open)).sections(sections).show(ui);
         for event in &out.events {
             if let EditEvent::Set { after, .. } = event {
                 sets.push(after.clone());
@@ -113,22 +113,47 @@ fn opened_pair(styles: [StrokeStyle; 2]) -> (Fixture, Rc<RefCell<Pair>>) {
     (fixture, pair)
 }
 
-/// Over strokes that differ, a line style that is set in the pass in which a number is canceled or deleted stays. It sets
+/// Over strokes that differ, a line style that is set in the pass in which Escape cancels a drag on a number stays. It sets
 /// the whole style of both strokes, without the number, in one step.
 #[trial]
 fn a_line_style_set_while_a_number_over_mixed_strokes_is_canceled_stays() {
     let style = |miter_limit: f32| StrokeStyle { miter_limit, ..StrokeStyle::default() };
+    let (mut fixture, pair) = opened_pair([style(3.0), style(8.0)], StrokeSections::POPOVER);
+    let miter = fixture.by_label("Miter limit").expect("the editor shows the miter limit");
+    // The click on a preset moves the focus to the list, which ends typing with a commit. A held drag goes on until Escape.
+    let (from, by) = (miter.center(), vec2(-40.0, 0.0));
+    fixture.drag_hold_at(from, by);
+    let dragged = pair.borrow().styles[0].miter_limit;
+    assert!(![3.0, 8.0, StrokeStyle::default().miter_limit].contains(&dragged), "the drag sets a number of its own: {dragged}");
+    assert_eq!(pair.borrow().styles, [style(dragged), style(dragged)], "both strokes take the dragged number");
+    let preset = fixture.by_label("Dashed").expect("the editor shows the presets");
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &preset), key_press(Key::Escape, Modifiers::NONE)]);
+    fixture.release_at(from + by).settle();
+    let dashed = StrokeStyle::default().with_line_style(LineStyle::Dashed);
+    assert_eq!(pair.borrow().styles, [dashed.clone(), dashed.clone()]);
+    assert_eq!(pair.borrow().sets, [dashed], "the pick is one step");
+}
+
+/// Over strokes that differ, an alignment that is set in the pass in which a typed number is canceled or deleted stays. It
+/// sets the whole style of both strokes, without the number, in one step.
+#[trial]
+fn an_alignment_set_while_a_typed_number_over_mixed_strokes_is_canceled_stays() {
+    let style = |miter_limit: f32| StrokeStyle { miter_limit, ..StrokeStyle::default() };
     for end in [Key::Escape, Key::Backspace] {
-        let (mut fixture, pair) = opened_pair([style(3.0), style(8.0)]);
+        // With icons each alignment is a button of its own.
+        let (mut fixture, pair) = opened_pair([style(3.0), style(8.0)], StrokeSections::POPOVER | StrokeSections::ICONS);
         let miter = fixture.by_label("Miter limit").expect("the editor shows the miter limit");
         fixture.click(&miter);
         fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
         assert_eq!(pair.borrow().styles, [style(7.0), style(7.0)], "{end:?}: both strokes take the typed number");
-        let preset = fixture.by_label("Dashed").expect("the editor shows the presets");
-        fixture.frame(vec![access_request_on(AccessActionKind::Click, &preset), key_press(end, Modifiers::NONE)]).settle();
-        let dashed = StrokeStyle::default().with_line_style(LineStyle::Dashed);
-        assert_eq!(pair.borrow().styles, [dashed.clone(), dashed.clone()], "{end:?}");
-        assert_eq!(pair.borrow().sets, [dashed], "{end:?}: the pick is one step");
+        let inside = fixture.by_label("Inside").expect("the Inside alignment");
+        // The click moves the focus to the alignment. The focus returns in the same frame, so the key reaches the number.
+        let pick = access_request_on(AccessActionKind::Click, &inside);
+        let focus = access_request_on(AccessActionKind::Focus, &miter);
+        fixture.frame(vec![pick, focus, key_press(end, Modifiers::NONE)]).settle();
+        let aligned = StrokeStyle { align: StrokeAlign::Inside, ..StrokeStyle::default() };
+        assert_eq!(pair.borrow().styles, [aligned.clone(), aligned.clone()], "{end:?}");
+        assert_eq!(pair.borrow().sets, [aligned], "{end:?}: the pick is one step");
     }
 }
 
@@ -140,7 +165,7 @@ fn an_empty_number_field_gives_each_stroke_its_own_style_back() {
     for limits in [[3.0, 8.0], [3.0, 3.0]] {
         let starts = limits.map(style);
         for end in [Key::Enter, Key::Escape] {
-            let (mut fixture, pair) = opened_pair(starts.clone());
+            let (mut fixture, pair) = opened_pair(starts.clone(), StrokeSections::POPOVER);
             let miter = fixture.by_label("Miter limit").expect("the editor shows the miter limit");
             fixture.click(&miter);
             for round in 1..=2 {
