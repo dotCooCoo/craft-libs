@@ -229,6 +229,47 @@ mod by_bucket {
     use super::right::*;
     impl bucket::Corner { pub fn past_a_private_module() {} }
 }
+mod by_own_crate {
+    use ::craft_behavior::Corner;
+    impl Corner { pub fn by_own_crate_name() {} }
+}
+mod by_root_alias {
+    use crate as root;
+    impl root::Corner { pub fn by_root_alias() {} }
+}
+mod by_crate_alias {
+    use craft_behavior as whole;
+    impl whole::Corner { pub fn by_crate_alias() {} }
+}
+mod upper {
+    mod lower {
+        use super::super as top;
+        impl top::Corner { pub fn by_parent_alias() {} }
+    }
+}
+mod by_self_alias {
+    use super::base::{self as shapes};
+    impl shapes::Corner { pub fn by_self_alias() {} }
+}
+mod named_beside_a_call {
+    use super::base::*;
+    use super::base::Corner;
+    observe!(Corner);
+    impl Corner { pub fn named_beside_a_call() {} }
+}
+mod glob_beside_a_path {
+    use super::base::*;
+    observe!(super::base::Corner, Corner::show());
+    impl Corner { pub fn glob_beside_a_path() {} }
+}
+pub mod outside {
+    pub mod serde {
+        /// A local type.
+        pub struct Local;
+    }
+    pub use ::serde::Local as Foreign;
+    pub use ::craft_behavior::twin::Corner as OtherTwin;
+}
 pub mod twin {
     /// A twin.
     pub struct Corner;
@@ -241,7 +282,11 @@ pub mod unseen {
     pub mod file {
         include!("rows.rs");
         impl Row { pub fn of_an_included_file() {} }
+        impl rows::Row { pub fn of_an_included_module() {} }
     }
+    modules!(made);
+    impl made::Corner { pub fn of_a_generated_module() {} }
+    impl made::below::Corner { pub fn below_a_generated_module() {} }
 }
 mod generated {
     shape!(Edge);
@@ -256,6 +301,10 @@ pub mod internal {
     pub struct Helper;
 }
 impl internal::Helper { pub fn of_a_hidden_module() {} }
+mod below_hidden {
+    use super::internal::*;
+    impl nested::Helper { pub fn below_a_hidden_module() {} }
+}
 mod nothing_public {
     impl Nowhere { fn not_public() {} }
 }
@@ -283,8 +332,18 @@ fn a_type_is_listed_with_its_impls_of_other_modules_unless_it_is_marked_hidden()
         "  - `pub fn past_a_private_type()`.",
         "  - `pub fn by_reexported_module()`.",
         "  - `pub fn past_a_private_module()`.",
+        "  - `pub fn by_own_crate_name()`.",
+        "  - `pub fn by_root_alias()`.",
+        "  - `pub fn by_crate_alias()`.",
+        "  - `pub fn by_parent_alias()`.",
+        "  - `pub fn by_self_alias()`.",
+        "  - `pub fn named_beside_a_call()`.",
+        "  - `pub fn glob_beside_a_path()`.",
         "- `craft_behavior::Edge`: `pub struct Edge`. An edge.",
         "  - `pub fn beside_it()`.",
+        "- `craft_behavior::outside::Foreign`: re-export of `serde::Local` (outside these crates).",
+        "- `craft_behavior::outside::OtherTwin`: re-export of `craft_behavior::twin::Corner`.",
+        "- `craft_behavior::outside::serde::Local`: `pub struct Local`. A local type.",
         "- `craft_behavior::twin::Corner`: `pub struct Corner`. A twin.",
         "  - `pub fn of_the_twin()`.",
     ];
@@ -298,8 +357,18 @@ fn a_source_that_cannot_be_used_is_named_and_no_page_is_written() {
     // Two modules that import each other do not keep the search for the type going.
     let circle = b"pub mod turn { pub use super::*; }\nuse turn::*;\nimpl Gone { pub fn two() {} }\n";
     let imported = b"use other_crate::Gone;\nregister!(Gone);\nimpl Gone { pub fn two() {} }\n";
-    let cases: [(&str, &str, Option<&[u8]>, &str); 7] = [
+    let called_path = b"use other_crate::*;\nregister!(other_crate::Gone);\nimpl Gone { pub fn two() {} }\n";
+    let in_a_type = b"pub struct Two;\nregister!(Two);\nimpl Two::Gone { pub fn two() {} }\n";
+    let beside_a_call = b"pub mod base { pub struct Two; }\nuse base::*;\nobserve!(Two);\nimpl Two { pub fn two() {} }\n";
+    let beside_a_file = b"pub mod base { pub struct Two; }\nuse base::*;\ninclude!(\"rows.rs\");\nimpl Two { pub fn two() {} }\n";
+    let module_beside_a_call = b"mod up { pub mod base { pub struct Two; } }\nuse up::*;\nobserve!(base);\nimpl base::Two { pub fn two() {} }\n";
+    let cases: [(&str, &str, Option<&[u8]>, &str); _] = [
         ("a method of an imported type that is not found", module, Some(imported), "the type Gone"),
+        ("a method of a type that a macro call names by its path", module, Some(called_path), "the type Gone"),
+        ("a method of a type that is looked up in another type", module, Some(in_a_type), "the type Two::Gone"),
+        ("a method of a type of a glob or of a macro call", module, Some(beside_a_call), "may be craft_behavior::more::base::Two or"),
+        ("a method of a type of a glob or of an included file", module, Some(beside_a_file), "may be craft_behavior::more::base::Two or"),
+        ("a method in a module of a glob or of a macro call", module, Some(module_beside_a_call), "may be craft_behavior::more::up::base or"),
         ("a method of a type that is not found", module, Some(b"impl Gone { pub fn two() {} }"), "the type Gone"),
         ("a method of a type that is not found in a circle of imports", module, Some(circle), "the type Gone"),
         ("a module that does not parse", module, Some(b"pub fn two( {}"), "more.rs"),
