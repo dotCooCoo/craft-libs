@@ -288,7 +288,11 @@ fn arrows_that_cancel_out_in_one_frame_move_no_pin() {
 fn keys_in_the_frame_of_a_pin_press_or_release_keep_what_the_pointer_did() {
     let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
     let pins = vec![pin(100.0, 100.0), pin(200.0, 100.0), pin(300.0, 100.0)];
-    for key in [egui::Key::ArrowRight, egui::Key::Delete] {
+    for (key, mods, selected) in [
+        (egui::Key::ArrowRight, Modifiers::NONE, vec![0]),
+        (egui::Key::Delete, Modifiers::NONE, vec![0]),
+        (egui::Key::A, Modifiers::COMMAND, vec![0, 1]),
+    ] {
         let mut h = harness(pins.clone(), Vec::new());
         let (first, second) = (h.at(100.0, 100.0), h.at(200.0, 100.0));
         h.fixture.click_at(second).settle();
@@ -296,11 +300,12 @@ fn keys_in_the_frame_of_a_pin_press_or_release_keep_what_the_pointer_did() {
         h.state.borrow_mut().seen.clear();
         h.fixture.hold(Modifiers::ALT);
         h.fixture.frame(vec![pointer::moved(first)]);
-        h.fixture.frame(vec![pointer::press(first), press(key, Modifiers::NONE), release(key, Modifiers::NONE)]);
+        h.fixture.frame(vec![pointer::press(first), press(key, mods), release(key, mods)]);
         h.fixture.hold(Modifiers::NONE);
         h.fixture.frame(vec![pointer::release(first)]).settle();
         assert_eq!(h.seen(), [Seen::Set], "{key:?}");
         assert_eq!(h.state.borrow().session.pins(), &pins[1..], "{key:?}");
+        assert_eq!(h.state.borrow().session.selected(), selected, "{key:?}");
     }
 
     let mut h = harness(pins, Vec::new());
