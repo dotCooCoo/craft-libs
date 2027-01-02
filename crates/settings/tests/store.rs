@@ -400,29 +400,65 @@ fn repairing_more_bad_list_entries_does_not_redecode_unrelated_settings() {
     assert!(long <= short, "the unchanged payload was read {short} times for one bad entry and {long} times for 128");
 }
 
+/// Settings with lists of a fixed length that are merged entry by entry; one of them has no default.
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+struct Fixed {
+    level: u32,
+    themes: [Theme; 2],
+    pair: Option<[Theme; 2]>,
+}
+
+impl Default for Fixed {
+    fn default() -> Self {
+        Self { level: 0, themes: [Theme::Dark, Theme::Dark], pair: None }
+    }
+}
+
+impl crate::Settings for Fixed {
+    const APP_ID: &'static str = "fixedcraft";
+    const SCHEMA_VERSION: u32 = 1;
+
+    fn merge_rule(path: &[&str]) -> crate::MergeRule {
+        match path {
+            ["pair"] => <Listed as crate::Settings>::merge_rule(&["themes"]),
+            _ => <Listed as crate::Settings>::merge_rule(path),
+        }
+    }
+}
+
+#[test]
+fn repairing_a_fixed_length_list_keeps_its_readable_entries() {
+    use Theme::{Dark, Light};
+
+    // The outside edit, the value reset, and both lists after the save. This store changes only the level.
+    let cases = [
+        ("themes = [\"light\", \"plaid\", \"dark\"]", "themes", [Light, Dark], None),
+        ("themes = [\"plaid\", \"light\", \"dark\"]", "themes", [Light, Dark], None),
+        ("themes = [\"light\", \"plaid\", \"plaid\", \"dark\"]", "themes", [Light, Dark], None),
+        ("themes = [\"light\", \"plaid\"]", "themes", [Dark, Dark], None),
+        ("pair = [\"light\", \"plaid\", \"dark\"]", "pair", [Dark, Dark], Some([Light, Dark])),
+    ];
+    for (edit, reset, themes, pair) in cases {
+        let config = config_path(Path::new("/m"));
+        let files = Arc::new(MemoryFiles::new());
+        files.put_bytes(&config, "schema_version = 1\n");
+        let open = || SettingsStore::<Fixed>::open_with(OpenOptions::new(Location::Dir("/m".into())).probe(empty_probe()).files(files.clone()));
+        let (mut store, _) = open();
+        files.put_bytes(&config, format!("schema_version = 1\n{edit}\n"));
+        store.update(|p| p.level = 1);
+        store.flush().unwrap();
+
+        assert_eq!(sections(&store.take_reset_values()), [reset], "{edit}");
+        assert_eq!(store.get(), &Fixed { level: 1, themes, pair }, "{edit}");
+        let (reopened, report) = open();
+        assert!(report.section_errors.is_empty(), "{edit}: {report:?}");
+        assert_eq!(reopened.get(), store.get(), "{edit}");
+    }
+}
+
 #[test]
 fn repairing_a_fixed_length_list_falls_back_when_the_filtered_list_does_not_fit() {
-    #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
-    #[serde(default)]
-    struct Fixed {
-        themes: [Theme; 2],
-    }
-
-    impl Default for Fixed {
-        fn default() -> Self {
-            Self { themes: [Theme::Dark, Theme::Dark] }
-        }
-    }
-
-    impl crate::Settings for Fixed {
-        const APP_ID: &'static str = "fixedcraft";
-        const SCHEMA_VERSION: u32 = 1;
-
-        fn merge_rule(path: &[&str]) -> crate::MergeRule {
-            <Listed as crate::Settings>::merge_rule(path)
-        }
-    }
-
     let config = config_path(Path::new("/m"));
     let files = Arc::new(MemoryFiles::new());
     files.put_bytes(&config, "schema_version = 1\nthemes = [\"dark\", \"dark\"]\n");

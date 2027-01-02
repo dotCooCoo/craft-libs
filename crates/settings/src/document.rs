@@ -357,11 +357,21 @@ fn fitting_list<T: Settings>(defaults: &DocumentMut, recovered: &DocumentMut, do
         place(candidate.as_table_mut(), path, item);
         toml_edit::de::from_document::<T>(candidate).is_ok()
     };
+    // A list of a fixed length reads neither an empty list nor a run shorter than itself, so a run that does not fit is
+    // tried again with its entries repeated.
+    let filled = if fits_item(list_item(item, Vec::new())) { 0 } else { entries.len().min(LONGEST_ARRAY) };
+    let fits = |run: &[Value]| {
+        fits_item(list_item(item, run.to_vec()))
+            || (run.len() < filled && fits_item(list_item(item, run.iter().cycle().take(filled).cloned().collect())))
+    };
     let mut kept = Vec::new();
-    keep_fitting(&entries, &|entries| fits_item(list_item(item, entries.to_vec())), &mut kept);
+    keep_fitting(&entries, &fits, &mut kept);
     let kept = list_item(item, kept);
     fits_item(kept.clone()).then_some(kept)
 }
+
+/// The length of the longest array that serde reads.
+const LONGEST_ARRAY: usize = 32;
 
 /// Adds the entries that fit to `kept`, in order. A run that does not fit is tried again in halves, so a long list with
 /// few wrong entries takes few tries.

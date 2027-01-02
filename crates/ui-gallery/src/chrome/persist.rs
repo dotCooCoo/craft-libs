@@ -13,8 +13,6 @@ mod store {
     pub struct Persisted {
         store: SettingsStore<GallerySettings>,
         notes: Vec<String>,
-        /// How many of `notes`, from the first, were shown or held a close.
-        told: usize,
         save_error: Option<String>,
     }
 
@@ -27,7 +25,7 @@ mod store {
 
         /// `store`, which `report` describes.
         pub fn new(store: SettingsStore<GallerySettings>, report: &LoadReport) -> Self {
-            Persisted { store, notes: load_notes(report), told: 0, save_error: None }
+            Persisted { store, notes: load_notes(report), save_error: None }
         }
 
         /// The settings now.
@@ -46,10 +44,9 @@ mod store {
             self.note_save();
         }
 
-        /// Whether opening or saving the settings added a note since the last call. A failed save does not count.
-        pub(in crate::chrome) fn take_untold(&mut self) -> bool {
-            let told = std::mem::replace(&mut self.told, self.notes.len());
-            told < self.notes.len()
+        /// The notes that opening and saving the settings added, oldest first. A failed save is not among them.
+        pub(in crate::chrome) fn lasting_notes(&self) -> &[String] {
+            &self.notes
         }
 
         /// Notes what the last save did to the file besides writing it.
@@ -145,8 +142,8 @@ mod store {
         pub fn save(&mut self) {}
 
         /// The web has no notes about the settings.
-        pub(in crate::chrome) fn take_untold(&mut self) -> bool {
-            false
+        pub(in crate::chrome) fn lasting_notes(&self) -> &[String] {
+            &[]
         }
 
         /// Nothing is due on the web.
