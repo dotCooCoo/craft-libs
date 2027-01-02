@@ -118,7 +118,8 @@ pub struct TabStopsDialog {
     cleared: Vec<f32>,
     default_interval: f32,
     selected: Option<usize>,
-    edited: Option<usize>,
+    /// The rows whose position changed since the last [`TabStopsDialog::normalize`], the latest change last.
+    edited: Vec<usize>,
     unit: DocUnit,
     /// The row and position an in-place position edit began from, for Escape.
     draft: Option<(usize, f32)>,
@@ -156,7 +157,7 @@ impl TabStopsDialog {
             cleared: Vec::new(),
             default_interval,
             selected: None,
-            edited: None,
+            edited: Vec::new(),
             unit: DocUnit::default(),
             draft: None,
             to_edit: false,
@@ -194,23 +195,27 @@ impl TabStopsDialog {
         self.stops.push(TabStop { position, align: TabAlign::Left, leader: TabLeader::None });
         self.stops.sort_by(|a, b| a.position.total_cmp(&b.position));
         self.selected = self.stops.iter().position(|stop| (stop.position - position).abs() < SAME_POSITION);
-        self.edited = None;
+        self.edited.clear();
         self.to_edit = self.selected.is_some();
     }
 
     /// Position order after in-place edits, merging stops within [`SAME_POSITION`] (the edited
-    /// row wins), the selection kept on its stop. A cleared position that a stop ends on is no longer cleared.
+    /// row wins, and the one edited last among several), the selection kept on its stop. A cleared position that a stop ends
+    /// on is no longer cleared.
     pub fn normalize(&mut self) {
-        if let Some(edited) = self.edited.take() {
-            self.order_and_merge(edited);
+        let edited = std::mem::take(&mut self.edited);
+        if !edited.is_empty() {
+            self.order_and_merge(&edited);
         }
         let stops = &self.stops;
         self.cleared.retain(|gone| !stops.iter().any(|stop| (stop.position - gone).abs() < SAME_POSITION));
     }
 
-    /// Puts the stops in position order and merges those within [`SAME_POSITION`]; the row `edited` wins over a row that
-    /// it meets.
-    fn order_and_merge(&mut self, edited: usize) {
+    /// Puts the stops in position order and merges those within [`SAME_POSITION`]. A row of `edited` wins over a row that
+    /// it meets, and a later one of `edited` over an earlier one.
+    fn order_and_merge(&mut self, edited: &[usize]) {
+        // `None` for a row that was not edited is less than every place in the list.
+        let turn = |at: usize| edited.iter().position(|row| *row == at);
         let followed = self.selected.and_then(|at| self.stops.get(at)).copied();
         let mut kept: Vec<(usize, TabStop)> = Vec::with_capacity(self.stops.len());
         for (at, stop) in self.stops.iter().enumerate() {
