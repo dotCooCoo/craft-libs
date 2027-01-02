@@ -679,17 +679,23 @@ impl Calls<'_, '_> {
     }
 
     /// What the pattern `Some(_)`, `Ok(_)` or `Err(_)` with this path takes out of `held`. The path can name the `Option` or the
-    /// `Result` too, as in `Option::Some` or `std::result::Result::Ok`, unless that leads to another type that is known.
+    /// `Result` of the standard library too, as in `Option::Some` or `std::result::Result::Ok`. A type of the same name that the
+    /// file defines or imports is another one.
     fn payload(&self, path: &syn::Path, held: &Held) -> Option<Held> {
         let names = segments(path);
         let (variant, of) = names.split_last()?;
-        let (standard, inner) = match variant.as_str() {
-            "Some" => ("Option", held.item()),
-            "Ok" => ("Result", held.item()),
-            "Err" => ("Result", held.error()),
+        let (standard, module, inner) = match variant.as_str() {
+            "Some" => ("Option", "option", held.item()),
+            "Ok" => ("Result", "result", held.item()),
+            "Err" => ("Result", "result", held.error()),
             _ => return None,
         };
-        let is_standard = of.last().is_none_or(|name| name == standard && self.place.type_at(of).is_none());
+        let is_standard = match of.strip_prefix(&["::".to_owned()]).unwrap_or(of) {
+            [] => true,
+            [name] => name == standard && self.place.type_at(of).is_none(),
+            [krate, around, name] => matches!(krate.as_str(), "std" | "core") && around == module && name == standard,
+            _ => false,
+        };
         if is_standard { inner } else { None }
     }
 

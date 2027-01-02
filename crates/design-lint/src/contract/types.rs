@@ -298,7 +298,7 @@ pub(crate) fn variants_holding(item: &syn::ItemEnum, is_item: &dyn Fn(&[String])
     let held = |(at, field): (usize, &syn::Field)| {
         let mut names = Names { is_item, found: false };
         names.visit_type(&field.ty);
-        // A type that `shape` does not read, such as `dyn Iterator<Item = Row>`, counts as a list.
+        // A type that `shape` does not read, such as `dyn AsRef<Row>`, counts as a list.
         let held = || shape(&field.ty, is_item).unwrap_or_else(|| Held::each(Held::One));
         names.found.then(|| (field.ident.as_ref().map_or_else(|| at.to_string(), ToString::to_string), held()))
     };
@@ -322,6 +322,7 @@ fn shape(ty: &syn::Type, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
         syn::Type::Group(inner) => shape(&inner.elem, is_item),
         syn::Type::Slice(list) => shape(&list.elem, is_item).map(Held::each),
         syn::Type::Array(list) => shape(&list.elem, is_item).map(Held::each),
+        syn::Type::TraitObject(object) => shape(item_of(object)?, is_item).map(Held::each),
         syn::Type::Tuple(tuple) => {
             let parts: Vec<_> = tuple.elems.iter().map(|part| shape(part, is_item)).collect();
             parts.iter().any(Option::is_some).then_some(Held::Tuple(parts))
@@ -351,11 +352,61 @@ fn shape(ty: &syn::Type, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
     }
 }
 
-/// The [`shape`] of an associated type such as `<Vec<Row> as IntoIterator>::Item`. Only those of the iterator traits tell what
-/// they are; the type that another trait gives is not known.
+/// The lists, maps and iterators of the standard library, and those like them, whose items are their type arguments.
+const LISTS: &[&str] = &[
+    "Vec",
+    "VecDeque",
+    "LinkedList",
+    "BinaryHeap",
+    "HashSet",
+    "BTreeSet",
+    "IndexSet",
+    "HashMap",
+    "BTreeMap",
+    "IndexMap",
+    "Option",
+    "Result",
+    "IntoIter",
+    "Iter",
+    "IterMut",
+];
+
+/// Whether the items of an iterator over `ty` are the ones that its [`shape`] shows. Those of an adapter such as `Map` are not.
+fn shows_items(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Reference(inner) => shows_items(&inner.elem),
+        syn::Type::Paren(inner) => shows_items(&inner.elem),
+        syn::Type::Group(inner) => shows_items(&inner.elem),
+        syn::Type::Slice(_) | syn::Type::Array(_) | syn::Type::TraitObject(_) => true,
+        syn::Type::Path(ty) if ty.qself.is_none() => ty.path.segments.last().is_some_and(|last| match &last.arguments {
+            syn::PathArguments::AngleBracketed(arguments) if last.ident == "Box" => {
+                matches!(arguments.args.first(), Some(syn::GenericArgument::Type(inner)) if shows_items(inner))
+            }
+            _ => LISTS.iter().any(|list| last.ident == list),
+        }),
+        _ => false,
+    }
+}
+
+/// The type of `Item` in `dyn Iterator<Item = Row>`.
+fn item_of(object: &syn::TypeTraitObject) -> Option<&syn::Type> {
+    object.bounds.iter().find_map(|bound| {
+        let syn::TypeParamBound::Trait(bound) = bound else { return None };
+        let last = bound.path.segments.last().filter(|last| last.ident.to_string().ends_with("Iterator"))?;
+        let syn::PathArguments::AngleBracketed(arguments) = &last.arguments else { return None };
+        arguments.args.iter().find_map(|argument| match argument {
+            syn::GenericArgument::AssocType(item) if item.ident == "Item" => Some(&item.ty),
+            _ => None,
+        })
+    })
+}
+
+/// The [`shape`] of an associated type such as `<Vec<Row> as IntoIterator>::Item`. Only those of the iterator traits on a type
+/// that [`shows_items`] tell what they are; any other associated type is not known.
 fn projected(ty: &syn::TypePath, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
     let (of_trait, name) = last_two(&ty.path)?;
-    let item = || shape(&ty.qself.as_ref()?.ty, is_item)?.item();
+    let of = &*ty.qself.as_ref()?.ty;
+    let item = || if shows_items(of) { shape(of, is_item)?.item() } else { None };
     match (of_trait.as_str(), name.as_str()) {
         ("IntoIterator" | "Iterator", "Item") => item(),
         ("IntoIterator", "IntoIter") => item().map(Held::each),

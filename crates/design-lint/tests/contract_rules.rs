@@ -973,12 +973,14 @@ fn a_recursive_match_follows_each_part_of_a_field_on_its_own() {
 /// The first field of this `Some` is a number, which has a method of the same name.
 #[test]
 fn a_some_of_another_enum_named_option_gives_no_row() {
-    for (declared, reported) in [("", 1), ("enum Option<T> { Some(u32, T), Nothing }", 0)] {
+    for (declared, option, reported) in
+        [("", "Option", 1), ("enum Option<T> { Some(u32, T), Nothing }", "Option", 0), ("use crate::other;", "other::Option", 0)]
+    {
         let src = format!(
-            "{declared}\nenum Row {{ Leaf, Keyed(Box<Row>), Many(Option<Row>) }}\n\
-             impl Row {{ fn count_ones(&self) -> u32 {{ match self {{ Self::Many(Option::Some(code, ..)) => code.count_ones(), _ => 0 }} }} }}\n"
+            "{declared}\nenum Row {{ Leaf, Keyed(Box<Row>), Many({option}<Row>) }}\n\
+             impl Row {{ fn count_ones(&self) -> u32 {{ match self {{ Self::Many({option}::Some(code, ..)) => code.count_ones(), _ => 0 }} }} }}\n"
         );
-        assert_eq!(found_by("contract/recursive-match", &src, &scope(), false).len(), reported, "{declared}");
+        assert_eq!(found_by("contract/recursive-match", &src, &scope(), false).len(), reported, "{declared} {option}");
     }
 }
 
@@ -998,6 +1000,12 @@ fn a_field_holds_the_enum_through_an_associated_type_of_an_iterator_alone() {
         ("<Vec<Row> as IntoIterator>::Item", 1),
         ("Option<<Vec<Self> as IntoIterator>::IntoIter>", 1),
         ("<std::vec::IntoIter<Row> as std::iter::Iterator>::Item", 1),
+        ("<&[Row] as IntoIterator>::Item", 1),
+        ("<HashMap<u32, Row> as IntoIterator>::Item", 1),
+        ("<Box<dyn Iterator<Item = Row>> as Iterator>::Item", 1),
+        ("<Box<Vec<Row>> as IntoIterator>::Item", 1),
+        ("<Map<std::vec::IntoIter<Row>, fn(Row) -> u32> as Iterator>::Item", 0),
+        ("<Box<Map<std::vec::IntoIter<Row>, fn(Row) -> u32>> as Iterator>::Item", 0),
     ] {
         let src = format!(
             "enum Row {{ Leaf, Keyed(Box<Row>), Metadata({field}) }}\n\
