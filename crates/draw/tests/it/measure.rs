@@ -472,13 +472,17 @@ fn a_focused_end_keeps_its_focus_through_the_command_key() {
     ruler.fixture.fixture().frame((0..3).flat_map(|_| [press(key, mods), release(key, mods)]).collect()).settle();
     let last = (*ruler.line.borrow()).expect("a line");
     assert!(near(last.start, line.start) && near(last.end, after.end + step * 3.0), "every press moved the end: {after:?} -> {last:?}");
-    // Arrows that cancel out in one frame are no edit.
+    // Arrows that cancel out in one frame are no edit, also where a step on and back from 255.6 gives another number.
     assert!(ruler.count("set") > 0);
-    ruler.log.borrow_mut().clear();
-    let back = [key, egui::Key::ArrowLeft].into_iter();
-    ruler.fixture.fixture().frame(back.flat_map(|key| [press(key, mods), release(key, mods)]).collect()).settle();
-    assert_eq!(*ruler.line.borrow(), Some(last));
-    assert!(ruler.log.borrow().is_empty(), "{:?}", ruler.log.borrow());
+    for last in [last, RulerLine::new(last.start, Point::new(255.6, last.end.y))] {
+        *ruler.line.borrow_mut() = Some(last);
+        ruler.fixture.fixture().settle();
+        ruler.log.borrow_mut().clear();
+        let back = [key, egui::Key::ArrowLeft].into_iter();
+        ruler.fixture.fixture().frame(back.flat_map(|key| [press(key, mods), release(key, mods)]).collect()).settle();
+        assert_eq!(*ruler.line.borrow(), Some(last));
+        assert!(ruler.log.borrow().is_empty(), "{:?}", ruler.log.borrow());
+    }
 }
 
 #[trial]

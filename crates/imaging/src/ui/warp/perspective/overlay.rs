@@ -341,7 +341,10 @@ impl PerspectiveWarp<'_> {
                 }
             }
         }
-        if let Some(moved) = nudged.filter(|moved| moved.as_slice() != planes) {
+        // Steps that cancel out can leave a corner a rounding error away from where it was.
+        let apart = |after: &[Point; 4], before: &[Point; 4]| after.iter().zip(before).any(|(after, before)| after.distance(*before) > 1e-9);
+        let shifted = |(after, before): (&Plane, &Plane)| apart(&after.source, &before.source) || apart(&after.target, &before.target);
+        if let Some(moved) = nudged.filter(|moved| moved.iter().zip(planes).any(shifted)) {
             cx.set(moved);
         }
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));

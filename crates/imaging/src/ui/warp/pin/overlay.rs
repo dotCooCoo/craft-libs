@@ -412,7 +412,8 @@ impl PinWarp<'_> {
                 nudged.get_or_insert_with(|| pins.to_vec())[picked].at += toward / toward.hypot() * step;
             }
         }
-        if let Some(moved) = nudged.filter(|moved| moved.as_slice() != pins) {
+        // Steps that cancel out can leave the pin a rounding error away from where it was.
+        if let Some(moved) = nudged.filter(|moved| moved[picked].at.distance(pins[picked].at) > 1e-9) {
             cx.set(moved);
         }
         if cx.intents().take_edit() == Some(EditCommand::SelectAll) {

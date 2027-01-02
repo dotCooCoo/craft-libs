@@ -191,7 +191,8 @@ impl<'a> SymmetryHandles<'a> {
                 next = Self::with(&next, next.center + doc * (step / length), next.rotation);
             }
         }
-        if next != *shown {
+        // Steps that cancel out can leave the axes a rounding error away from where they were.
+        if next.center.distance(shown.center) > 1e-9 || (next.rotation - shown.rotation).abs() > 1e-9 {
             cx.set(next);
         }
     }

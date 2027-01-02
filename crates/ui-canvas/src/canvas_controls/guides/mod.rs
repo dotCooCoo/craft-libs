@@ -538,7 +538,8 @@ impl<'a> Guides<'a> {
                 _ => {}
             }
         }
-        if position != guide.position {
+        // Steps that cancel out can leave the guide a rounding error away from where it was.
+        if (position - guide.position).abs() > 1e-9 {
             cx.set(place::moved(guides, guide.key, position));
         }
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));

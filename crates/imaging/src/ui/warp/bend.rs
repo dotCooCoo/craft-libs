@@ -164,7 +164,8 @@ impl<'a> WarpBend<'a> {
                 next = Some((next.unwrap_or(bend) + step * along.signum()).clamp(-BEND_LIMIT, BEND_LIMIT));
             }
         }
-        if let Some(next) = next.filter(|next| !dragging && *next != bend) {
+        // Steps that cancel out can leave Bend a rounding error away from where it was.
+        if let Some(next) = next.filter(|next: &f64| !dragging && (*next - bend).abs() > 1e-9) {
             cx.set(next);
         }
     }
