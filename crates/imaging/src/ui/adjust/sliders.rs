@@ -577,10 +577,11 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         self.stored.as_ref().unwrap_or(&self.now).clone()
     }
 
-    /// The value a one-step edit names as the one before it: what earlier events of this pass left, so each of two steps
-    /// in one pass can be undone.
+    /// The value a part's one-step edit names as the one before it: what the finished edits of this pass left, so each of
+    /// two steps in one pass can be undone. The proposal of a running gesture is not such a value.
     fn before_set(&self) -> V {
-        self.events.landed().cloned().unwrap_or_else(|| self.before())
+        let finished = self.events.iter().rev().filter(|event| !matches!(event, EditEvent::Update { .. }));
+        finished.into_iter().find_map(EditEvent::landed).cloned().unwrap_or_else(|| self.before())
     }
 
     /// The value a gesture that runs on began with, for the editor's memory.
