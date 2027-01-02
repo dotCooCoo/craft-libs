@@ -412,7 +412,7 @@ impl PinWarp<'_> {
                 nudged.get_or_insert_with(|| pins.to_vec())[picked].at += toward / toward.hypot() * step;
             }
         }
-        if let Some(moved) = nudged {
+        if let Some(moved) = nudged.filter(|moved| moved.as_slice() != pins) {
             cx.set(moved);
         }
         if cx.intents().take_edit() == Some(EditCommand::SelectAll) {

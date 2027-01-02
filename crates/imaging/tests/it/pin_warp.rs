@@ -266,6 +266,21 @@ fn alt_held_over_a_pin_shows_the_not_allowed_cursor_its_press_deletes() {
     assert_eq!(cursor(&h), Some(Cursor::System(CursorIcon::Move)));
 }
 
+/// Arrows that bring the pins back to where the frame found them are no edit, and an arrow alone is one.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_move_no_pin() {
+    let mut h = harness(vec![pin(200.0, 150.0)], vec![0]);
+    let at = h.at(200.0, 150.0);
+    h.fixture.click_at(at).settle();
+    h.state.borrow_mut().seen.clear();
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let tap = |key| [press(key, Modifiers::NONE), release(key, Modifiers::NONE)];
+    h.fixture.frame([egui::Key::ArrowRight, egui::Key::ArrowLeft].into_iter().flat_map(tap).collect()).settle();
+    assert!(h.seen().is_empty(), "{:?}", h.seen());
+    h.fixture.frame(tap(egui::Key::ArrowRight).to_vec()).settle();
+    assert_eq!(h.seen(), [Seen::Set]);
+}
+
 #[trial]
 fn page_down_steps_to_the_next_pin_and_with_cmd_or_ctrl_leaves_it_to_the_canvas() {
     let mut h = panning_harness(vec![pin(150.0, 150.0), pin(250.0, 150.0)]);

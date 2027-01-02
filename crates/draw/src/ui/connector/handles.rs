@@ -318,7 +318,7 @@ impl ConnectorHandles<'_> {
                     stepped = Some((to, next));
                 }
             }
-            if let Some((to, next)) = stepped {
+            if let Some((to, next)) = stepped.filter(|(_, next)| next != item) {
                 self.event = Some(ConnectorEvent::Reattach { end: kind, to });
                 cx.set(next);
             }

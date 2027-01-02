@@ -834,7 +834,7 @@ impl Component for Rulers<'_> {
                 }
                 nudged = Some(at);
             }
-            if let Some(at) = nudged {
+            if let Some(at) = nudged.filter(|at| *at != zero) {
                 cx.set(at);
             }
         }

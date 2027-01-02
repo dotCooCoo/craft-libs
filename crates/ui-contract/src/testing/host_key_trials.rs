@@ -30,6 +30,24 @@ fn field() -> Id {
     named_id("host field")
 }
 
+/// A release that names only its typed key stays in the window that read the press, also where the key that typed it has
+/// another physical position. A letter pressed in the same frame goes to the popup.
+#[trial]
+fn a_release_of_a_typed_key_alone_stays_in_the_window_that_read_its_press() {
+    use crate::runtime::egui::input::{Arrived, HeldInput, RawInput};
+    let key = |key, physical_key, pressed| Event::Key { key, physical_key, pressed, repeat: false, modifiers: Modifiers::NONE };
+    let (release, letter) = (key(Key::Enter, None, false), key(Key::A, Some(Key::A), true));
+    let frames = Frames::new();
+    let mut input = RawInput { events: vec![release.clone(), letter.clone()], ..RawInput::default() };
+    let mut events = Arrived::take(&frames.ctx, &mut input, &[], None);
+    let down = vec![(craft_keymap::Key::F13, Some(craft_keymap::Key::Enter))];
+    let popup = ViewportId::from_hash_of("popup");
+    let mut held = HeldInput::default();
+    assert!(held.hand_over(popup, &mut events, down, craft_host::target::Os::Windows, Modifiers::NONE, false), "the letter leaves");
+    let events_of = |arrived: Vec<Arrived>| arrived.into_iter().map(|arrived| arrived.event).collect::<Vec<Event>>();
+    assert_eq!((events_of(events), events_of(held.take_handed(popup))), (vec![release], vec![letter]));
+}
+
 /// What the host's own UI saw in its passes.
 struct Host {
     text: String,

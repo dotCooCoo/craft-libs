@@ -324,8 +324,8 @@ impl Component for RulerOverlay<'_> {
                 nudged = Some(moved(now, part, at + by, false));
             }
         }
-        if nudged.is_some() {
-            cx.set(nudged);
+        if let Some(next) = nudged.filter(|next| *next != line) {
+            cx.set(Some(next));
         }
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));
         let backward = cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));

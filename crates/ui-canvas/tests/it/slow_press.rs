@@ -1,5 +1,6 @@
 //! A press held longer than the longest click: a slow, small drag moves what a click on a canvas control leaves alone,
-//! where the drag moves it by the pointer's travel; a control whose drag jumps to the pointer keeps the click.
+//! where the drag moves it by the pointer's travel; a control whose drag jumps to the pointer keeps the click. Arrows that
+//! cancel out in one frame edit none of these controls.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,8 +10,10 @@ use craft_behavior::geometry::CropBox;
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_ui::canvas::{Canvas, CropOverlay, RotateView, Rulers, SplitAt, SplitLayout, SplitViews};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::testing::focus::key_release;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 
 const BY: Vec2 = Vec2::new(2.0, 2.0);
 
@@ -94,6 +97,57 @@ fn a_slow_click_turns_no_compass_and_a_slow_double_click_resets_it() {
     only_a_drag_past_slop_changes(fixture.settle(), at, BY, vec2(0.0, 30.0), || *turn.borrow());
     fixture.advance(1.0).click_at(at).drag_slowly_at(at, BY).settle();
     assert_eq!(*turn.borrow(), 0.0, "a slow double click resets it");
+}
+
+/// A press and release of each of `keys`, for one frame.
+fn taps<const N: usize>(keys: [Key; N]) -> Vec<Event> {
+    keys.into_iter().flat_map(|key| [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)]).collect()
+}
+
+/// Arrows that bring the compass back to its angle in one frame are no edit, and an arrow alone is one.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_turn_no_compass() {
+    const RIM: Rect = Rect { min: pos2(100.0, 100.0), max: pos2(200.0, 200.0) };
+    let (turn, edits) = (Rc::new(RefCell::new(40.0)), Rc::new(Cell::new(0)));
+    let (shown, count) = (turn.clone(), edits.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Canvas::new("Document").show(ui, |ui, _| {
+            let out = RotateView::new("Rotation", Bind::bound(&mut *shown.borrow_mut()), false).show_at(ui, RIM);
+            count.set(count.get() + out.rotation.events.len());
+        });
+    });
+    fixture.settle().click_at(RIM.center() + vec2(40.0, 0.0)).settle();
+    edits.set(0);
+    fixture.frame(taps([Key::ArrowRight, Key::ArrowLeft])).settle();
+    assert_eq!((*turn.borrow(), edits.get()), (40.0, 0));
+    fixture.frame(taps([Key::ArrowRight])).settle();
+    assert_ne!(*turn.borrow(), 40.0);
+    assert_eq!(edits.get(), 1);
+}
+
+/// Arrows that bring the zero point back in one frame are no edit, and an arrow alone is one.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_move_no_zero_point() {
+    let (zero, edits) = (Rc::new(RefCell::new(Point::ZERO)), Rc::new(Cell::new(0)));
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown, count, seen) = (zero.clone(), edits.clone(), content.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut zero = shown.borrow_mut();
+        let strips = Rulers::new("Rulers", Bind::bound(&mut *zero));
+        let out = Canvas::new("Document").with_rulers(Some(strips)).show(ui, |_, _| {});
+        if let Some(rulers) = out.output.rulers {
+            seen.set(rulers.content_rect());
+            count.set(count.get() + rulers.zero.events.len());
+        }
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    fixture.click_at(content.get().min - Vec2::splat(4.0)).settle();
+    edits.set(0);
+    fixture.frame(taps([Key::ArrowRight, Key::ArrowLeft])).settle();
+    assert_eq!((*zero.borrow(), edits.get()), (Point::ZERO, 0));
+    fixture.frame(taps([Key::ArrowRight])).settle();
+    assert!(zero.borrow().x > 0.0);
+    assert_eq!(edits.get(), 1);
 }
 
 /// A slow click on a split view's divider beside its middle leaves the split as it is.

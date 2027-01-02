@@ -785,7 +785,8 @@ impl Strip<'_> {
         takes && !(self.canvas_arrow_runs)(&Chord::new(mods, key))
     }
 
-    /// A nudge with `mods` waits for an earlier nudge with other modifiers or a key that acts on the component.
+    /// A nudge with `mods` waits for an earlier nudge with other modifiers, a key that acts on the component or an
+    /// accessibility request that acts on its node (`Action::acts`).
     /// These keys include claimed chords, Escape, edit commands, Enter, Space, Delete, Backspace, Page Up, Page Down, Home and
     /// End.
     fn nudge_waits(&self, batch: &Batch, mods: Mods) -> bool {
@@ -797,6 +798,7 @@ impl Strip<'_> {
             || !batch.escapes.is_empty()
             || !batch.clips.is_empty()
             || batch.presses.iter().any(acts)
+            || batch.access.iter().any(|(request, _)| request.acts())
     }
 
     /// Whether `batch` has a key that can open a list with a search field from the focused control: Enter, Space, or Up or
@@ -861,9 +863,9 @@ impl Strip<'_> {
     /// input order.
     /// An Undo or Redo waits for input before it that may change what there is to undo (`history_moves`), and a second
     /// press of it for the first one's step (`repeats_step`). A canvas Space, another key, text without a press of its
-    /// own, a claimed chord, an Escape or a clipboard event waits for a nudge before it (`is_nudge`). A nudge waits for
-    /// the keys before it that a component reads apart from its nudges (`nudge_waits`), so a move, an undo and a move run
-    /// in that order.
+    /// own, a claimed chord, an Escape, a clipboard event or an AccessKit request that acts on its node (`Action::acts`)
+    /// waits for a nudge before it (`is_nudge`). A nudge waits for the keys and requests before it that a component reads
+    /// apart from its nudges (`nudge_waits`), so a move, an undo and a move run in that order.
     /// Text and a key that types text wait for a key before them that can open a list (`opens_list`,
     /// `text_follows_opening`), and for an edit before them that ends a composition (`edited_beside_marked`). A clipboard
     /// event and the press of a clipboard chord wait for an opening key and for a focus request too (`clip_waits`), except
@@ -943,6 +945,7 @@ impl Strip<'_> {
             }
             KeyEvent::Access(request) => {
                 (typed && (request.edits_text() || request.selects_text() || matches!(request.kind(), raw_input::ActionKind::Focus)))
+                    || (request.acts() && nudged())
                     || (request.edits_text()
                         && focus::record(ctx, viewport)
                             .focused
@@ -1652,7 +1655,7 @@ fn note_pressed(pressed: &mut Vec<(Key, Option<Key>)>, raw: &egui::Event, event:
 /// Where in `pressed` the press that the release `input` ends is: by its physical key when the release has one, else
 /// by its typed key (a web release can carry only that): a press held as that key that typed it, as one with no physical
 /// key is, then any press that typed it, then the press at its physical key.
-fn released_at(pressed: &[(Key, Option<Key>)], input: &KeyInput) -> Option<usize> {
+pub(crate) fn released_at(pressed: &[(Key, Option<Key>)], input: &KeyInput) -> Option<usize> {
     match (input.physical, input.typed) {
         (Some(physical), _) => pressed.iter().position(|(held, _)| *held == physical),
         (None, Some(typed)) => pressed

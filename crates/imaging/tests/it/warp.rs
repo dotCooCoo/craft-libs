@@ -231,9 +231,11 @@ fn warp_grid_applies_the_edge_rule_to_each_arrow_in_a_frame() {
 #[trial]
 fn the_edits_of_a_frame_give_its_mesh_under_a_rule_that_limits_one_arrow() {
     fn stops_at_edge(mesh: &WarpMesh, edit: &WarpEdit) -> WarpMesh {
-        let mut next = mesh.edited(edit);
-        next.points[0].x = next.points[0].x.min(RECT.x0 + NUDGE / 2.0);
-        next
+        let mut limited = *edit;
+        if let WarpEdit::Point { by, .. } = &mut limited {
+            by.x = by.x.min(RECT.x0 + NUDGE / 2.0 - mesh.points[0].x);
+        }
+        mesh.edited(&limited)
     }
     let before = WarpMesh::identity(RECT, 1, 1);
     let mut h = harness_with_rule(before.clone(), 0.0, false, None, false, Some(stops_at_edge));
@@ -257,6 +259,29 @@ fn the_edits_of_a_frame_give_its_mesh_under_a_rule_that_limits_one_arrow() {
     assert_eq!(steps, [doc_shift(NUDGE, 0.0), doc_shift(-NUDGE, 0.0)], "the second press changed nothing");
     let replayed = h.edits.borrow().iter().fold(before, |mesh, edit| stops_at_edge(&mesh, edit));
     assert_eq!(replayed, h.mesh());
+}
+
+/// An arrow in the frame of a drag's move changes nothing: the mesh is the dragged one, which the reported edits give.
+#[trial]
+fn an_arrow_during_a_drag_of_a_warp_point_changes_nothing() {
+    let before = WarpMesh::identity(RECT, 1, 1);
+    let mut h = harness(before.clone());
+    let start = h.screen(before.points[0]);
+    h.fixture.frame(vec![pointer::moved(start)]);
+    h.fixture.frame(vec![pointer::press(start)]);
+    h.fixture.frame(vec![pointer::moved(start + shift(20.0, 10.0))]);
+    assert_eq!(h.count(Seen::Begin), 1);
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let arrow = [press(Key::ArrowRight, Modifiers::NONE), release(Key::ArrowRight, Modifiers::NONE)];
+    h.edits.borrow_mut().clear();
+    h.fixture.frame(std::iter::once(pointer::moved(start + shift(30.0, 20.0))).chain(arrow).collect());
+
+    assert_eq!(h.mesh().points[0] - before.points[0], doc_shift(30.0, 20.0));
+    let replayed = h.edits.borrow().last().map(|edit| before.edited(edit));
+    assert_eq!(replayed, Some(h.mesh()), "{:?}", h.edits.borrow());
+    assert_eq!(h.count(Seen::Set), 0);
+    h.fixture.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(h.mesh(), before);
 }
 
 #[trial]
@@ -730,6 +755,37 @@ fn cylinder_handles_drag_their_values_and_keep_them_sound() {
     assert_eq!(h.count(Seen::Set), 2);
 }
 
+/// Arrows that bring a cylinder handle back in one frame are no edit, and an arrow during a drag changes nothing.
+#[trial]
+fn arrows_that_cancel_out_or_come_during_a_drag_leave_the_cylinder() {
+    let mut h = cylinder_harness();
+    let (start, from) = (h.values(), h.screen(280.0, 80.0));
+    h.fixture.click_at(from);
+    h.fixture.key(Key::ArrowRight, Modifiers::NONE);
+    let moved = h.values();
+    assert!(moved[2] > start[2], "an arrow moves the corner: {moved:?}");
+    assert_eq!(h.count(Seen::Set), 1);
+    h.fixture.frame(there_and_back(Key::ArrowRight, Key::ArrowLeft));
+    near(h.values(), moved, "an arrow and the one back");
+    assert_eq!(h.count(Seen::Set), 1);
+
+    let mut h = cylinder_harness();
+    h.fixture.frame(vec![pointer::moved(from)]);
+    h.fixture.frame(vec![pointer::press(from)]);
+    h.fixture.frame(vec![pointer::moved(from + shift(-30.0, 15.0))]);
+    let dragged = h.values();
+    assert!(dragged[2] < start[2], "the drag moved the corner: {dragged:?}");
+    h.fixture.key(Key::ArrowRight, Modifiers::NONE);
+    near(h.values(), dragged, "an arrow during the drag");
+    assert_eq!(h.count(Seen::Set), 0);
+}
+
+/// A press and release of `there` and then of `back`, for one frame.
+fn there_and_back(there: Key, back: Key) -> Vec<egui::Event> {
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    [there, back].into_iter().flat_map(|key| [press(key, Modifiers::NONE), release(key, Modifiers::NONE)]).collect()
+}
+
 /// The options-bar group over one preset style, keeping every edit each pass reported.
 fn fields_fixture(values: WarpFieldValues) -> (Fixture, Rc<RefCell<Vec<WarpFieldsEdit>>>) {
     let edits = Rc::new(RefCell::new(Vec::new()));
@@ -1188,6 +1244,8 @@ fn the_bend_handle_follows_the_pointer_along_its_axis() {
     h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
     assert_eq!(h.bend(), 41.0, "an arrow across the axis");
     assert_eq!(h.count(Seen::Set), 2);
+    h.fixture.frame(there_and_back(Key::ArrowUp, Key::ArrowDown));
+    assert_eq!((h.bend(), h.count(Seen::Set)), (41.0, 2), "arrows that cancel out in one frame are no edit");
 }
 
 // -- the thin guide lines inside the cells (photocraft #12501) --

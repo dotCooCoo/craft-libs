@@ -36,12 +36,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   once.
 - The answer to `request_paste_at` goes to the command that asked for it, also when it arrives behind such a key.
 
-### craft-ui-contract, craft-ui-canvas, craft-ui-widgets, craft-imaging: every key and letter of a slow frame counts
+### craft-ui-contract, craft-ui-canvas, craft-ui-widgets, craft-draw, craft-imaging: every key and letter of a slow frame counts
 
 - Several arrow presses that arrive in one frame are one nudge each, in the order of the presses and each with its own
   modifiers. Before, they were a single nudge, so art moved too little while an arrow was held in a drawing that takes
   long to draw. Another key between two arrows (Ctrl+Z, Enter) acts between the two moves, also in the frame in which Tab
-  or `focus::request` moves the focus.
+  or `focus::request` moves the focus. So does a step that assistive technology asks for. Arrows of one frame that leave a
+  canvas control where it was make no edit, and arrows during a drag in the warp grid or the cylinder warp do nothing.
 - `Intents::take_nudge` returns the next nudge each time it is called. A widget that calls it once in a pass moves by one
   press however many arrived: change `if let Some((direction, mods)) = intents.take_nudge()` to `while let`, and make one
   edit of all the moves. If the position has a limit, apply the limit after each move. A `CanvasTool` in a `ToolHost`
@@ -52,6 +53,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `WarpGridOutput::edits` lists every edit that the warp grid's mesh received in a pass, with one `WarpEdit::Point` for
   each arrow press that changed the mesh. `WarpGridOutput::edit` is their sum. To repeat the edits under a rule that
   limits a single move, apply `edits` one after the other.
+- New field `through` of `PathEdit::MoveHandle`: the places where the arrows of a frame put a direction handle before `to`,
+  each with its own `alone`. `PathEdit::apply` goes through them. An app that applies the edit itself has to do so too,
+  because the opposite handle of a smooth point can turn at each of them.
 - A text field keeps text that arrives in the same frame as an input method's composition or commit, in the order in which
   it was typed. Text that is typed while a composition runs takes the place of the marked text. The end of that
   composition then inserts nothing more when it is empty or has the same text. A commit of other text is inserted.

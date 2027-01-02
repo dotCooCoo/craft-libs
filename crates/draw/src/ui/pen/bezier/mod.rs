@@ -1304,7 +1304,7 @@ impl<'a> BezierOverlay<'a> {
             &Target::Handle { path, knot, side, from, anchor } => {
                 // ⇧ turns the handle to the nearest 45° about its anchor, as the Pen's pull does.
                 let to = if mods.shift { handle_45(anchor, from + delta) } else { snapped(from + delta) };
-                PathEdit::MoveHandle { path, knot, side, to, alone: tool.converts_handles() || mods.alt }
+                PathEdit::move_handle(path, knot, side, to, tool.converts_handles() || mods.alt)
             }
             &Target::Bend { path, segment, t, from, constrain } => PathEdit::BendSegment {
                 path,
@@ -1791,38 +1791,12 @@ impl<'a> BezierOverlay<'a> {
                 self.report.select = Some(self.selecting(path.key, path.knot_refs().collect(), None));
             }
         }
-        // The nudges of a pass are one edit, which the host applies from `change`.
-        let mut nudged: Option<(Vec2, bool)> = None;
+        let mut nudges = Vec::new();
         while keyed && let Some((direction, mods)) = cx.intents().take_nudge() {
             let distance = if mods.shift { NUDGE_FAR } else { NUDGE };
-            let before = nudged.map_or(Vec2::ZERO, |(by, _)| by);
-            nudged = Some((before + nudge_vector(&self.view_of(space), direction, distance), mods.alt));
+            nudges.push((nudge_vector(&self.view_of(space), direction, distance), mods.alt));
         }
-        if let Some((by, alone)) = nudged {
-            match current {
-                Some(Item { kind: Kind::Handle(side), key, knot, .. }) => {
-                    if self.tool != BezierTool::Curvature
-                        && let Some(k) = Self::path(paths, *key).and_then(|p| p.knot(*knot))
-                    {
-                        let edit = PathEdit::MoveHandle { path: *key, knot: *knot, side: *side, to: k.handle(*side) + by, alone };
-                        self.set(cx, paths, edit);
-                    }
-                }
-                _ => {
-                    if let Some(path) = self.selection.path
-                        && !self.selection.anchors.is_empty()
-                    {
-                        let anchors = self.selection.anchors.clone();
-                        let edit = if self.tool == BezierTool::Curvature {
-                            PathEdit::MoveCurvature { path, anchors, by, corner: false }
-                        } else {
-                            PathEdit::MoveAnchors { path, anchors, by }
-                        };
-                        self.set(cx, paths, edit);
-                    }
-                }
-            }
-        }
+        self.nudge(cx, paths, current, &nudges);
         if self.tool == BezierTool::Curvature
             && cx.intents().take(Intent::Submit)
             && let Some(Item { kind: Kind::Anchor, key, knot, .. }) = current
@@ -1846,6 +1820,42 @@ impl<'a> BezierOverlay<'a> {
             if forward || backward {
                 self.report.delete = Some(AnchorDelete::new(path, self.selection.anchors.clone(), true));
             }
+        }
+    }
+
+    /// Moves the picked handle, or else the selected anchors, by the `nudges` of a pass, each with whether Alt was held.
+    /// They are one edit, which the host applies from `change`.
+    fn nudge(&mut self, cx: &mut Cx<'_, Self>, paths: &[EditPath], current: Option<&Item>, nudges: &[(Vec2, bool)]) {
+        if nudges.is_empty() {
+            return;
+        }
+        if let Some(Item { kind: Kind::Handle(side), key, knot, .. }) = current {
+            if self.tool != BezierTool::Curvature
+                && let Some(k) = Self::path(paths, *key).and_then(|p| p.knot(*knot))
+            {
+                let mut at = k.handle(*side);
+                let places = nudges.iter().map(|&(by, alone)| {
+                    at += by;
+                    (at, alone)
+                });
+                let mut through: Vec<(Point, bool)> = places.collect();
+                if let Some((to, alone)) = through.pop() {
+                    self.set(cx, paths, PathEdit::MoveHandle { path: *key, knot: *knot, side: *side, through, to, alone });
+                }
+            }
+            return;
+        }
+        if let Some(path) = self.selection.path
+            && !self.selection.anchors.is_empty()
+        {
+            let anchors = self.selection.anchors.clone();
+            let by = nudges.iter().fold(Vec2::ZERO, |sum, (by, _)| sum + *by);
+            let edit = if self.tool == BezierTool::Curvature {
+                PathEdit::MoveCurvature { path, anchors, by, corner: false }
+            } else {
+                PathEdit::MoveAnchors { path, anchors, by }
+            };
+            self.set(cx, paths, edit);
         }
     }
 
