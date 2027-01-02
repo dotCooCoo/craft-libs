@@ -215,6 +215,12 @@ fn the_faces_of_a_collection_saved_just_now_share_one_look_at_their_file() {
     let again = load();
     assert_eq!(COMPARED.get(), 1);
     assert!(again.iter().all(|data| Arc::ptr_eq(&data.bytes, &held[0].bytes)) && again.len() == 2);
+
+    // Without the file, each face is still checked by itself: the catalog has no third one.
+    std::fs::remove_file(&file).unwrap();
+    let unknown = crate::FaceInfo { index: 2, ..faces[0].clone() };
+    let loaded = cat.load_faces_within(&[faces[0].clone(), unknown], u64::MAX);
+    assert_eq!(loaded.iter().map(Result::is_ok).collect::<Vec<_>>(), [true, false]);
 }
 
 /// Another program can keep a file from being read for a moment.

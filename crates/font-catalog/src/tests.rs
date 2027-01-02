@@ -1280,6 +1280,38 @@ fn added_font_files_read_again_share_the_added_face_limit() {
     assert_eq!(cat.generation(), generation, "a file with every face is not read again");
 }
 
+/// A face that the limit left out is added later from the same file, whose other faces stay the version they were.
+#[test]
+fn a_file_read_again_for_a_face_left_out_keeps_its_revision() {
+    crate::recent::tests::stop_clock();
+    let root = temp("in-place-added-revision");
+    let _remove = RemoveOnDrop(root.clone());
+    let (a, b) = (root.join("elsewhere/A.ttf"), root.join("elsewhere/B.ttf"));
+    let two = font(&Spec { instances: vec![("Bold", 700.0)], ..spec("Alpha Sans", "Regular", 400) });
+    // As long as the file that takes its place.
+    let mut one = font(&spec("Alpha Sans", "Regular", 400));
+    assert!(one.len() <= two.len());
+    one.resize(two.len(), 0);
+    write(&a, &one);
+    write(&b, font(&spec("Beta Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    let limits = Limits { max_added_faces: 2, ..Limits::default() };
+    cat.add_file(&a, Source::Document, &limits).unwrap();
+    cat.add_file(&b, Source::User, &limits).unwrap();
+    let revisions = || cat.styles("Alpha Sans").iter().map(FaceInfo::file_revision).collect::<Vec<_>>();
+    let before = revisions();
+
+    crate::recent::tests::in_the_same_step(&a, || std::fs::write(&a, &two).unwrap());
+    cat.rescan();
+    let saved = revisions();
+    assert_eq!((before.len(), saved.len()), (1, 1), "no room for the new face");
+    assert_ne!(saved, before);
+    assert_eq!(cat.remove_added(Source::User), 1);
+    cat.rescan();
+    assert_eq!(revisions(), [saved[0], saved[0]]);
+}
+
 /// A file read again only for room it was waiting for keeps its faces when the read finds fewer, and the faces it keeps
 /// still count toward [`Limits::max_added_faces`] for the other files read again in the same scan.
 #[test]

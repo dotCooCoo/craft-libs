@@ -3,6 +3,7 @@
 //! Of one that changed shortly before the scan, the scan also notes what it holds, and the change checks compare that
 //! as well until a later change has to show in the time.
 
+use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -104,6 +105,23 @@ impl FolderStamp {
         Self { dir: dir.to_path_buf(), modified, recent }
     }
 
+    /// [`FolderStamp::of`] for a caller that lists the folder itself afterward, and then calls [`FolderStamp::listed`]
+    /// unless the folder can't be listed.
+    pub(crate) fn before_listing(dir: &Path, start: i128) -> Self {
+        let modified = modified(dir);
+        Self { dir: dir.to_path_buf(), modified, recent: Recent::of(modified, start, || None) }
+    }
+
+    /// Whether the names in the folder count.
+    pub(crate) fn is_recent(&self) -> bool {
+        self.recent.is_some()
+    }
+
+    /// Takes the names of every entry in the folder; `None` when the listing was cut short, so that only the time counts.
+    pub(crate) fn listed(&mut self, names: Option<Vec<OsString>>) {
+        self.recent = self.recent.zip(names).map(|(recent, names)| Recent { holds: Some(digest_of(names)), ..recent });
+    }
+
     /// The stamp of a folder that is not to be listed: its time alone.
     pub(crate) fn unlisted(dir: &Path) -> Self {
         Self { dir: dir.to_path_buf(), modified: modified(dir), recent: None }
@@ -140,9 +158,14 @@ fn names(dir: &Path, go_on: &dyn Fn() -> bool) -> Option<u64> {
         }
         names.push(entry.file_name());
     }
+    Some(digest_of(names))
+}
+
+/// The digest of `names`, the same in any order.
+fn digest_of(mut names: Vec<OsString>) -> u64 {
     names.sort_unstable();
     // No name has a slash in it.
-    Some(names.iter().fold(saved::DIGEST_START, |so_far, name| saved::digest(b"/", saved::digest(name.as_encoded_bytes(), so_far))))
+    names.iter().fold(saved::DIGEST_START, |so_far, name| saved::digest(b"/", saved::digest(name.as_encoded_bytes(), so_far)))
 }
 
 /// The digest of the font file at `path`, of a suitcase font's resource fork; `None` when it can't be read, or is opened
