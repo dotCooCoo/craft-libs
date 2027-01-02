@@ -848,9 +848,10 @@ fn merged<P: Clone>(
 /// native window's place (its width alone) takes the rest from here. The dock keeps the app's changes to position and
 /// size, including edits still waiting to be sent, and takes changed OS reports for the other geometry. The OS
 /// controls whether the window is maximized or full screen. While the OS holds it, the placement keeps its normal
-/// geometry. A changed size is within the window's size limits, as the next draw applies it. A host without window
-/// commands reads the runtime geometry. Returns `None` until a placement is known for the window in `viewport` and
-/// after the runtime drops it.
+/// geometry. A changed size is within the window's size limits, as the next draw applies it, and a strip that expanded
+/// from the right of its rect keeps its right edge at the limited width. A host without window commands reads the
+/// runtime geometry. Returns `None` until a placement is known for the window in `viewport` and after the runtime drops
+/// it.
 pub fn native_place<P>(ctx: &Context, window: &Floating<P>, viewport: ViewportId) -> Option<Placement> {
     let drawn = last_draw(ctx, viewport)?;
     let space = DesktopSpace::of(ctx);
@@ -886,12 +887,14 @@ pub fn native_place<P>(ctx: &Context, window: &Floating<P>, viewport: ViewportId
 
 /// Brings the size of `next`, with the `pending` edits in it, within the limits that [`merged`] applies to it: both
 /// axes of a window its rect sizes, the changed width of a minimized column, whose height is the expanded one, and no
-/// axis of a collapsed or fitted column, which sets its own shown size.
+/// axis of a collapsed or fitted column, which sets its own shown size. Where the edits keep the right edge, the corner
+/// moves with the width ([`Edits::narrow`]).
 fn limit(ctx: &Context, viewport: ViewportId, column: WindowColumn, pending: &Edits, next: &mut Placement) {
     if *pending == Edits::default() || column.collapsed.is_some() || column.fitted.is_some() {
         return;
     }
     let size = WindowHost::of(ctx).merged_size(viewport, next.normal.size.into());
+    pending.narrow(next, size.x, DesktopSpace::of(ctx));
     if column.held.is_none() {
         next.normal.size = size.into();
     } else if pending.size[0].is_some() {
