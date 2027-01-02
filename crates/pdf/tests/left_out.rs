@@ -267,6 +267,35 @@ fn type3_shapes_report_the_pattern_the_device_uses() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_type3_glyph_procedure_in_another_file_is_reported_where_the_glyph_would_show() {
+    let procedure = b"1 0 d0 1 0 0 rg 0 0 1 1 re f";
+    let show = "BT /T3 40 Tf (a) Tj ET";
+    for font_bbox in ["0 0 1 1", "0 0 0 0"] {
+        let here = render_with_font_bbox(show, ("", b""), ("", procedure), font_bbox);
+        assert_eq!(here, Render { image_failed: false, content_truncated: false, color_fallback: false, middle: RED }, "[{font_bbox}]");
+
+        for (content, reported) in [
+            (show, true),
+            // Collapsed to a line, text still paints a thin band.
+            ("BT /T3 40 Tf 1 0 0 0 0 20 Tm (a) Tj ET", true),
+            // Invisible text, and text on a layer that is off.
+            ("BT /T3 40 Tf 3 Tr (a) Tj ET", false),
+            ("/OC /Off BDC BT /T3 40 Tf (a) Tj ET EMC", false),
+            // Two clips that have nothing in common.
+            ("0 0 5 5 re W n 30 30 5 5 re W n BT /T3 40 Tf (a) Tj ET", false),
+            // A glyph that the font does not have, and a font that shows nothing.
+            ("BT /T3 40 Tf (b) Tj ET", false),
+            ("BT /T3 40 Tf ET", false),
+        ] {
+            let drawn = render_with_font_bbox(content, ("", b""), ("/F (art.bin)", b""), font_bbox);
+            let expected = Render { image_failed: false, content_truncated: reported, color_fallback: false, middle: [255; 3] };
+            assert_eq!(drawn, expected, "{content} [{font_bbox}]");
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn zero_type3_font_bbox_does_not_clip_external_xobjects() {
     let image = format!("{IMAGE} /ColorSpace /DeviceRGB");
     let form = "/Type /XObject /Subtype /Form /BBox [0 0 1 1]";

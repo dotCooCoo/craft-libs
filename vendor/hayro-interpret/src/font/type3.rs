@@ -1,7 +1,7 @@
 use crate::CMapResolverFn;
 use crate::context::{
     Context, HeldContent, MAX_CACHED_TYPE3_PROCS, Type3Procs, content_left, has_no_area,
-    hold_content,
+    hold_content, note_content_left_out,
 };
 use crate::device::{Device, TextShow};
 use crate::font::glyph_simulator::GlyphSimulator;
@@ -27,7 +27,7 @@ use hayro_syntax::page::Resources;
 use kurbo::{Affine, BezPath, Rect};
 use skrifa::GlyphId;
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -42,6 +42,9 @@ pub(crate) struct Type3<'a> {
     encodings: HashMap<u8, String>,
     dict: Dict<'a>,
     char_procs: HashMap<String, Stream<'a>>,
+    /// Craft patch (external streams): the names of the glyphs whose procedures keep their data in
+    /// another file, so `char_procs` lacks them.
+    external_procs: HashSet<String>,
     glyph_simulator: GlyphSimulator,
     font_bbox: Rect,
     matrix: Affine,
@@ -77,17 +80,20 @@ impl<'a> Type3<'a> {
                 .unwrap_or([0.001, 0.0, 0.0, 0.001, 0.0, 0.0]),
         );
 
-        let char_procs = {
+        let (char_procs, external_procs) = {
             let mut procs = HashMap::new();
+            let mut external = HashSet::new();
             let dict = dict.get::<Dict<'_>>(CHAR_PROCS).unwrap_or_default();
 
             for name in dict.keys() {
                 if let Some(prog) = dict.get::<Stream<'_>>(name.as_ref()) {
                     procs.insert(name.as_str().to_string(), prog);
+                } else if dict.external_stream(name.as_ref()).is_some() {
+                    external.insert(name.as_str().to_string());
                 }
             }
 
-            procs
+            (procs, external)
         };
 
         let to_unicode = read_to_unicode(dict, cmap_resolver);
@@ -97,6 +103,7 @@ impl<'a> Type3<'a> {
             encoding,
             font_bbox,
             char_procs,
+            external_procs,
             widths,
             missing_width,
             proc_widths: vec![OnceCell::new(); usize::from(u8::MAX) + 1],
@@ -282,7 +289,13 @@ impl<'a> Type3<'a> {
         state.text_state = TextState::default();
 
         let name = self.glyph_simulator.glyph_to_string(glyph.glyph_id)?;
-        let program = self.char_procs.get(&name)?;
+        let Some(program) = self.char_procs.get(&name) else {
+            // Craft patch (external streams): nothing of the glyph shows where the clip is empty.
+            if self.external_procs.contains(&name) && !has_no_area(glyph.clip_bounds) {
+                note_content_left_out();
+            }
+            return None;
+        };
         let (decoded, _held) = self.decoded_proc(&name, program, &glyph.cache.type3_procs)?;
         let iter = TypedIter::new(&decoded);
 

@@ -208,8 +208,8 @@ pub enum InterpreterWarning {
     /// mask is past the allowance or one of the decoder's limits.
     /// Craft patch (cut images): or an image or mask lacks samples its stream holds, because a
     /// filter stopped at one of the document's decode limits. What was decoded is drawn.
-    /// Craft patch (external streams): or page content, a form, a tiling pattern or the group of a
-    /// soft mask keeps its data in another file, which is not read.
+    /// Craft patch (external streams): or page content, a form, a tiling pattern, the group of a
+    /// soft mask or the procedure of a Type 3 glyph keeps its data in another file, which is not read.
     ContentTruncated,
 }
 
