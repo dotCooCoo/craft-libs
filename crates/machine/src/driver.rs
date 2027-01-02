@@ -1,16 +1,18 @@
 //! `MachineDriver` = Capabilities + Protocol + Transport. The only path from
 //! a `CutJob` to hardware, and it validates before any byte goes out.
 
+use crate::job::validate_overcut;
 use crate::protocol::{MachineStatus, Protocol, SendReport, SessionHooks, protocol_for};
 use crate::{Capabilities, CutJob, CutProgram, MachineError, Transport, apply_job_settings, validate};
 
 /// Validate, apply the job settings (order, overcut, mirror), validate the
-/// result again (a mirrored design must still fit) and encode, without a
+/// result again (a mirrored design and the overcut must still fit) and encode, without a
 /// transport: the dry run.
 pub fn dry_run(caps: &Capabilities, job: &CutJob) -> Result<CutProgram, MachineError> {
     validate(caps, job)?;
     let job = apply_job_settings(caps, job)?;
     validate(caps, &job)?;
+    validate_overcut(caps, &job)?;
     protocol_for(caps.protocol).encode(caps, &job)
 }
 

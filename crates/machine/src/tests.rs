@@ -220,6 +220,8 @@ fn preview_encoding_from_capabilities_works_without_model_enum_variant() {
     let export_only = catalog.by_id("custom-export-only").expect("export only");
     let empty = encode_cut_for_caps(export_only, &settings, &square_paths(), &PlotOptions::default(), false);
     assert!(empty.commands.is_empty());
+    let err = try_encode_cut_for_caps(export_only, &settings, &square_paths(), &PlotOptions::default(), false).unwrap_err();
+    assert!(err.to_string().contains("custom-export-only"), "{err}");
 }
 
 #[test]

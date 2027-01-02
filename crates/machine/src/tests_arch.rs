@@ -1,6 +1,7 @@
 //! Tests for the driver architecture: registry, jobs, protocols, transports.
 
 use super::*;
+use crate::job::{order_paths_within, weld_paths_within};
 use crate::protocol::parse_grbl_status;
 
 fn square_paths() -> Vec<Vec<(f64, f64)>> {
@@ -186,6 +187,24 @@ fn gcode_protocol_encodes_and_controls_grbl() {
     let mut over = job.clone();
     over.operations[0].settings.force = Some(1001);
     assert!(dry_run(caps, &over).is_err());
+    // A laser without a power value would mark nothing; a knife has no power to set.
+    let mut unset = job.clone();
+    unset.operations[0].settings.force = None;
+    let err = dry_run(caps, &unset).unwrap_err();
+    assert!(matches!(&err, MachineError::Limit(m) if m.contains("power")), "{err}");
+    // An operation that traces nothing needs no power, unless a bounding-box preview is traced with it.
+    let mut empty_first = job.clone();
+    empty_first.operations.insert(0, Operation { paths: vec![vec![(1.0, 1.0)]], ..unset.operations[0].clone() });
+    dry_run(caps, &empty_first).unwrap();
+    empty_first.bbox_only = true;
+    let err = dry_run(caps, &empty_first).unwrap_err();
+    assert!(err.to_string().contains("power"), "{err}");
+    empty_first.operations.reverse();
+    dry_run(caps, &empty_first).unwrap();
+    empty_first.operations.remove(0);
+    assert!(dry_run(caps, &empty_first).unwrap().commands.is_empty());
+    unset.operations[0].tool = Some(ToolKind::DragBlade);
+    dry_run(caps, &unset).unwrap();
     // Send-response streaming: every line acked; an error reply stops with M5.
     let acks: Vec<&[u8]> = vec![b"ok\r\n"; 10];
     let mut d = MachineDriver::new(caps.clone(), Box::new(MockTransport::with_replies(&acks)));
@@ -234,18 +253,88 @@ fn interior_contours_are_cut_before_their_outline() {
     let hole = rect(40.0, 40.0, 20.0, 20.0);
     let dot = rect(45.0, 45.0, 5.0, 5.0);
     for order in [CutOrder::None, CutOrder::Speed, CutOrder::Roller] {
-        let got = order_paths(vec![outer.clone(), hole.clone(), dot.clone()], order, true);
+        let got = order_paths(vec![outer.clone(), hole.clone(), dot.clone()], order, true).unwrap();
         assert_eq!(got, vec![dot.clone(), hole.clone(), outer.clone()], "{order:?}");
     }
     // Off + no sort keeps document order.
-    let got = order_paths(vec![outer.clone(), hole.clone()], CutOrder::None, false);
-    assert_eq!(got, vec![outer, hole]);
+    let got = order_paths(vec![outer.clone(), hole.clone()], CutOrder::None, false).unwrap();
+    assert_eq!(got, vec![outer.clone(), hole.clone()]);
+    // Too much work to find the nesting is an error, and without interior first there is none to find.
+    let three = vec![outer, hole, dot];
+    let err = order_paths_within(three.clone(), CutOrder::Roller, true, 1).unwrap_err();
+    assert!(matches!(&err, MachineError::Limit(m) if m.contains("interior first")), "{err}");
+    assert_eq!(order_paths_within(three.clone(), CutOrder::Roller, false, 1).unwrap(), three);
+}
+
+/// The cut order by its definition: every pair of paths is tested, and each step looks at every path.
+fn order_by_definition(paths: &[Vec<(f64, f64)>], order: CutOrder) -> Vec<Vec<(f64, f64)>> {
+    let bounds: Vec<BBoxMm> = paths.iter().map(|p| find_bbox(std::slice::from_ref(p)).unwrap()).collect();
+    let encloses = |j: usize, i: usize| {
+        let (o, b) = (bounds[j], bounds[i]);
+        let mut fill = craft_geom::BezPath::new();
+        fill.move_to(paths[j][0]);
+        paths[j][1..].iter().for_each(|&p| fill.line_to(p));
+        let closed = paths[j].first() == paths[j].last();
+        let boxed = b.0 > o.0 && b.1 > o.1 && b.2 < o.2 && b.3 < o.3;
+        closed && boxed && craft_geom::hit::fill_contains(&fill, craft_geom::FillRule::EvenOdd, paths[i][0].into())
+    };
+    let mut left: Vec<usize> = (0..paths.len()).collect();
+    let mut head = (0.0, 0.0);
+    let mut out = Vec::new();
+    while !left.is_empty() {
+        let key = |i: usize| match order {
+            CutOrder::None => (0.0, 0.0),
+            CutOrder::Speed => ((paths[i][0].0 - head.0).hypot(paths[i][0].1 - head.1), 0.0),
+            CutOrder::Roller => (bounds[i].0, bounds[i].1),
+        };
+        let ready = left.iter().copied().filter(|&j| !left.iter().any(|&i| encloses(j, i)));
+        let next = ready.min_by(|&a, &b| key(a).partial_cmp(&key(b)).unwrap().then(a.cmp(&b))).unwrap();
+        left.retain(|&i| i != next);
+        head = *paths[next].last().unwrap();
+        out.push(paths[next].clone());
+    }
+    out
+}
+
+#[test]
+fn the_cut_order_follows_its_definition() {
+    // Nested, overlapping, equal and open paths in a scattered order.
+    let mut paths: Vec<_> = (0..60u32)
+        .map(|i| {
+            let size = f64::from(i * 29 % 60) + 2.0;
+            rect(f64::from(i * 37 % 50), f64::from(i * 23 % 41), size, size * 0.75)
+        })
+        .collect();
+    paths.push(paths[7].clone());
+    paths.push(vec![(20.0, 20.0), (22.0, 21.0), (21.0, 22.0)]);
+    paths.push(vec![(0.0, 0.0), (90.0, 0.0), (90.0, 90.0)]);
+    for order in [CutOrder::None, CutOrder::Speed, CutOrder::Roller] {
+        assert_eq!(order_paths(paths.clone(), order, true).unwrap(), order_by_definition(&paths, order), "{order:?}");
+    }
+}
+
+#[test]
+fn a_hole_is_cut_before_its_outline_in_a_job_of_many_paths() {
+    let outline = rect(0.0, 0.0, 50.0, 50.0);
+    let hole = rect(10.0, 10.0, 20.0, 20.0);
+    let squares = (0..MAX_SORT_PATHS as u32).map(|i| rect(60.0 + f64::from(i % 100) * 3.0, f64::from(i / 100) * 3.0, 2.0, 2.0));
+    let paths: Vec<_> = [outline.clone(), hole.clone()].into_iter().chain(squares).collect();
+    for order in [CutOrder::None, CutOrder::Speed, CutOrder::Roller] {
+        let got = order_paths(paths.clone(), order, true).unwrap();
+        let at = |p: &Vec<(f64, f64)>| got.iter().position(|q| q == p).unwrap();
+        assert!(at(&hole) < at(&outline), "{order:?}");
+        let sorted = |mut all: Vec<Vec<(f64, f64)>>| {
+            all.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            all
+        };
+        assert_eq!(sorted(got), sorted(paths.clone()), "{order:?}: every path is cut once");
+    }
 }
 
 #[test]
 fn roller_order_is_monotonic_in_the_feed_axis() {
     let paths: Vec<_> = [70.0, 10.0, 50.0, 30.0, 90.0].iter().enumerate().map(|(i, &y)| rect(i as f64 * 15.0, y, 10.0, 5.0)).collect();
-    let got = order_paths(paths, CutOrder::Roller, true);
+    let got = order_paths(paths, CutOrder::Roller, true).unwrap();
     let tops: Vec<f64> = got.iter().map(|p| p[0].1).collect();
     assert_eq!(tops, vec![10.0, 30.0, 50.0, 70.0, 90.0]);
 }
@@ -259,8 +348,8 @@ fn speed_order_reduces_travel_versus_no_sort() {
             rect(f64::from(k % 5) * 30.0, f64::from(k / 5) * 30.0, 5.0, 5.0)
         })
         .collect();
-    let none = order_paths(paths.clone(), CutOrder::None, true);
-    let speed = order_paths(paths, CutOrder::Speed, true);
+    let none = order_paths(paths.clone(), CutOrder::None, true).unwrap();
+    let speed = order_paths(paths, CutOrder::Speed, true).unwrap();
     assert_eq!(none.len(), speed.len());
     assert!(travel(&speed) < travel(&none) * 0.5, "{} vs {}", travel(&speed), travel(&none));
 }
@@ -316,12 +405,12 @@ fn path_len(paths: &[Vec<(f64, f64)>]) -> f64 {
 fn weld_on_cut_removes_the_doubled_overlap() {
     // Two 20 mm squares overlapping by 10 mm: 160 mm of cut, 100 mm welded.
     let two = vec![rect(0.0, 0.0, 20.0, 20.0), rect(10.0, 0.0, 20.0, 20.0)];
-    let welded = weld_paths(two.clone());
+    let welded = weld_paths(two.clone()).unwrap();
     assert_eq!(welded.len(), 1);
     assert!((path_len(&welded) - 100.0).abs() < 1e-6, "{}", path_len(&welded));
     // A ring keeps its hole; an open path passes through.
     let ring = vec![rect(0.0, 0.0, 30.0, 30.0), rect(10.0, 10.0, 10.0, 10.0), vec![(40.0, 0.0), (50.0, 0.0)]];
-    let w = weld_paths(ring.clone());
+    let w = weld_paths(ring.clone()).unwrap();
     assert_eq!(w.len(), 3);
     assert!((path_len(&w) - path_len(&ring)).abs() < 1e-6);
     // Through the job: off by default, one path when on; the job is untouched.
@@ -338,6 +427,125 @@ fn weld_on_cut_removes_the_doubled_overlap() {
     assert_eq!(built.operations[0].paths.len(), 1);
     assert_eq!(moves(&job), without - 1, "one path to cut, not two");
     assert_eq!(job.operations[0].paths, two);
+}
+
+/// The area inside one closed contour.
+fn area(path: &[(f64, f64)]) -> f64 {
+    path.windows(2).map(|w| w[0].0 * w[1].1 - w[1].0 * w[0].1).sum::<f64>().abs() / 2.0
+}
+
+#[test]
+fn weld_takes_only_a_contour_wholly_inside_as_a_hole() {
+    let u = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 30.0), (20.0, 30.0), (20.0, 0.0), (30.0, 0.0), (30.0, 40.0), (0.0, 40.0), (0.0, 0.0)];
+    // The outline alone fills 900 mm². A contour of the other shape's own size that is left in the
+    // arm is a hole.
+    for (name, other, expected) in [
+        ("across an arm's edge", rect(5.0, 10.0, 10.0, 10.0), vec![950.0]),
+        ("across both arms, closing the gap below", rect(5.0, 10.0, 20.0, 10.0), vec![100.0, 1100.0]),
+        ("inside an arm", rect(2.0, 10.0, 5.0, 5.0), vec![25.0, 900.0]),
+        ("apart, in the gap", rect(12.0, 10.0, 5.0, 5.0), vec![25.0, 900.0]),
+    ] {
+        for paths in [vec![u.clone(), other.clone()], vec![other.clone(), u.clone()]] {
+            let mut areas: Vec<f64> = weld_paths(paths).unwrap().iter().map(|p| area(p)).collect();
+            areas.sort_by(f64::total_cmp);
+            let same = areas.len() == expected.len() && areas.iter().zip(&expected).all(|(a, e)| (a - e).abs() < 1e-6);
+            assert!(same, "{name}: {areas:?}, expected {expected:?}");
+        }
+    }
+}
+
+#[test]
+fn the_weld_limit_counts_closed_contours_and_is_told() {
+    let lines = (0..MAX_SORT_PATHS as u32).map(|i| vec![(f64::from(i) * 0.01, 50.0), (f64::from(i) * 0.01, 60.0)]);
+    let squares = [rect(0.0, 0.0, 20.0, 20.0), rect(10.0, 0.0, 20.0, 20.0)];
+    let welded = weld_paths(squares.into_iter().chain(lines.clone()).collect()).unwrap();
+    assert!((path_len(&welded[..1]) - 100.0).abs() < 1e-6, "{}", path_len(&welded[..1]));
+    assert_eq!(welded[1..], lines.collect::<Vec<_>>());
+
+    let caps = reg().by_id("cameo-4").unwrap();
+    let mut job = vinyl_job(caps);
+    job.weld = true;
+    job.operations[0].layer = "Lace".to_string();
+    job.operations[0].paths = (0..=MAX_SORT_PATHS as u32).map(|i| rect(f64::from(i % 100) * 2.0, f64::from(i / 100) * 2.0, 1.0, 1.0)).collect();
+    let err = apply_job_settings(caps, &job).unwrap_err();
+    assert!(matches!(&err, MachineError::Limit(m) if m.starts_with("cameo-4: weld can't run") && m.ends_with("(layer Lace)")), "{err}");
+    job.weld = false;
+    assert_eq!(apply_job_settings(caps, &job).unwrap().operations[0].paths.len(), MAX_SORT_PATHS + 1);
+}
+
+#[test]
+fn a_weld_that_takes_too_much_work_or_that_the_engine_refuses_is_an_error() {
+    let ring = vec![rect(0.0, 0.0, 30.0, 30.0), rect(10.0, 10.0, 10.0, 10.0)];
+    let err = weld_paths_within(ring, 1).unwrap_err();
+    assert!(matches!(&err, MachineError::Limit(m) if m.contains("weld can't run")), "{err}");
+    // 3,000 lines between the same two sides, so the box of each one overlaps all the others.
+    let mut dense: Vec<(f64, f64)> =
+        (0..3_000u32).map(|i| if i % 2 == 0 { (f64::from(i) * 0.001, 0.0) } else { (100.0 - f64::from(i) * 0.001, 100.0) }).collect();
+    dense.push(dense[0]);
+    let err = weld_paths(vec![dense, rect(200.0, 0.0, 10.0, 10.0)]).unwrap_err();
+    assert!(matches!(&err, MachineError::Limit(m) if m.contains("weld can't run")), "{err}");
+}
+
+#[test]
+fn the_overcut_is_checked_where_a_y_up_machine_traces_it() {
+    let mut caps = reg().by_id("cameo-4-pro").unwrap().clone();
+    let mut job = vinyl_job(&caps);
+    job.mat = Mat::None;
+    job.media_size_mm = Some((300.0, 300.0));
+    job.operations[0].settings.overcut_mm = 0.5;
+    let up = |from: f64| vec![(10.0, from), (10.0, 0.0), (20.0, 0.0)];
+    // The overcut runs 0.5 mm above the design's top edge. The flip puts the lowest point at the
+    // origin, so only the whole height has to fit.
+    for (protocol, from, fits) in [
+        (ProtocolId::SilhouetteCameo4, 5.0, false),
+        (ProtocolId::Hpgl, 5.0, true),
+        (ProtocolId::Dmpl, 5.0, true),
+        (ProtocolId::Gcode, 5.0, true),
+        (ProtocolId::Hpgl, 300.0, false),
+    ] {
+        caps.protocol = protocol;
+        job.operations[0].paths = vec![up(from)];
+        match dry_run(&caps, &job) {
+            Ok(_) => assert!(fits, "{protocol:?} from {from}"),
+            Err(e) => assert!(!fits && e.to_string().contains("overcut"), "{protocol:?} from {from}: {e}"),
+        }
+    }
+    // A path without overcut in another operation counts toward the height.
+    job.operations[0].paths = vec![up(5.0)];
+    let mut plain = job.operations[0].clone();
+    plain.settings.overcut_mm = 0.0;
+    plain.paths = vec![vec![(50.0, 290.0), (50.0, 300.0)]];
+    job.operations.push(plain);
+    caps.protocol = ProtocolId::Hpgl;
+    let err = dry_run(&caps, &job).unwrap_err();
+    assert!(err.to_string().contains("overcut"), "{err}");
+}
+
+#[test]
+fn the_overcut_has_to_fit_in_the_cutting_area_too() {
+    let caps = reg().by_id("cameo-4-pro").unwrap();
+    let mut job = vinyl_job(caps);
+    job.mat = Mat::None;
+    job.media_size_mm = Some((304.8, 300.0));
+    for (name, path, fits) in [
+        ("a corner on the right edge", vec![(303.0, 10.0), (304.8, 10.0), (304.8, 11.0)], false),
+        ("the same 5 mm further in", vec![(298.0, 10.0), (299.8, 10.0), (299.8, 11.0)], true),
+        ("an overcut that ends on the edge", vec![(300.0, 10.0), (304.3, 10.0), (304.3, 11.0)], true),
+        ("a straight end on the edge", vec![(300.0, 10.0), (304.8, 10.0)], true),
+        ("a corner on the left edge", vec![(5.0, 10.0), (0.0, 10.0), (0.0, 20.0)], false),
+        ("a corner on the top edge", vec![(10.0, 5.0), (10.0, 0.0), (20.0, 0.0)], false),
+        ("a corner on the bottom edge", vec![(10.0, 295.0), (10.0, 300.0), (20.0, 300.0)], false),
+    ] {
+        job.operations[0].paths = vec![path];
+        job.operations[0].settings.overcut_mm = 0.0;
+        let plain = dry_run(caps, &job);
+        assert!(plain.is_ok(), "{name}, without overcut: {:?}", plain.err());
+        job.operations[0].settings.overcut_mm = 0.5;
+        match dry_run(caps, &job) {
+            Ok(_) => assert!(fits, "{name}"),
+            Err(e) => assert!(!fits && matches!(&e, MachineError::Limit(m) if m.contains("overcut")), "{name}: {e}"),
+        }
+    }
 }
 
 fn two_layers() -> Vec<LayerPaths> {

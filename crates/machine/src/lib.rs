@@ -30,6 +30,7 @@
 mod capabilities;
 mod driver;
 mod job;
+mod nesting;
 pub mod protocol;
 mod registry;
 pub mod transport;
@@ -579,7 +580,8 @@ pub fn encode_job(
 }
 
 /// Preview encoding for the desktop transcript: force, speed and passes are
-/// clamped into the model's range and area is not checked. It never sends;
+/// clamped into the model's range and area is not checked. The program is
+/// empty when a job setting can't run. It never sends;
 /// real sends go through `MachineDriver::send`, which rejects instead.
 pub fn encode_cut(model: Model, settings: &CutSettings, paths: &[Vec<(f64, f64)>], opts: &PlotOptions, bbox_only: bool) -> CutProgram {
     let Some(caps) = model.caps() else {
@@ -589,7 +591,8 @@ pub fn encode_cut(model: Model, settings: &CutSettings, paths: &[Vec<(f64, f64)>
 }
 
 /// Preview encoding for any catalog profile (built-in or user-defined), using
-/// the same clamping rules as [`encode_cut`].
+/// the same clamping rules as [`encode_cut`]. The program is empty when
+/// [`try_encode_cut_for_caps`] returns an error.
 pub fn encode_cut_for_caps(
     caps: &Capabilities,
     settings: &CutSettings,
@@ -597,8 +600,20 @@ pub fn encode_cut_for_caps(
     opts: &PlotOptions,
     bbox_only: bool,
 ) -> CutProgram {
+    try_encode_cut_for_caps(caps, settings, paths, opts, bbox_only).unwrap_or_default()
+}
+
+/// [`encode_cut_for_caps`] with the reason why there is no preview: a machine
+/// without an encoder, or a job setting that can't run.
+pub fn try_encode_cut_for_caps(
+    caps: &Capabilities,
+    settings: &CutSettings,
+    paths: &[Vec<(f64, f64)>],
+    opts: &PlotOptions,
+    bbox_only: bool,
+) -> Result<CutProgram, MachineError> {
     if !caps.encodable() {
-        return CutProgram::default();
+        return Err(MachineError::Limit(format!("{}: no machine protocol to encode for. Export SVG/DXF instead.", caps.id)));
     }
     let clamp = |v: Option<u8>, r: &Option<Range>| -> Option<u8> {
         let r = r.as_ref()?;
@@ -610,8 +625,8 @@ pub fn encode_cut_for_caps(
     s.speed = clamp(s.speed, &caps.speed);
     s.passes = s.passes.clamp(1, MAX_PASSES);
     let job = s.to_job(paths, opts, bbox_only);
-    let job = apply_job_settings(caps, &job).unwrap_or(job);
-    protocol_for(caps.protocol).encode(caps, &job).unwrap_or_default()
+    let job = apply_job_settings(caps, &job)?;
+    protocol_for(caps.protocol).encode(caps, &job)
 }
 
 /// Errors surfaced by encoders, transports and sessions.
