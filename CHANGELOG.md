@@ -11,6 +11,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the installed style.
 - A further style of an installed family is refused when a font outside the font store has its PostScript name, and the
   panel asks before it replaces a family of another collection that has it. Before, it was installed without a question.
+  The same goes for a PostScript name that an update adds to an installed file.
+- New `Installer::replaced_files`: the installed files of a family that an install replaces, with their recorded
+  PostScript names. The default is none.
 - Replace names and removes each family of the font store that has one of the PostScript names. Before, it took one.
   When a family of another name goes, the question names it and says that all its styles are removed.
 - An install waits for a queued install of another collection that adds the same PostScript name. Before, both ran.

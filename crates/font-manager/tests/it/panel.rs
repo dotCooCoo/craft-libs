@@ -2690,8 +2690,7 @@ fn an_injected_replacement_keeps_both_families_when_the_second_has_os_copies() {
     rig.only(CRAFT_SOURCE);
     rig.open("Hack");
     rig.click("Install All");
-    assert!(rig.present("Replace Hack?"));
-    assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Ubuntu (Google Fonts)")));
+    assert!(rig.present("Replace Hack (Google Fonts), Ubuntu (Google Fonts)?"), "{:?}", rig.shown_texts());
     let before = store.calls();
     let installed = store.installed_families();
     rig.click_injected("Replace");
@@ -2876,10 +2875,11 @@ fn a_system_font_of_the_same_name_refuses_the_install() {
 const STUDIO: &str = "studio/fonts";
 const WORKSHOP: &str = "workshop/fonts";
 
-/// The files of a family: whether each is the italic, and its PostScript name.
+/// The files of a family: whether each is the italic, and its PostScript names with commas between them.
 type StyleFiles<'a> = &'a [(bool, &'a str)];
 
-/// An index with a source for each of `families`: the source's ID and name, the family's name and its files.
+/// An index with a source for each of `families`: the source's ID and name, the family's name and its files. Files with
+/// other PostScript names have another sha256.
 fn styles_index(families: &[(&str, &str, StyleFiles<'_>)]) -> Index {
     let commit = "45e3d5269e4a17d823f6d84470bc084dc5ae46f6";
     Index::merge(families.iter().map(|(source, family, styles)| {
@@ -2888,10 +2888,9 @@ fn styles_index(families: &[(&str, &str, StyleFiles<'_>)]) -> Index {
             .map(|(italic, postscript)| {
                 let (style, name) = if *italic { ("italic", "Italic") } else { ("normal", "Regular") };
                 let path = format!("fonts/{family}/{family}-{name}.ttf");
-                format!(
-                    r#"{{"path":"{path}","size":1000,"sha256":"{}","style":"{style}","weight":400,"axes":[],"postscript":["{postscript}"]}}"#,
-                    "0c".repeat(32)
-                )
+                let sha256 = craft_font_store::sha256_hex(postscript.as_bytes());
+                let names: Vec<&str> = postscript.split(',').filter(|name| !name.is_empty()).collect();
+                format!(r#"{{"path":"{path}","size":1000,"sha256":"{sha256}","style":"{style}","weight":400,"axes":[],"postscript":{names:?}}}"#)
             })
             .collect();
         let json = format!(
@@ -2913,8 +2912,8 @@ fn styles_rig(name: &str, index: Index, system: &[Vec<u8>], installed: &[(&str, 
     styles_jobs(name, index, &older, system, installed, Arc::new(InlineJobs))
 }
 
-/// [`styles_rig`] with `installed` from the index `older`, whose PostScript names the font files have, and with the
-/// panel's installs run by `jobs`.
+/// [`styles_rig`] with `installed` from the index `older`, and with the panel's installs run by `jobs`. Each font file has
+/// the first PostScript name that `older` lists for it, or its family and style when `older` lists none.
 fn styles_jobs(name: &str, index: Index, older: &Index, system: &[Vec<u8>], installed: &[(&str, &str, Option<&str>)], jobs: Arc<dyn Jobs>) -> Rig {
     let root = root(name);
     let folder = root.join("usr/share/fonts");
@@ -2926,7 +2925,8 @@ fn styles_jobs(name: &str, index: Index, older: &Index, system: &[Vec<u8>], inst
     let files = older.families().iter().flat_map(|family| {
         family.files.iter().map(|file| {
             let style = if file.is_italic() { "Italic" } else { "Regular" };
-            (file.path.clone(), super::picker::named_face(&family.family, style, &file.postscript[0], 400, [0; 10]))
+            let postscript = file.postscript.first().cloned().unwrap_or_else(|| format!("{}-{style}", family.family));
+            (file.path.clone(), super::picker::named_face(&family.family, style, &postscript, 400, [0; 10]))
         })
     });
     let store = Arc::new(FakeStore::new(root.join("store"), files.collect()));
@@ -3022,6 +3022,82 @@ fn install_all_checks_the_new_postscript_name_of_an_installed_file() {
     assert!(!rig.says("Replace "));
     let install = Call::InstallFile("Alpha".into(), "fonts/Alpha/Alpha-Italic.ttf".into());
     assert!(rig.store.calls().contains(&install));
+}
+
+/// Install All checks a PostScript name that an update adds to an installed file, against the other families of the store
+/// and against the system's fonts. A name that the installed file had already, listed by the catalog or not, asks nothing.
+#[trial]
+fn install_all_checks_the_names_that_an_update_adds_to_an_installed_file() {
+    // The names of the installed file, its names in the index, the name that another font has, and whether that counts.
+    let rows = [
+        ("unchanged", "Alpha-Regular,Alpha-Text", "Alpha-Regular,Alpha-Text", "Alpha-Text", false),
+        ("added", "Alpha-Regular", "Alpha-Regular,Alpha-Text", "Alpha-Text", true),
+        ("kept", "Alpha-Regular,Alpha-Text", "Alpha-Regular,Alpha-Text,Alpha-Display", "Alpha-Text", false),
+        ("unrecorded", "", "Alpha-Regular,Alpha-Text", "Alpha-Regular", false),
+        ("unrecorded-added", "", "Alpha-Regular,Alpha-Text", "Alpha-Text", true),
+    ];
+    for (row, before, after, taken, counts) in rows {
+        for on_system in [false, true] {
+            let row = format!("{row}-{on_system}");
+            let families =
+                |regular| styles_index(&[(CRAFT_SOURCE, "Beta", &[(false, taken)]), (STUDIO, "Alpha", &[(false, regular), (true, "Alpha-Italic")])]);
+            let mut installed = vec![(STUDIO, "Alpha", Some("-Regular.ttf"))];
+            let mut system = Vec::new();
+            if on_system {
+                system.push(super::picker::named_face("Other", "Regular", taken, 400, [0; 10]));
+            } else {
+                installed.push((CRAFT_SOURCE, "Beta", None));
+            }
+            let mut rig = styles_jobs(&format!("updated-names-{row}"), families(after), &families(before), &system, &installed, Arc::new(InlineJobs));
+            rig.only(STUDIO);
+            rig.open("Alpha");
+            rig.click_in_sheet("Install All");
+            let notice = if on_system { "Alpha can't be installed" } else { "Replace Beta (storytold/craft-fonts)?" };
+            assert_eq!(rig.present(notice), counts, "{row}: {:?}", rig.shown_texts());
+            assert_eq!(rig.store.calls().contains(&Call::Install("Alpha".into())), !counts, "{row}");
+        }
+    }
+}
+
+/// The suite's store names the installed files whose sha256 differs from the index, with the PostScript names in its
+/// manifest, for the family of the same source only.
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn the_suite_store_names_the_files_that_an_install_replaces() {
+    use craft_font_store::FontStore;
+    use serde_json::json;
+
+    let root = root("replaced-files");
+    let env = FontEnv { os: Os::Unix, root: root.clone(), font_store: Some(root.join("store")), ..FontEnv::default() };
+    let catalog = Arc::new(Catalog::new(env).with_font_service(false));
+    let folder = FontStore::for_user(catalog.env()).unwrap().dir().to_owned();
+    let suite = SuiteStore::for_user(catalog).unwrap();
+    let index = styles_index(&[
+        (CRAFT_SOURCE, "Alpha", &[(false, "Alpha-Regular"), (true, "Alpha-Italic")]),
+        (STUDIO, "Alpha", &[(false, "Alpha-Regular"), (true, "Alpha-Italic")]),
+    ]);
+    let family = index.family_from(STUDIO, "Alpha").unwrap();
+    let [regular, italic] = &family.files[..] else { panic!("two files") };
+    let recorded = |file: &craft_font_store::FontFile, sha256: &str| json!({"name": file.file_name(), "path": file.path, "size": 1000, "sha256": sha256, "commit": "", "postscript": ["Alpha-Was"]});
+    let older = "0d".repeat(32);
+    let mut unnamed = recorded(regular, &older);
+    unnamed.as_object_mut().unwrap().remove("postscript");
+    let rows = [
+        (vec![], vec![]),
+        (vec![recorded(regular, &regular.sha256)], vec![]),
+        (vec![recorded(regular, &regular.sha256), recorded(italic, &older)], vec![(italic.path.clone(), vec!["Alpha-Was".to_owned()])]),
+        (vec![unnamed], vec![(regular.path.clone(), vec![])]),
+    ];
+    std::fs::create_dir_all(&folder).unwrap();
+    for (files, replaced) in rows {
+        let manifest = json!({"version": 1, "families": [{
+            "family": "Alpha", "source": STUDIO, "dir": family.dir(), "license": "OFL", "license_file": null, "files": files
+        }]});
+        std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        assert_eq!(suite.installed_families().len(), 1, "{files:?}");
+        assert_eq!(suite.replaced_files(family), replaced, "{files:?}");
+        assert!(suite.replaced_files(index.family_from(CRAFT_SOURCE, "Alpha").unwrap()).is_empty(), "{files:?}");
+    }
 }
 
 /// A further style of an installed family is refused when a font outside the store has its PostScript name. The names of

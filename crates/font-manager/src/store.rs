@@ -327,6 +327,13 @@ pub trait Installer: PreviewStore {
         Vec::new()
     }
 
+    /// The files of `family` that an install replaces, as the store has them with another sha256 than the index: for
+    /// each, its index path and the PostScript names recorded for the installed file (none when they weren't
+    /// recorded). Empty for a store that records no sha256.
+    fn replaced_files(&self, _family: &Family) -> Vec<(String, Vec<String>)> {
+        Vec::new()
+    }
+
     /// Whether this store can identify installed families by source. Source-aware stores return true even when
     /// [`Installer::installed_families`] is empty.
     fn tracks_installed_sources(&self) -> bool {
@@ -621,6 +628,15 @@ impl Installer for SuiteStore {
     fn installed_families(&self) -> Vec<StoreFamily> {
         let dir = self.store.dir();
         self.store.installed().into_iter().map(|f| StoreFamily { dir: dir.join(&f.dir), source: f.source, family: f.family }).collect()
+    }
+
+    fn replaced_files(&self, family: &Family) -> Vec<(String, Vec<String>)> {
+        let Some(installed) = self.store.installed_family(&family.source, &family.family) else { return Vec::new() };
+        let replaced = family.files.iter().filter_map(|file| {
+            let old = installed.files.iter().find(|old| old.name == file.file_name() && old.sha256 != file.sha256)?;
+            Some((file.path.clone(), old.postscript.clone()))
+        });
+        replaced.collect()
     }
 
     fn tracks_installed_sources(&self) -> bool {

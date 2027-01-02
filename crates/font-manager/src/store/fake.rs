@@ -10,6 +10,7 @@ use super::{
     RemoveRequest, StoreError, StoreFamily, UserSource, err,
 };
 use super::{LegalText, PreviewServiceSource, PreviewStore};
+use crate::installed::same_family_name;
 
 /// How often a held download looks at its cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(5);
@@ -96,6 +97,8 @@ pub struct FakeStore {
     no_os_fonts: bool,
     /// The families it installed, with their sources.
     installed: Mutex<Vec<StoreFamily>>,
+    /// The index's sha256 and PostScript names of each file it installed, by the file's path in the store.
+    versions: Mutex<HashMap<PathBuf, (String, Vec<String>)>>,
 }
 
 impl FakeStore {
@@ -147,6 +150,7 @@ impl FakeStore {
             #[cfg(feature = "suite")]
             no_os_fonts: false,
             installed: Mutex::new(Vec::new()),
+            versions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -390,6 +394,9 @@ impl FakeStore {
         for file in files {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path);
             std::fs::write(dir.join(name), &file.bytes).map_err(err)?;
+            if let Some(listed) = family.files.iter().find(|f| f.path == file.path) {
+                self.versions.lock().map_err(err)?.insert(dir.join(name), (listed.sha256.clone(), listed.postscript.clone()));
+            }
         }
         {
             let mut installed = self.installed.lock().map_err(err)?;
@@ -723,6 +730,19 @@ impl Installer for FakeStore {
             return Vec::new();
         }
         self.installed.lock().map(|i| i.clone()).unwrap_or_default()
+    }
+
+    fn replaced_files(&self, family: &Family) -> Vec<(String, Vec<String>)> {
+        let installed = self.installed_families();
+        let Some(own) = installed.iter().find(|f| f.source == family.source && same_family_name(&f.family, &family.family)) else {
+            return Vec::new();
+        };
+        let Ok(versions) = self.versions.lock() else { return Vec::new() };
+        let replaced = family.files.iter().filter_map(|file| {
+            let (sha256, postscript) = versions.get(&own.dir.join(file.file_name()))?;
+            (*sha256 != file.sha256).then(|| (file.path.clone(), postscript.clone()))
+        });
+        replaced.collect()
     }
 
     fn tracks_installed_sources(&self) -> bool {
