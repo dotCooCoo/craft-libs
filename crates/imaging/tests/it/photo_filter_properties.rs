@@ -8,8 +8,9 @@ use craft_behavior::EditEvent;
 use craft_imaging::ui::adjust::{AdjustContext, PhotoFilter, PhotoFilterEditor, PhotoFilterPreset};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Role};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, vec2};
 
 /// A colour that is no preset, so the editor opens on Color with its swatch enabled.
@@ -32,16 +33,13 @@ fn rig(context: AdjustContext, value: PhotoFilter) -> (Fixture, Rc<RefCell<Vec<O
     (fixture, titles)
 }
 
-/// Two arrow keys in one pass that leave the closed preset list and come back to its preset keep every digit of the stored
-/// color, which the preset's own color rounds. Each key is an edit that names the value that the one before it left.
-#[trial]
-fn arrow_keys_back_to_the_preset_in_one_pass_keep_the_stored_color() {
-    let preset = PhotoFilterPreset::WarmingLba.color();
-    let start = PhotoFilter::new(Srgba { r: preset.r - 0.0003, ..preset }, 25.0, true);
-    let held = Rc::new(RefCell::new(start));
-    let shown = Rc::clone(&held);
-    let steps = Rc::new(RefCell::new(Vec::new()));
-    let filed = Rc::clone(&steps);
+/// The values that each `Set` of an editor names: the one before it and the one after it.
+type Steps = Rc<RefCell<Vec<(Option<PhotoFilter>, PhotoFilter)>>>;
+
+/// The Properties panel's editor over `start`, with the value that it writes and its one-step edits.
+fn step_rig(start: PhotoFilter) -> (Fixture, Rc<RefCell<PhotoFilter>>, Steps) {
+    let (held, steps) = (Rc::new(RefCell::new(start)), Steps::default());
+    let (shown, filed) = (Rc::clone(&held), Rc::clone(&steps));
     let mut fixture = Fixture::new(move |ui| {
         let out = PhotoFilterEditor::new("Photo Filter", Bind::bound(&mut *shown.borrow_mut())).context(AdjustContext::properties(false)).show(ui);
         for event in &out.edit.events {
@@ -51,6 +49,16 @@ fn arrow_keys_back_to_the_preset_in_one_pass_keep_the_stored_color() {
         }
     });
     fixture.room(vec2(320.0, 400.0)).settle();
+    (fixture, held, steps)
+}
+
+/// Two arrow keys in one pass that leave the closed preset list and come back to its preset keep every digit of the stored
+/// color, which the preset's own color rounds. Each key is an edit that names the value that the one before it left.
+#[trial]
+fn arrow_keys_back_to_the_preset_in_one_pass_keep_the_stored_color() {
+    let preset = PhotoFilterPreset::WarmingLba.color();
+    let start = PhotoFilter::new(Srgba { r: preset.r - 0.0003, ..preset }, 25.0, true);
+    let (mut fixture, held, steps) = step_rig(start);
     let list = fixture.by_role(Role::COMBO_BOX)[0];
     fixture.click(&list).key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(*held.borrow(), start, "opening and closing the list changes nothing");
@@ -63,6 +71,25 @@ fn arrow_keys_back_to_the_preset_in_one_pass_keep_the_stored_color() {
     fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE), key_press(Key::ArrowUp, Modifiers::NONE)]).settle();
     assert_eq!(*held.borrow(), start);
     assert_eq!(*steps.borrow(), [(Some(start), next), (Some(next), start)], "one edit for each key");
+}
+
+/// A preset that assistive technology picks in the pass of a drag on Density names the density from before the drag, so
+/// undoing the pick does not bring back a density that the drag only proposed.
+#[trial]
+fn a_preset_picked_during_a_density_drag_names_the_density_from_before_the_drag() {
+    let start = PhotoFilter::default();
+    let (mut fixture, held, steps) = step_rig(start);
+    let (list, slider) = (fixture.by_role(Role::COMBO_BOX)[0], fixture.by_role(Role::SLIDER)[0]);
+    let (from, by) = (slider.center(), vec2(30.0, 0.0));
+    fixture.drag_hold_at(from, by);
+    let proposed = held.borrow().density;
+    assert!((proposed - start.density).abs() > 1.0, "the dragged density applies at once: {proposed}");
+    let at = PhotoFilterPreset::ALL.iter().position(|preset| *preset == PhotoFilterPreset::Warming81).expect("the preset is listed");
+    let pick = access_request_on(AccessActionKind::SetValue(at as f64), &list);
+    fixture.frame(vec![pointer::moved(from + by * 1.5), pick]);
+    let picks: Vec<_> = steps.borrow().iter().map(|(before, after)| (*before, after.color)).collect();
+    assert_eq!(picks, [(Some(start), PhotoFilterPreset::Warming81.color())]);
+    fixture.release_at(from + by * 1.5).settle();
 }
 
 /// The node of `role` named `name`.
