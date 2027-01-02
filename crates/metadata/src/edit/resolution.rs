@@ -197,6 +197,10 @@ pub fn exif_resolution(exif: &[u8]) -> Option<(f32, f32)> {
 /// room for them, XResolution is rewritten in place if both values of `ppi` are equal and removed
 /// if they differ. Two entries that point to one shared value are handled the same way when the
 /// values of `ppi` differ.
+///
+/// A value whose bytes also belong to another tag, to the header or to IFD0 itself is never
+/// rewritten. The block then gets a new IFD0 as well, and both tags are removed when that has no
+/// room for them or when there is no well-formed XResolution.
 pub fn exif_with_resolution(exif: &[u8], ppi: (f32, f32)) -> Cow<'_, [u8]> {
     exif_with_resolution_inner(exif, ppi, Add::Partner)
 }
@@ -231,7 +235,8 @@ fn exif_with_resolution_inner(exif: &[u8], ppi: (f32, f32), add: Add) -> Cow<'_,
             f.value
         })
     };
-    let lone_x = rational_values(TAG_X_RESOLUTION).next().is_some() && rational_values(TAG_Y_RESOLUTION).next().is_none();
+    let has_x = rational_values(TAG_X_RESOLUTION).next().is_some();
+    let lone_x = has_x && rational_values(TAG_Y_RESOLUTION).next().is_none();
     if !lone_x && exif_resolution(body).is_some_and(|r| same(r, ppi)) {
         return Cow::Borrowed(exif);
     }
@@ -243,10 +248,11 @@ fn exif_with_resolution_inner(exif: &[u8], ppi: (f32, f32), add: Add) -> Cow<'_,
         let x_values: HashSet<usize> = rational_values(TAG_X_RESOLUTION).collect();
         rational_values(TAG_Y_RESOLUTION).any(|at| x_values.contains(&at))
     };
+    let shared = values_are_shared(body, &ifd, rational_values(TAG_X_RESOLUTION).chain(rational_values(TAG_Y_RESOLUTION)).collect());
     let append = match add {
         Add::Nothing => false,
-        Add::Partner => lone_x || split,
-        Add::Missing => missing_xy || split,
+        Add::Partner => lone_x || split || (has_x && shared),
+        Add::Missing => missing_xy || split || shared,
     };
     if append && let Some(body) = append_resolution_ifd(body, &ifd, ppi) {
         let mut full = exif.get(..prefix).unwrap_or_default().to_vec();
@@ -257,7 +263,7 @@ fn exif_with_resolution_inner(exif: &[u8], ppi: (f32, f32), add: Add) -> Cow<'_,
         return Cow::Borrowed(exif);
     }
     // XResolution without YResolution reads as both axes, so it cannot hold two different values.
-    let drop_xy = split || (lone_x && differ);
+    let drop_xy = split || shared || (lone_x && differ);
     let mut out = body.to_vec();
     let mut removed = Vec::new();
     for f in &ifd.fields {
@@ -284,6 +290,31 @@ fn exif_with_resolution_inner(exif: &[u8], ppi: (f32, f32), add: Add) -> Cow<'_,
     let mut full = exif.get(..prefix).unwrap_or_default().to_vec();
     full.extend_from_slice(&out);
     if full == exif { Cow::Borrowed(exif) } else { Cow::Owned(full) }
+}
+
+/// Whether a RATIONAL written over one of the resolution values at the offsets `values` changes
+/// other data: the header, IFD0's table, the value of another tag in IFD0 or in its Exif, GPS or
+/// Interoperability IFD, or part of another offset's value. Equal offsets count as one value. The
+/// answer is also `true` past [`MAX_OVERLAP_ENTRIES`] checks.
+fn values_are_shared(body: &[u8], ifd: &Ifd0, mut values: Vec<usize>) -> bool {
+    // BigTIFF keeps one RATIONAL inside its entry.
+    if ifd.big || values.is_empty() {
+        return false;
+    }
+    values.sort_unstable();
+    values.dedup();
+    if values.windows(2).any(|pair| matches!(pair, [a, b] if b - a < 8)) {
+        return true;
+    }
+    // With type 0 the resolution entries have no value of their own in the check.
+    let mut others = body.to_vec();
+    for f in &ifd.fields {
+        if let Some(ty) = others.get_mut(f.entry + 2..f.entry + 4) {
+            ty.fill(0);
+        }
+    }
+    let mut budget = MAX_OVERLAP_ENTRIES;
+    values.iter().any(|&at| at < 8 || overlaps_ifd0(ifd.order, &others, ifd.first - 2, ifd.count, at, 8, &mut budget))
 }
 
 /// Append a replacement IFD0 with fresh resolution tags. Every other entry keeps its original
@@ -596,6 +627,10 @@ pub fn xmp_with_resolution(xmp: &str, ppi: (f32, f32)) -> Cow<'_, str> {
 /// gallery and upload pickers show that thumbnail instead of decoding the image, so a copied one
 /// keeps showing the photo as it was before it was edited. The pointer is cleared;
 /// nothing else moves, so every other offset in the block stays valid.
+///
+/// The bytes of a JPEG thumbnail are also set to zero, except in BigTIFF, when its offset or length
+/// is malformed, and when its range covers the header, IFD0 or an Exif, GPS or Interoperability IFD
+/// or can't be checked within [`MAX_OVERLAP_ENTRIES`]. An uncompressed thumbnail keeps its bytes.
 fn exif_without_thumbnail(exif: &[u8]) -> Option<Vec<u8>> {
     let body = tiff_body(exif);
     let prefix = exif.len() - body.len();
@@ -610,10 +645,10 @@ fn exif_without_thumbnail(exif: &[u8]) -> Option<Vec<u8>> {
     // which stays recoverable in the block once nothing points at it.
     // Only a range clear of the TIFF header, IFD0's table and values, and its Exif/GPS sub-IFDs: one
     // that covers them is not a thumbnail.
-    let thumb = (!big_tiff)
-        .then(|| thumbnail_range(order, body, next - prefix))
-        .flatten()
-        .filter(|&(off, len)| off >= 8 && !overlaps_ifd0(order, body, first - 2, count, off, len));
+    let thumb = (!big_tiff).then(|| thumbnail_range(order, body, next - prefix)).flatten().filter(|&(off, len)| {
+        let mut budget = MAX_OVERLAP_ENTRIES;
+        off >= 8 && !overlaps_ifd0(order, body, first - 2, count, off, len, &mut budget)
+    });
     let mut out = exif.to_vec();
     out.get_mut(next..next + width)?.fill(0);
     if let Some((off, len)) = thumb
@@ -721,11 +756,10 @@ pub fn exif_with_pixel_size(exif: &[u8], (width, height): (u32, u32)) -> Cow<'_,
 const MAX_OVERLAP_ENTRIES: usize = 1 << 20;
 
 /// Whether `off..off + len` of `body` covers part of classic IFD0 (`ifd0` is its entry count's
-/// offset) or of its Exif / GPS sub-IFDs. Past [`MAX_OVERLAP_ENTRIES`] checks it answers `true`
-/// (the range is not trusted as a thumbnail, so its bytes stay).
-fn overlaps_ifd0(order: Order, body: &[u8], ifd0: usize, count: usize, off: usize, len: usize) -> bool {
-    let mut budget = MAX_OVERLAP_ENTRIES;
-    overlaps_ifd(order, body, ifd0, count, off, len, &mut budget)
+/// offset) or of its Exif / GPS sub-IFDs. Each entry examined is charged to `budget`, which starts
+/// at [`MAX_OVERLAP_ENTRIES`]; when it runs out the answer is `true`, so the range's bytes stay.
+fn overlaps_ifd0(order: Order, body: &[u8], ifd0: usize, count: usize, off: usize, len: usize, budget: &mut usize) -> bool {
+    overlaps_ifd(order, body, ifd0, count, off, len, budget)
         || (0..count).any(|i| {
             let e = ifd0 + 2 + i * 12;
             // A LONG pointer (tag 0x8769 ExifIFD, 0x8825 GPSIFD) to a sub-IFD, whose own count says its size.
@@ -733,7 +767,7 @@ fn overlaps_ifd0(order: Order, body: &[u8], ifd0: usize, count: usize, off: usiz
                 && order
                     .u32(body, e + 8)
                     .and_then(|v| usize::try_from(v).ok())
-                    .is_some_and(|sub| overlaps_sub_ifd(order, body, sub, off, len, &mut budget))
+                    .is_some_and(|sub| overlaps_sub_ifd(order, body, sub, off, len, budget))
         })
 }
 
@@ -807,15 +841,20 @@ fn thumbnail_range(order: Order, body: &[u8], ptr: usize) -> Option<(usize, usiz
 }
 
 /// The EXIF to write next to upright pixels at resolution `ppi`: Orientation 1 (see
-/// [`upright_exif`]), no thumbnail of the source image (see `exif_without_thumbnail`) and,
-/// when `ppi` is known, the resolution (see [`exif_with_resolution`]).
+/// [`upright_exif`]), no link to the thumbnail of the source image and, when `ppi` is known, the
+/// resolution (see [`exif_with_resolution`]).
+///
+/// The bytes of a JPEG thumbnail are set to zero where that is safe. They stay in the block in
+/// BigTIFF, when the thumbnail's offset or length is malformed, and when its range covers other
+/// metadata or is too costly to check. The bytes of an uncompressed thumbnail always stay.
 pub fn export_exif(exif: &[u8], ppi: Option<(f32, f32)>) -> Cow<'_, [u8]> {
     export_exif_inner(exif, ppi, Add::Partner)
 }
 
 /// Like [`export_exif`], for a block that must not get longer. An XResolution without a
 /// well-formed YResolution is rewritten in place if both values of `ppi` are equal, and removed
-/// if they differ. So are two entries that point to one shared value.
+/// if they differ. So are two entries that point to one shared value. Both tags are removed when
+/// the bytes of a value also belong to other data.
 pub fn export_exif_in_place(exif: &[u8], ppi: Option<(f32, f32)>) -> Cow<'_, [u8]> {
     export_exif_inner(exif, ppi, Add::Nothing)
 }
