@@ -341,6 +341,9 @@ type RatioParts = (CropRatio, [f64; 2], CropSizeFields);
 struct RatioEdit {
     /// What Escape puts back.
     start: RatioParts,
+    /// The two numbers that the fields showed before the edit: the document's size for an Original ratio, and zeros for
+    /// the empty fields over the Selection entry.
+    sides: [f64; 2],
     /// What the field left in the last pass.
     left: RatioParts,
     /// Whether the edit began over the Selection entry (the settings the bar was given then were the stored ones, which
@@ -364,23 +367,28 @@ fn typed_sides((ratio, fields, _): &RatioParts) -> Option<[f64; 2]> {
 
 impl RatioEdit {
     /// Takes in a side of the ratio, a ratio or a size that the app or another control of the bar set since the field was
-    /// last drawn, so Escape keeps it.
-    fn take_in(&mut self, settings: &CropSettings) {
+    /// last drawn, so Escape keeps it. `shown` is both fields' numbers for the current `settings`.
+    fn take_in(&mut self, settings: &CropSettings, shown: [f64; 2]) {
         let now = ratio_parts(settings);
         if now == self.left {
             return;
         }
         let (start, left) = (&self.start, &self.left);
-        let (ratio, fields) = match [start, left, &now].map(typed_sides) {
-            // Each typed side comes back on its own.
-            [Some(start), Some(left), Some(now_sides)] if (now.0, now.1) != (self.left.0, self.left.1) => {
-                let mut sides = CropSettings { ratio: CropRatio::Free, ratio_fields: start, ..CropSettings::default() };
+        let (ratio, fields) = match [left, &now].map(typed_sides) {
+            _ if (now.0, now.1) == (left.0, left.1) => (start.0, start.1),
+            // Each typed side goes back on its own to the number that its field showed.
+            [Some(left), Some(now)] => {
+                let mut merged = CropSettings { ratio: CropRatio::Free, ratio_fields: self.sides, ..CropSettings::default() };
                 for side in [0, 1] {
-                    sides.set_ratio_field(side, newer_or_start(&start[side], &left[side], &now_sides[side]));
+                    merged.set_ratio_field(side, newer_or_start(&self.sides[side], &left[side], &now[side]));
                 }
-                (sides.ratio, sides.ratio_fields)
+                self.sides = merged.ratio_fields;
+                (merged.ratio, merged.ratio_fields)
             }
-            _ => newer_or_start(&(start.0, start.1), &(left.0, left.1), &(now.0, now.1)),
+            _ => {
+                self.sides = shown;
+                (now.0, now.1)
+            }
         };
         self.start = (ratio, fields, CropSizeFields::merged(&start.2, &left.2, &now.2));
         self.left = now;
@@ -455,7 +463,7 @@ fn ratio_field(
     let (changed, editing, cancelled) = edit;
     let (stored, selection_chosen) = start;
     if let Some(edit) = &mut cx.memory::<RatioStart>().0[side] {
-        edit.take_in(settings);
+        edit.take_in(settings, shown);
     }
     let current = shown.get(side).copied().unwrap_or(0.0);
     let salt = if side == 0 { "ratio-width" } else { "ratio-height" };
@@ -506,7 +514,9 @@ fn ratio_field(
                 // Over the Selection entry the bar has emptied the settings: Escape brings back the stored ones.
                 let origin = if selection_chosen { stored } else { &*settings };
                 let start = ratio_parts(origin);
-                cx.memory::<RatioStart>().0[side] = Some(RatioEdit { left: start.clone(), start, from_selection: selection_chosen });
+                let sides = typed_sides(&ratio_parts(settings)).unwrap_or(shown);
+                let edit = RatioEdit { left: start.clone(), start, sides, from_selection: selection_chosen };
+                cx.memory::<RatioStart>().0[side] = Some(edit);
                 *editing = true;
             }
             EditEvent::Update { value, .. } => {

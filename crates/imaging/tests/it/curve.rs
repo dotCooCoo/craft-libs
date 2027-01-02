@@ -465,6 +465,40 @@ fn a_point_goes_back_only_as_far_as_its_neighbor_allows() {
     assert_eq!(curve.borrow().points().map(<[_]>::to_vec), Some(vec![[80.0, 0.0], [81.0, 63.0], [255.0, 255.0]]));
 }
 
+/// The app removes the point whose output is typed, and the point that takes its index has the typed output. The edit ends
+/// there: text that Enter refuses, deleted text and Escape leave the output of that point.
+#[trial]
+fn an_output_edit_ends_when_the_app_removes_its_point() {
+    use egui::{Key, Modifiers};
+    const POINTS: [[f32; 2]; 4] = [[0.0, 0.0], [63.0, 63.0], [200.0, 100.0], [255.0, 255.0]];
+    for (text, end) in [(Some("x"), Key::Enter), (None, Key::Enter), (Some("x"), Key::Escape)] {
+        let curve = Rc::new(RefCell::new(Curve::smooth(POINTS.to_vec())));
+        let shared = curve.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = CurveEditor::new("Curve", Bind::bound(&mut *shared.borrow_mut())).selection(Some(1)).show(ui);
+        });
+        fixture.in_room(Room::Panel);
+        fixture.settle();
+        let points = || curve.borrow().points().map(<[[f32; 2]]>::to_vec);
+        let output = fixture.by_label("Output").expect("the Output field");
+        fixture.click(&output).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("100").settle();
+        assert_eq!(points(), Some(vec![POINTS[0], [63.0, 100.0], POINTS[2], POINTS[3]]), "{text:?}, {end:?}: the typed output applies");
+        let left = vec![POINTS[0], POINTS[2], POINTS[3]];
+        *curve.borrow_mut() = Curve::smooth(left.clone());
+        fixture.settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        match text {
+            Some(text) => fixture.type_text(text),
+            None => fixture.key(Key::Backspace, Modifiers::NONE),
+        };
+        fixture.settle();
+        assert_eq!(points(), Some(left.clone()), "{text:?}, {end:?}: text without a number");
+        fixture.key(end, Modifiers::NONE).settle();
+        assert_eq!(points(), Some(left), "{text:?}, {end:?}: after the edit");
+    }
+}
+
 /// Hue points can all be removed and the sampled curve joins at the periodic seam.
 #[trial]
 fn a_hue_curve_lets_any_point_go_and_wraps_its_ends() {

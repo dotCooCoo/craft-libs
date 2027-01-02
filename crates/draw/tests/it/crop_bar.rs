@@ -299,9 +299,43 @@ fn one_value_of_the_size_that_the_app_sets_under_the_preset_list_stays() {
     }
 }
 
+/// Over the Selection entry the bar shows empty ratio fields. Escape in a typed width puts the stored ratio back. After the
+/// app set the height during the typing, Escape keeps that height and empties the width, and the stored width stays away.
+#[trial]
+fn escape_in_a_ratio_side_over_the_selection_entry_keeps_the_height_that_the_app_set() {
+    let start = CropSettings { ratio: CropRatio::sides(3.0, 7.0), ratio_fields: [3.0, 7.0], ..CropSettings::default() };
+    let with_height = CropSettings { ratio: CropRatio::Free, ratio_fields: [0.0, 9.0], ..CropSettings::default() };
+    for (height, left) in [(None, (start.clone(), true)), (Some(9.0), (with_height, false))] {
+        let held = Rc::new(RefCell::new((start.clone(), true)));
+        let shown = Rc::clone(&held);
+        let document = CropDocument::new(CropDocKey::new(1), Size::new(800.0, 600.0), 72.0);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let (settings, chosen) = &mut *held;
+            Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                let out = CropBar::new(settings, &document).selection_entry(true).selection_chosen(*chosen).show(ui);
+                if let Some(change) = out.ratio {
+                    *chosen = change.cancelled;
+                }
+            });
+        });
+        fixture.room(egui::vec2(2400.0, 200.0)).settle();
+        let width = fixture.by_label("Width").expect("the Width field");
+        fixture.click(&width).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+        assert_eq!((held.borrow().0.ratio_fields, held.borrow().1), ([5.0, 0.0], false), "{height:?}: the typed width applies alone");
+        if let Some(height) = height {
+            held.borrow_mut().0.set_ratio_field(1, height);
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(*held.borrow(), left, "the height of the app: {height:?}");
+    }
+}
+
 /// A value that the app sets beside the one that an edit shows stays after Escape, which takes back the edit alone: the other
-/// side of a typed ratio, the unit of a typed resolution, the resolution under an open unit list and the size under an open
-/// preset list.
+/// side of a typed ratio, also of one that began as the Original ratio, the unit of a typed resolution, the resolution under
+/// an open unit list and the size under an open preset list.
 #[trial]
 fn a_value_that_the_app_sets_beside_the_edited_one_stays() {
     /// What begins the edit: text typed into a field, or a list's next entry.
@@ -316,7 +350,15 @@ fn a_value_that_the_app_sets_beside_the_edited_one_stays() {
     let (inch, centimetre) = (ResolutionUnit::PixelsPerInch, ResolutionUnit::PixelsPerCentimetre);
     type Change = fn(&mut CropSettings);
     let resolution: Change = |settings| settings.size.resolution = "50".to_owned();
-    let cases: [(&str, CropSettings, Edit, Change, CropSettings); 4] = [
+    let cases: [(&str, CropSettings, Edit, Change, CropSettings); 5] = [
+        // The ratio fields hold 3 and 7, which an Original ratio does not show: it shows the size of the document.
+        (
+            "the height of an Original ratio whose width is typed",
+            CropSettings { ratio: CropRatio::Original, ratio_fields: [3.0, 7.0], ..CropSettings::default() },
+            Edit::Typed("Width", "5"),
+            |settings| settings.set_ratio_field(1, 9.0),
+            CropSettings { ratio: CropRatio::sides(800.0, 9.0), ratio_fields: [800.0, 9.0], ..CropSettings::default() },
+        ),
         (
             "the height of a ratio whose width is typed",
             CropSettings::default(),

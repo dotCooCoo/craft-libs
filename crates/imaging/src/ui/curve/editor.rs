@@ -480,7 +480,10 @@ impl FieldsRow<'_> {
                 }
                 let value = Some(self.to_field(self.at.map_or(0.0, |i| points[i][axis])));
                 let step = self.step();
+                // When the app removes the edited point, the point that takes its index can show the same number. The
+                // number of points then ends the edit.
                 let mut field = NumberField::new(name.clone(), Bind::given(Mixed::Same(value)))
+                    .edit_target((self.at, points.len()))
                     .range(self.range(axis))
                     .step(step)
                     .commit_decimals(0)
