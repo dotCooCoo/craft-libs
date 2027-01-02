@@ -465,6 +465,33 @@ fn a_point_goes_back_only_as_far_as_its_neighbor_allows() {
     assert_eq!(curve.borrow().points().map(<[_]>::to_vec), Some(vec![[80.0, 0.0], [81.0, 63.0], [255.0, 255.0]]));
 }
 
+/// The app adds or removes another point while Output is typed. The edit goes on, so Escape puts the output back.
+#[trial]
+fn an_output_edit_goes_on_when_the_app_changes_the_number_of_the_other_points() {
+    use egui::{Key, Modifiers};
+    const FIRST: [f32; 2] = [0.0, 0.0];
+    const LAST: [f32; 2] = [255.0, 255.0];
+    let others: [&[[f32; 2]]; 2] = [&[[150.0, 120.0], [200.0, 180.0], LAST], &[LAST]];
+    for others in others {
+        let curve_with = |output: f32| [&[FIRST, [63.0, output]][..], others].concat();
+        let curve = Rc::new(RefCell::new(Curve::smooth(vec![FIRST, [63.0, 63.0], [200.0, 180.0], LAST])));
+        let shared = curve.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = CurveEditor::new("Curve", Bind::bound(&mut *shared.borrow_mut())).selection(Some(1)).show(ui);
+        });
+        fixture.in_room(Room::Panel);
+        fixture.settle();
+        let output = fixture.by_label("Output").expect("the Output field");
+        fixture.click(&output).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("100").settle();
+        assert_eq!(curve.borrow().points().map(|points| points[1]), Some([63.0, 100.0]), "{others:?}: the typed output applies");
+        *curve.borrow_mut() = Curve::smooth(curve_with(100.0));
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(curve.borrow().points().map(<[_]>::to_vec), Some(curve_with(63.0)), "{others:?}: after Escape");
+    }
+}
+
 /// The app removes the point whose output is typed, and the point that takes its index has the typed output. The edit ends
 /// there: text that Enter refuses, deleted text and Escape leave the output of that point.
 #[trial]
