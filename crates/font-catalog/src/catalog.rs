@@ -707,6 +707,13 @@ impl StampedFile {
         FileStamp::now(&self.path) != Some(self.stamp)
     }
 
+    /// How many bytes [`StampedFile::has_other_bytes`] reads, of a suitcase font those of its resource fork. Nothing of a
+    /// file that couldn't be read, so that it doesn't keep a check from the files after it.
+    fn cost(&self) -> u64 {
+        let size = || if self.stamp.len == 0 { crate::suitcase::fork_len(&self.path) } else { self.stamp.len };
+        self.recent.and_then(|recent| recent.holds).map_or(0, |_| size().min(MAX_CONTENTS))
+    }
+
     /// Whether the file holds other bytes with the same size and modification time.
     fn has_other_bytes(&mut self) -> bool {
         Recent::changed(&mut self.recent, || recent::contents(&self.path, self.confinement.as_ref(), MAX_CONTENTS))
@@ -1598,7 +1605,7 @@ impl Catalog {
         let mut left = most;
         let mut has_room = |file: &StampedFile| {
             let before = left;
-            left = left.saturating_sub(file.stamp.len.min(MAX_CONTENTS));
+            left = left.saturating_sub(file.cost());
             before > 0
         };
         // The recent files are read last, as that costs most.

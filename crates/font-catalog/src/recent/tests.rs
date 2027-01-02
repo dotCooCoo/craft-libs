@@ -264,10 +264,13 @@ fn a_check_reads_only_so_much_and_later_checks_go_on_from_there() {
     stop_clock();
     let root = temp("recent-many");
     let _remove = RemoveOnDrop(root.clone());
-    let files = ["A.ttf", "B.ttf", "C.ttf"].map(|name| root.join("usr/share/fonts").join(name));
-    for file in &files {
-        write(file, font(&spec("Many", "Regular", 400)));
+    let many = font(&spec("Many", "Regular", 400));
+    let files = ["A.ttf", "B.ttf", "Suitcase"].map(|name| root.join("usr/share/fonts").join(name));
+    for file in files.iter().take(2) {
+        write(file, &many);
     }
+    // All it holds is in its resource fork.
+    crate::suitcase::tests::write_suitcase(&files[2], std::slice::from_ref(&many));
     let cat = plain(&root);
     cat.rescan();
     let read_by = |check: &dyn Fn() -> bool| {
@@ -276,9 +279,19 @@ fn a_check_reads_only_so_much_and_later_checks_go_on_from_there() {
     };
     assert_eq!(read_by(&|| cat.installed_fonts_changed()), (false, 3));
     assert_eq!(read_by(&|| cat.installed_fonts_changed_within(1)), (false, 1), "at least one file");
+    std::fs::remove_file(&files[0]).unwrap();
+    std::fs::remove_file(&files[1]).unwrap();
+    crate::suitcase::tests::write_suitcase(&root.join("usr/share/fonts/Second"), std::slice::from_ref(&many));
+    cat.rescan();
+    assert_eq!(read_by(&|| cat.installed_fonts_changed_within(1)), (false, 1), "a resource fork counts as well");
+    for file in files.iter().take(2) {
+        write(file, &many);
+    }
+    cat.rescan();
 
     saved::AHEAD.set(HOUR);
-    for _ in &files {
+    // The three files and the second suitcase.
+    for _ in 0..4 {
         assert_eq!(read_by(&|| cat.installed_fonts_changed_within(1)), (false, 1));
     }
     assert_eq!(read_by(&|| cat.installed_fonts_changed_within(1)), (false, 0), "each was compared once more");
