@@ -1082,6 +1082,42 @@ fn shift_cmd_with_nothing_picked_starts_at_the_current_item() {
     }
 }
 
+/// Shift+Cmd on the only selected row makes it the anchor where the selection has none, or one that is not in the list. A
+/// Shift click selects from it, also after the keys led the current row away with no selection.
+#[trial]
+fn shift_cmd_on_a_selected_row_makes_it_the_missing_anchor() {
+    for anchor in [None, Some(99)] {
+        let words = Words::flat(&labels());
+        let seen = Seen::default();
+        let selection = RefCell::new(Selection::new(vec![1], Some(1), anchor));
+        let rects = RefCell::new(vec![Rect::NOTHING; labels().len()]);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let mut held = selection.borrow().clone();
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let list = List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held));
+                seen.take(list.show_items(ui, &words, &mut |key, cx| {
+                    rects.borrow_mut()[*key] = cx.rect;
+                    Row::new()
+                }));
+            });
+            *selection.borrow_mut() = held;
+        };
+        frames.idle(3, &mut show);
+        focus_list(&mut frames, &seen, &mut show);
+        let at = |row: usize| rects.borrow()[row].center();
+        click_with(&mut frames, at(1), Modifiers::COMMAND | Modifiers::SHIFT, &mut show);
+        assert_eq!(*selection.borrow(), Selection::single(1), "the row is the anchor, where it was {anchor:?}");
+        assert_eq!(seen.selections().len(), 1, "one change, where the anchor was {anchor:?}");
+
+        press(&mut frames, Key::ArrowDown, Modifiers::COMMAND, &mut show);
+        press(&mut frames, Key::ArrowDown, Modifiers::COMMAND, &mut show);
+        assert_eq!((selection.borrow().items.clone(), seen.leads().last().copied()), (vec![1], Some(3)), "the keys move the lead alone");
+        click_with(&mut frames, at(5), Modifiers::SHIFT, &mut show);
+        assert_eq!(selection.borrow().items, [1, 2, 3, 4, 5], "a Shift click ranges from the anchor, where it was {anchor:?}");
+    }
+}
+
 /// Cmd/Ctrl on a click toggles that one row: it joins a multi-selection and leaves it again, and the other rows stay.
 #[trial]
 fn cmd_click_toggles_one_row_in_and_out_of_a_multi_selection() {

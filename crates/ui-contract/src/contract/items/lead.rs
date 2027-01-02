@@ -206,7 +206,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// while its row cannot be picked. An anchor that is not selected and cannot be picked gives its place to the row of
     /// the range nearest to it, which is the row at `at` where no other can be picked. Where the first key is the key of
     /// `at`, a row that is not selected joins as the anchor and the lead, and a click on a selected anchor changes nothing.
-    /// A selection without an anchor takes the row at `from` as its anchor.
+    /// A selection without an anchor, or with one that is not in the collection, takes the row at `from` as its anchor, also
+    /// where that is the row at `at` and is selected.
     fn add_range(&mut self, from: usize, at: usize, by: PickBy) {
         let anchor = self.anchor_at(from);
         let range = self.range(self.layout.as_deref(), anchor, at);
@@ -226,7 +227,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 self.change_by(SelectionChange::Toggle(end), by);
                 return;
             }
-            if anchor_key == end {
+            if self.selection.anchor() == Some(&end) {
                 return;
             }
             keys[..=first].rotate_right(1);

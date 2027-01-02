@@ -15,8 +15,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A click with Cmd+Shift (Ctrl+Shift on Windows and Linux) in a list or tree keeps the anchor in every case: on the anchor
   row itself, and where the anchor row is not selected. A Shift click after it selects from the same anchor. Where the
-  anchor is not selected and cannot be, the row of the range nearest to it becomes the anchor. A click that changes neither
-  the selected rows nor the anchor reports no `SelectionChange`.
+  anchor is not selected and cannot be, the row of the range nearest to it becomes the anchor. Where a selection has no
+  anchor, the click sets one, also on a row that is selected already. A click that changes neither the selected rows nor
+  the anchor reports no `SelectionChange`.
 - An app that kept an anchor of its own beside the list for these clicks can remove it.
 - With nothing selected and no anchor, such a click selects the rows from the current item, as a click with Shift does.
   Before, the range started at the row that the keys or the pointer last led to.
