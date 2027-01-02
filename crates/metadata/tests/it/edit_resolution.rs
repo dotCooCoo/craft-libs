@@ -345,10 +345,11 @@ fn a_value_inside_the_table_of_ifd0_is_not_changed() {
         for out in [exif_with_resolution(&src, ppi), export_exif_in_place(&src, Some(ppi)).unwrap()] {
             assert_eq!((out.len(), ifd0_values(e, &out)), (src.len(), want.clone()));
         }
-        // WhitePoint covers the header and the entry count, so a new IFD0 would change it as well.
+        // WhitePoint covers the header and the entry count. Only the header's offset of IFD0 changes.
         let src = block(E(X, SHORT, 1, e.short(300)), 2, 0);
-        assert!(matches!(exif_with_resolution(&src, ppi), Cow::Borrowed(_)));
-        assert!(matches!(exif_with_resolution_adding_missing(&src, ppi), Cow::Borrowed(_)));
+        for (out, resolution) in [(exif_with_resolution(&src, ppi), None), (exif_with_resolution_adding_missing(&src, ppi), Some(ppi))] {
+            assert_eq!((exif_resolution(&out), &out[..4], &out[8..16]), (resolution, &src[..4], &src[8..16]));
+        }
         assert_eq!(export_exif_in_place(&src, Some(ppi)), None);
     }
 }
@@ -387,14 +388,18 @@ fn a_value_inside_the_table_of_a_bigtiff_ifd0_is_not_changed() {
         src
     };
     let ppi = (240.0, 240.0);
-    // Sixteen bytes from the start of the XResolution entry, and the bytes after the table.
-    let (inside, outside) = (block(24), block(92));
+    // Sixteen bytes from the start of the XResolution entry, which cover its numerator.
+    let inside = block(24);
     let out = exif_with_resolution(&inside, ppi);
     assert_eq!(exif_resolution(&out), Some(ppi));
     assert_eq!(out[HEADER..inside.len()], inside[HEADER..]);
     assert_eq!(export_exif_in_place(&inside, Some(ppi)), None);
-    let out = export_exif_in_place(&outside, Some(ppi)).unwrap();
-    assert_eq!((out.len(), exif_resolution(&out), &out[92..]), (outside.len(), Some(ppi), &outside[92..]));
+    // The bytes between the two numerators, which stay the same, and the bytes after the table.
+    for at in [40, 92] {
+        let src = block(at as u64);
+        let out = export_exif_in_place(&src, Some(ppi)).unwrap();
+        assert_eq!((out.len(), exif_resolution(&out), &out[at..at + 16]), (src.len(), Some(ppi), &src[at..at + 16]));
+    }
 }
 
 #[test]

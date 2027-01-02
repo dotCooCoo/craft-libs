@@ -375,8 +375,9 @@ fn fitting_list<T: Settings>(defaults: &DocumentMut, recovered: &DocumentMut, do
     if let Some(kept) = fitting_entries::<T>(&context, path, item, &entries) {
         return Some(FittingList { kept, entry: None });
     }
-    // A required list leaves nothing of its map's entry in `recovered`, so the entry's other values come from `doc`.
-    (1..path.len()).rev().map(|end| &path[..end]).take_while(|entry| item_at(context.as_table(), entry).is_none()).find_map(|entry| {
+    // A required list leaves nothing of its map's entry in `recovered`, so the entry's other values come from `doc`. The
+    // outermost table is tried first, because it keeps the most values.
+    (1..path.len()).map(|end| &path[..end]).filter(|entry| item_at(context.as_table(), entry).is_none()).find_map(|entry| {
         let mut context = context.clone();
         place(context.as_table_mut(), entry, item_at(doc.as_table(), entry)?.clone());
         remove_at(context.as_table_mut(), path);
