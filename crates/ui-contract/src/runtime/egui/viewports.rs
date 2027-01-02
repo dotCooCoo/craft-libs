@@ -159,8 +159,14 @@ pub struct Facts {
     /// The window reported that it has focus (unknown does not count).
     pub focus_reported: bool,
     pub minimized: bool,
+    /// The window reported whether it is minimized (unknown does not count).
+    pub minimized_reported: bool,
     pub maximized: bool,
     pub fullscreen: bool,
+    /// The window reported whether it is maximized (unknown does not count).
+    pub maximized_reported: bool,
+    /// The window reported whether it is full screen (unknown does not count).
+    pub fullscreen_reported: bool,
     /// The inner rect in desktop points.
     pub inner: Option<Rect>,
     /// The outer rect in desktop points.
@@ -181,8 +187,11 @@ pub(crate) fn facts_of(info: &ViewportInfo) -> Facts {
         focused: info.focused.unwrap_or(true),
         focus_reported: info.focused == Some(true),
         minimized: info.minimized.unwrap_or(false),
+        minimized_reported: info.minimized.is_some(),
         maximized: info.maximized.unwrap_or(false),
         fullscreen: info.fullscreen.unwrap_or(false),
+        maximized_reported: info.maximized.is_some(),
+        fullscreen_reported: info.fullscreen.is_some(),
         inner: info.inner_rect,
         outer: info.outer_rect,
         native_scale: info.native_pixels_per_point,

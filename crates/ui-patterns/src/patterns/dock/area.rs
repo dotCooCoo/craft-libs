@@ -100,8 +100,9 @@ pub struct DockAreaOutput<P> {
     /// window's move or resize (also in `edit`, as gestures), then tab picks, closes, moves, drops, floats and menu rows.
     /// An action the workspace refuses (a protected panel, a locked area) is left out, and so is one whose edit the
     /// binding's check refuses. A locked workspace still takes the resize of a floating window, told here as an
-    /// `Action::MoveFloating`; a host that replays it applies it without the lock. A check that answers an action with
-    /// another workspace (`Validity::Fix`) can change what no action says: `edit` holds the workspace it answered with. A
+    /// `Action::MoveFloating`; a host that replays it applies it without the lock and with [`Permissions::ALL`], since
+    /// the area has checked it, and it can give a window its starting rect back after the panels lost the right to
+    /// move. A check that answers an action with another workspace (`Validity::Fix`) can change what no action says: `edit` holds the workspace it answered with. A
     /// divider or window gesture that ends back at its start, by Escape or a refused commit, gives its sizes back here too;
     /// a column whose width was never set gets the width it shows at, since no action takes a width back. A given workspace
     /// is never written. Use [`Self::edit`] to stage the changes with the dock's window ID floor, or
@@ -112,7 +113,7 @@ pub struct DockAreaOutput<P> {
     /// The actions the panel bodies requested through [`request_actions`](crate::docking::request_actions) while the
     /// pass ran, in the order they came. The area applies none of them, to either binding: the host applies them
     /// after the area's edits. When applying these without an edit snapshot after undo, use
-    /// [`Workspace::raise_window_floor`] with the floor saved before restoring the older workspace.
+    /// [`Workspace::raise_window_floor`] with the highest floor that a workspace had before an undo replaced it.
     pub requested: Vec<Action<P>>,
     /// Requests for host state and reports of where things ended up.
     pub events: Vec<DockEvent<P>>,

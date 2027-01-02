@@ -572,7 +572,9 @@ impl WindowHost {
     /// `previous` (or a new record) updated to where `viewport`'s window is, recorded as an app window's saved
     /// placement is: where it last reported itself, or where the app last sent it. Its sizes and points are egui's, at
     /// the interface zoom, where the placement store keeps an app window's at zoom 1. A caller that places the window
-    /// at this placement sends it nothing. `None` before the window has reported its rect and scale.
+    /// at this placement sends it nothing. A window that reports only its inner rect has the outer corner the app last
+    /// sent it to. A report with no rect or no scale changes only whether `previous` is maximized or full screen.
+    /// `None` before the window has reported its rect and scale, unless such a report updates `previous`.
     #[doc(hidden)]
     pub fn placement(&self, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
@@ -650,6 +652,13 @@ impl WindowHost {
     #[doc(hidden)]
     pub fn keep_merged_with_status(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> (bool, Option<Vec2>) {
         super::viewport::keep_merged(&self.ctx, viewport, pos, size)
+    }
+
+    /// The inner size `viewport`'s window takes when [`Self::keep_merged`] is asked for `size` now: `size` within its
+    /// size limits. An unknown or held window takes no size yet, and this returns `size` as it is. Sends nothing.
+    #[doc(hidden)]
+    pub fn merged_size(&self, viewport: ViewportId, size: Vec2) -> Vec2 {
+        super::viewport::merged_size(&self.ctx, viewport, size)
     }
 
     /// The viewport of the container `id` while its window is open.
@@ -1035,6 +1044,12 @@ pub(super) fn desktop_scale_of(ctx: &Context, facts: &viewports::Facts) -> f32 {
 /// [`desktop_scale_of`], `None` where the window's scale is not known.
 fn shared_scale_of(ctx: &Context, facts: &viewports::Facts) -> Option<f32> {
     if super::shell::os_of(ctx) == craft_host::target::Os::Mac { Some(1.0) } else { scale_of(ctx, facts) }
+}
+
+/// The factor that takes a position in the points of a window with `facts`, at the interface zoom `zoom`, to the
+/// desktop space all the app's windows share ([`desktop_scale_of`]). `None` where the window's scale is not known.
+pub(super) fn desktop_per_point(ctx: &Context, facts: &viewports::Facts, zoom: f32) -> Option<f32> {
+    shared_scale_of(ctx, facts).map(|scale| scale * zoom).filter(|factor| factor.is_finite() && *factor > 0.0)
 }
 
 /// Records the pointer of the viewport a drag runs in, `local` in that viewport's coordinates, as a desktop

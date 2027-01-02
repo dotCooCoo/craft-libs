@@ -21,6 +21,37 @@ const INNER: [f32; 2] = [420.0, 310.0];
 /// The body the layers show.
 const BODY: Vec2 = Vec2::new(120.0, 60.0);
 
+/// Reports without a scale change only the saved window state, and only where they tell it, also after a report that
+/// tells nothing.
+#[trial]
+fn a_report_without_a_scale_saves_only_the_window_state_it_tells() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).placement(store.clone()));
+    let rect = Some(Rect::from_min_size(Pos2::new(120.0, 90.0), Vec2::from(INNER)));
+    let placed = ViewportInfo { inner_rect: rect, outer_rect: rect, native_pixels_per_point: Some(2.0), ..ViewportInfo::default() };
+    let no_scale = |maximized| ViewportInfo { maximized, ..ViewportInfo::default() };
+    for (report, maximized) in [
+        (placed.clone(), false),
+        (ViewportInfo { maximized: Some(true), ..placed }, true),
+        (no_scale(None), true),
+        (no_scale(Some(false)), false),
+        (no_scale(Some(true)), true),
+    ] {
+        windows.child_info(report.clone());
+        windows.frame(vec![], vec![], |ui| {
+            let props = ContainerProps::new()
+                .mount(Mount::viewport(Overlay::floating()))
+                .sizing(Sizing::Content)
+                .save(SaveKey::new("craft_ui_tests.partial_reports"));
+            Slab::new(props).label("Export").id_salt("window").show(ui, |ui, _| {
+                Block::new(BODY).show(ui);
+            });
+        });
+        let saved = store.lock().unwrap().get("craft_ui_tests.partial_reports").expect("the window's placement was saved");
+        assert_eq!((saved.maximized, saved.normal.size, saved.position_px), (maximized, INNER, Some([240, 180])), "{report:?}");
+    }
+}
+
 /// A viewport mount's window placement goes to the placement store under the container's save key, and the next
 /// run opens the window with it.
 #[trial]

@@ -18676,7 +18676,333 @@ fn a_macos_resize_keeps_an_explicit_outer_position_from_an_earlier_frame() {
         [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(reported.min)],
         "an outer report can replace the corner"
     );
-    assert_eq!(geometry(frame(reported, None, resize())), [ViewportCommand::InnerSize(size)], "the superseded command stays retired");
+    assert_eq!(
+        geometry(frame(reported, None, resize())),
+        [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(reported.min)],
+        "the corner that the last resize sent again stays, and the superseded command stays retired"
+    );
+    // The window moves while it reports only its inner rect, then its outer rect comes back at the same inner origin.
+    let moved = reported.translate(Vec2::splat(30.0));
+    let outer = Rect::from_min_max(moved.min - Vec2::new(0.0, 28.0), moved.max);
+    assert_eq!(geometry(frame(moved, None, None)), []);
+    assert_eq!(
+        geometry(frame(moved, Some(outer), resize())),
+        [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(outer.min)],
+        "the outer rect that comes back replaces a corner that a resize only sent again"
+    );
+    // The same after a move that an outer report confirmed.
+    let by = Vec2::splat(20.0);
+    assert_eq!(
+        geometry(frame(moved, Some(outer), Some(WindowAction::SetOuterPosition(outer.min + by)))),
+        [ViewportCommand::OuterPosition(outer.min + by)]
+    );
+    assert_eq!(geometry(frame(moved.translate(by), Some(outer.translate(by)), None)), []);
+    assert_eq!(geometry(frame(moved.translate(by * 2.0), None, None)), []);
+    assert_eq!(
+        geometry(frame(moved.translate(by * 2.0), Some(outer.translate(by * 2.0)), resize())),
+        [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(outer.min + by * 2.0)],
+        "the outer rect that comes back replaces the corner of a finished move"
+    );
+}
+
+/// Shows a tool window the user can resize.
+fn show_resizable_geometry_tool(ui: &mut egui::Ui) {
+    let overlay = Overlay::floating().fit(craft_ui::contract::overlay::OverlayFit::Resizable);
+    let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+    Palette { common: Common::new(), props }.label("Tool").id_salt("tool").show(ui, |_, _| {});
+}
+
+/// A resize in the frame of a new interface zoom sends the window back to the same desktop corner, in points at that
+/// zoom, before and after the window's own pass.
+#[trial]
+fn a_macos_resize_converts_its_corner_before_the_child_reports_the_new_zoom() {
+    for moved in [false, true] {
+        let windows = windows_on(Os::Mac);
+        let at = Rect::from_min_size(Pos2::new(100.0, 120.0), Vec2::new(400.0, 300.0));
+        windows.child_info(ViewportInfo {
+            inner_rect: Some(at),
+            outer_rect: Some(at),
+            native_pixels_per_point: Some(2.0),
+            ..ViewportInfo::default()
+        });
+        let viewport = builder_titled(&windows.frame(vec![], vec![], show_resizable_geometry_tool), "Tool").0;
+        let anchor = if moved {
+            let to = at.min + Vec2::new(30.0, 50.0);
+            windows.frame(vec![], vec![], |ui| {
+                show_resizable_geometry_tool(ui);
+                assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetOuterPosition(to)));
+            });
+            to
+        } else {
+            at.min
+        };
+        let zoom = 2.0;
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let inner_only = ViewportInfo {
+            inner_rect: Some(Rect::from_min_size(anchor / zoom + Vec2::new(0.0, 14.0), at.size() / zoom)),
+            native_pixels_per_point: Some(2.0),
+            ..ViewportInfo::default()
+        };
+        let size = at.size() / zoom + Vec2::new(0.0, 40.0);
+        for before_child in [true, false] {
+            windows.child_info(inner_only.clone());
+            let out = windows.frame(vec![], vec![], |ui| {
+                if !before_child {
+                    show_resizable_geometry_tool(ui);
+                }
+                assert_eq!(ui.ctx().zoom_factor(), zoom);
+                assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetInnerSize(size)));
+                if before_child {
+                    show_resizable_geometry_tool(ui);
+                }
+            });
+            let corners: Vec<_> = out
+                .commands
+                .iter()
+                .filter_map(|(id, command)| match command {
+                    ViewportCommand::OuterPosition(pos) if *id == viewport => Some(*pos),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                !corners.is_empty() && corners.iter().all(|pos| *pos * zoom == anchor),
+                "moved {moved}, before child {before_child}: {corners:?}"
+            );
+        }
+    }
+}
+
+/// The same reported x at twice the interface zoom can be a move on the desktop, even through a report without a rect.
+#[trial]
+fn a_macos_resize_keeps_a_move_reported_at_a_new_zoom() {
+    let windows = windows_on(Os::Mac);
+    let report = |rect| ViewportInfo { inner_rect: rect, outer_rect: rect, native_pixels_per_point: Some(2.0), ..ViewportInfo::default() };
+    let at = Rect::from_min_size(Pos2::new(100.0, 120.0), Vec2::new(400.0, 300.0));
+    windows.child_info(report(Some(at)));
+    let viewport = builder_titled(&windows.frame(vec![], vec![], show_resizable_geometry_tool), "Tool").0;
+
+    let zoom = 2.0;
+    windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+    windows.child_info(report(None));
+    windows.frame(vec![], vec![], show_resizable_geometry_tool);
+    windows.frame(vec![], vec![], show_resizable_geometry_tool);
+
+    let moved = Rect::from_min_size((at.min + Vec2::new(100.0, 0.0)) / zoom, at.size() / zoom);
+    windows.child_info(report(Some(moved)));
+    let out = windows.frame(vec![], vec![], |ui| {
+        show_resizable_geometry_tool(ui);
+        assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetInnerSize(moved.size() + Vec2::new(0.0, 40.0))));
+    });
+    assert!(out.commands.contains(&(viewport, ViewportCommand::OuterPosition(moved.min))), "{:?}", out.commands);
+}
+
+/// A minimized window gets no geometry until it reports that it is not minimized, or a rect with a size.
+#[trial]
+fn a_partial_report_keeps_geometry_held_until_the_palette_restores() {
+    let windows = windows_on(Os::Windows);
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+    let normal = ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+    windows.child_info(normal.clone());
+    let viewport = builder_titled(&windows.frame(vec![], vec![], show_resizable_geometry_tool), "Tool").0;
+    let explicit = ViewportInfo { minimized: Some(false), ..ViewportInfo::default() };
+    for (restoration, offset) in [(explicit, 30.0), (normal, 60.0)] {
+        let to = at.min + Vec2::splat(offset);
+        let check = |info, restored| {
+            windows.child_info(info);
+            let out = windows.frame(vec![], vec![], |ui| {
+                show_resizable_geometry_tool(ui);
+                assert_eq!(WindowHost::of(ui.ctx()).keep_merged_with_status(viewport, Some(to), None).0, restored);
+            });
+            assert_eq!(out.commands.contains(&(viewport, ViewportCommand::OuterPosition(to))), restored);
+        };
+        check(ViewportInfo { minimized: Some(true), ..ViewportInfo::default() }, false);
+        check(ViewportInfo { fullscreen: Some(false), ..ViewportInfo::default() }, false);
+        check(ViewportInfo { maximized: Some(false), ..ViewportInfo::default() }, false);
+        check(ViewportInfo { inner_rect: Some(Rect::ZERO), ..ViewportInfo::default() }, false);
+        check(restoration, true);
+    }
+}
+
+/// An outer report within half a pixel of the corner a move was sent to confirms the move, and one further away does not.
+#[trial]
+fn a_macos_move_rounded_to_the_previous_corner_is_settled() {
+    for (scale, rounded) in [(1.0, true), (2.0, false)] {
+        let windows = windows_on(Os::Mac);
+        let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+        let decoration = Vec2::new(0.0, 28.0);
+        let report = |outer: Rect, reports_outer: bool| ViewportInfo {
+            inner_rect: Some(Rect::from_min_max(outer.min + decoration, outer.max)),
+            outer_rect: reports_outer.then_some(outer),
+            native_pixels_per_point: Some(scale),
+            ..ViewportInfo::default()
+        };
+        windows.child_info(report(at, true));
+        let viewport = builder_titled(&windows.frame(vec![], vec![], show_resizable_geometry_tool), "Tool").0;
+        let requested = at.min + Vec2::new(0.375, -0.375);
+        let out = windows.frame(vec![], vec![], |ui| {
+            show_resizable_geometry_tool(ui);
+            assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetOuterPosition(requested)));
+        });
+        assert!(out.commands.contains(&(viewport, ViewportCommand::OuterPosition(requested))));
+        // The first report stays at the same corner. Then the user moves while only the inner rect is available.
+        windows.child_info(report(at, true));
+        windows.frame(vec![], vec![], show_resizable_geometry_tool);
+        let moved = at.translate(Vec2::new(30.0, 50.0));
+        windows.child_info(report(moved, false));
+        windows.frame(vec![], vec![], show_resizable_geometry_tool);
+        windows.child_info(report(moved, true));
+        let out = windows.frame(vec![], vec![], |ui| {
+            show_resizable_geometry_tool(ui);
+            assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetInnerSize(at.size() + Vec2::new(0.0, 75.0))));
+        });
+        let expected = if rounded { moved.min } else { requested };
+        assert!(out.commands.contains(&(viewport, ViewportCommand::OuterPosition(expected))), "scale {scale}: {:?}", out.commands);
+    }
+}
+
+/// A half-pixel move can round to the last reported corner even when converting to points slightly widens the gap.
+#[trial]
+fn a_macos_move_at_the_half_pixel_boundary_is_settled_at_fractional_zoom() {
+    let windows = windows_on(Os::Mac);
+    let (zoom, scale) = (1.25, 2.0);
+    windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+    windows.frame(vec![], vec![], |_| {});
+    let at = Rect::from_min_size(Pos2::new(201.0 / (zoom * scale), 100.0), Vec2::new(400.0, 300.0));
+    let decoration = Vec2::new(0.0, 28.0);
+    let report = |outer: Rect, reports_outer: bool| ViewportInfo {
+        inner_rect: Some(Rect::from_min_max(outer.min + decoration, outer.max)),
+        outer_rect: reports_outer.then_some(outer),
+        native_pixels_per_point: Some(scale),
+        ..ViewportInfo::default()
+    };
+    windows.child_info(report(at, true));
+    let viewport = builder_titled(&windows.frame(vec![], vec![], show_resizable_geometry_tool), "Tool").0;
+    let requested = Pos2::new(80.2, at.min.y);
+    let out = windows.frame(vec![], vec![], |ui| {
+        show_resizable_geometry_tool(ui);
+        assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetOuterPosition(requested)));
+    });
+    assert!(out.commands.contains(&(viewport, ViewportCommand::OuterPosition(requested))));
+    windows.frame(vec![], vec![], show_resizable_geometry_tool);
+
+    let moved = at.translate(Vec2::new(30.0, 50.0));
+    windows.child_info(report(moved, false));
+    windows.frame(vec![], vec![], show_resizable_geometry_tool);
+    windows.child_info(report(moved, true));
+    let out = windows.frame(vec![], vec![], |ui| {
+        show_resizable_geometry_tool(ui);
+        assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetInnerSize(at.size() + Vec2::new(0.0, 75.0))));
+    });
+    assert!(out.commands.contains(&(viewport, ViewportCommand::OuterPosition(moved.min))), "{:?}", out.commands);
+}
+
+/// A palette whose reports carry only an inner rect is known by the corner the app sent it to, in the frame of the
+/// command and after it. Without a command its outer corner is unknown, and so it is where windows have no positions.
+#[trial]
+fn a_window_that_reports_only_its_inner_rect_is_known_at_its_commanded_corner() {
+    use craft_ui::contract::overlay::OverlayFit;
+
+    let shells = EVERY_OS.map(|os| (ShellInfo::default().os(os).caps(Caps::native(os)), true));
+    for (shell, positions) in shells.into_iter().chain([(linux_on(Backend::Wayland), false)]) {
+        let os = (shell.os, positions);
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+        let show = |ui: &mut egui::Ui| {
+            let overlay = Overlay::floating().fit(OverlayFit::Resizable);
+            let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+            Palette { common: Common::new(), props }.label("Tool").id_salt("tool").show(ui, |_, _| {});
+        };
+        windows.child_info(ViewportInfo { inner_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+        let viewport = builder_titled(&windows.frame(vec![], vec![], show), "Tool").0;
+        let corners = |host: &WindowHost| {
+            [host.placement(viewport, None), host.observed_placement(viewport, None)]
+                .map(|place| place.expect("the window reported its size").position())
+        };
+        let commanded = at.min + Vec2::new(45.0, 60.0);
+        let expected: [Option<[f32; 2]>; 2] = [positions.then(|| commanded.into()); 2];
+        windows.frame(vec![], vec![], |ui| {
+            show(ui);
+            let host = WindowHost::of(ui.ctx());
+            assert_eq!(corners(&host), [None::<[f32; 2]>; 2], "{os:?}: an inner origin is no outer corner");
+            assert!(host.act(viewport, WindowAction::SetOuterPosition(commanded)));
+            assert_eq!(corners(&host), expected, "{os:?}: in the frame of the command");
+        });
+        // The inner rect follows the move, below a title bar.
+        let inner = Rect::from_min_size(commanded + Vec2::new(0.0, 28.0), at.size());
+        windows.child_info(ViewportInfo { inner_rect: Some(inner), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            show(ui);
+            let host = WindowHost::of(ui.ctx());
+            assert_eq!(corners(&host), expected, "{os:?}: after an inner-only report");
+            assert_eq!(host.placement(viewport, None).expect("the window is known").normal.size, [at.width(), at.height()], "{os:?}");
+        });
+        // The window gets a scale of 2 where it stands. Outside macOS its points are its pixels over its scale.
+        let per_pixel = if os.0 == Os::Mac { 1.0 } else { 0.5 };
+        let inner = Rect::from_min_size((inner.min.to_vec2() * per_pixel).to_pos2(), at.size());
+        let expected: [Option<[f32; 2]>; 2] = [positions.then(|| (commanded.to_vec2() * per_pixel).to_pos2().into()); 2];
+        windows.child_info(ViewportInfo { inner_rect: Some(inner), native_pixels_per_point: Some(2.0), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            show(ui);
+            assert_eq!(corners(&WindowHost::of(ui.ctx())), expected, "{os:?}: at a scale of 2");
+        });
+        // The app sends it on at that scale, and the window's own report of the same frame is at a scale of 1 again.
+        let report = |scale| ViewportInfo { inner_rect: Some(at), native_pixels_per_point: Some(scale), ..ViewportInfo::default() };
+        let sent = Pos2::new(90.0, 70.0);
+        let expected: [Option<[f32; 2]>; 2] = [positions.then(|| (sent.to_vec2() / per_pixel).to_pos2().into()); 2];
+        windows.child_info(report(1.0));
+        windows.child_listed(Some(report(2.0)));
+        windows.frame(vec![], vec![], |ui| {
+            assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetOuterPosition(sent)));
+            show(ui);
+            assert_eq!(corners(&WindowHost::of(ui.ctx())), expected, "{os:?}: sent in the frame of the new scale");
+        });
+        windows.child_listed(None);
+    }
+}
+
+/// A report without a rect or without a scale changes a known placement only by each window state it tells, and makes
+/// none of its own.
+#[trial]
+fn a_report_without_a_rect_or_scale_updates_only_the_state_of_a_known_placement() {
+    use craft_ui::contract::overlay::OverlayFit;
+
+    let windows = windows_on(Os::Windows);
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+    let report = ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+    let show = |ui: &mut egui::Ui| {
+        let overlay = Overlay::floating().fit(OverlayFit::Resizable);
+        let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+        Palette { common: Common::new(), props }.label("Tool").id_salt("tool").show(ui, |_, _| {});
+    };
+    windows.child_info(report);
+    let viewport = builder_titled(&windows.frame(vec![], vec![], show), "Tool").0;
+    let normal = WindowHost::of(&windows.ctx).placement(viewport, None).expect("the window reported its place");
+    assert_eq!((normal.position(), normal.maximized, normal.fullscreen), (Some(at.min.into()), false, false));
+    let in_state = |maximized, fullscreen| {
+        let mut place = normal.clone();
+        (place.maximized, place.fullscreen) = (maximized, fullscreen);
+        place
+    };
+    // What the report tells as maximized and full screen. A state it leaves out stays as it was, and a report that tells
+    // neither leaves no placement to take.
+    for (maximized, fullscreen) in
+        [(Some(true), Some(false)), (Some(false), Some(true)), (Some(true), None), (Some(false), None), (None, Some(false)), (None, None)]
+    {
+        for inner_rect in [None, Some(at)] {
+            windows.child_info(ViewportInfo { maximized, fullscreen, inner_rect, ..ViewportInfo::default() });
+            windows.frame(vec![], vec![], |ui| {
+                show(ui);
+                let host = WindowHost::of(ui.ctx());
+                for was in [(false, false), (true, false), (false, true)] {
+                    let told = host.placement(viewport, Some(in_state(was.0, was.1)));
+                    let tells = maximized.is_some() || fullscreen.is_some();
+                    let next = tells.then(|| in_state(maximized.unwrap_or(was.0), fullscreen.unwrap_or(was.1)));
+                    assert_eq!(told, next, "maximized {maximized:?}, full screen {fullscreen:?}, rect {inner_rect:?}, before: {was:?}");
+                }
+                assert_eq!(host.placement(viewport, None), None, "such a report makes no placement");
+            });
+        }
+    }
 }
 
 #[trial]
