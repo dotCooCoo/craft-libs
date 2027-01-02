@@ -1136,6 +1136,16 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
                 RailEvent::EditToolbarClicked => edit_toolbar_clicked = true,
             }
         }
+        eprintln!(
+            "RAIL active {} sizing {} editing {editing} pass {} ran {:?} id {:?} back {:?} raw {:?}",
+            crate::runtime::measure::active(ui.ctx()),
+            ui.is_sizing_pass(),
+            ui.ctx().cumulative_pass_nr(),
+            ran.as_ref().map(|r| (r.id, r.flags, r.rect)),
+            edit_toolbar,
+            edit_toolbar.and_then(|id| crate::contract::response_of(ui, id)).map(|r| (r.flags, r.rect)),
+            edit_toolbar.and_then(|id| ui.ctx().read_response(id)).map(|r| (r.flags, r.rect)),
+        );
         // A replayed grid sends nothing: its button is shown again, and its response is read back.
         let edit_toolbar = ran.or_else(|| edit_toolbar.and_then(|id| crate::contract::response_of(ui, id))).or(measured);
         // While the toolbar is edited the cell is a plain button, whose response's click is its own; otherwise the
