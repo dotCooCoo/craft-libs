@@ -2191,20 +2191,28 @@ mod tests {
 
         /// Makes round trips until the compositor has `taken` what it was given, and one more. The compositor sends the
         /// events for it before it answers that last one. The round trips run on a thread of their own, so a compositor
-        /// that does not answer fails the test after [`HANG_GUARD`]. One that has ended fails it at once.
+        /// that does not answer, or answers and never takes it, fails the test after [`HANG_GUARD`]. One that has ended
+        /// fails it at once.
         fn roundtrip_past(&self, taken: impl Fn() -> bool + Send + 'static) {
             let queue = Arc::clone(&self.queue);
             let (done, answered) = mpsc::channel();
+            let given_up = Arc::new(AtomicBool::new(false));
+            let stop = Arc::clone(&given_up);
             let trips = std::thread::spawn(move || {
                 let mut guard = queue.lock().unwrap_or_else(PoisonError::into_inner);
                 let (queue, globals) = &mut *guard;
                 while !taken() {
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
                     queue.roundtrip(globals).unwrap();
                 }
                 queue.roundtrip(globals).unwrap();
                 let _ = done.send(());
             });
-            answered.recv_timeout(HANG_GUARD).expect("the compositor answered the round trips");
+            let answer = answered.recv_timeout(HANG_GUARD);
+            given_up.store(true, Ordering::SeqCst);
+            answer.expect("the compositor took what it was given and answered the round trips");
             trips.join().unwrap();
         }
     }
