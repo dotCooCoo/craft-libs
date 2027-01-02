@@ -31,11 +31,13 @@ const ALLOWED: [(&str, &[&str]); 5] = [
         "crates/font-instructions/src/lib.rs",
         &[
             "FaceOutlines::new",
+            "FaceOutlines::new_within",
             "FaceOutlines::with_programs",
             "FaceOutlines::font",
             "FaceOutlines::location",
             "FaceOutlines::draw",
             "FaceOutlines::draw_within",
+            "FaceOutlines::parts_within",
             "FaceOutlines::program_points",
             "FaceOutlines::is_over_limit",
         ],
