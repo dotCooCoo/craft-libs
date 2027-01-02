@@ -1558,6 +1558,26 @@ fn a_jittery_double_click_inside_applies_with_no_move_committed() {
     assert_eq!(h.host.borrow().applied, 1, "the double click applies");
 }
 
+/// The second press of a double click inside that loses the box for a pass applies nothing at its release.
+#[trial]
+fn a_double_click_whose_press_lost_the_reach_applies_nothing() {
+    for (between, applied) in [(TransformReach::Box, 1), (TransformReach::Shown, 0)] {
+        let mut h = harness(BoxState::from_rect(RECT), |_| {});
+        let inside = h.screen(INSIDE);
+        frame(&mut h, vec![pointer::moved(inside)]);
+        frame(&mut h, vec![pointer::press(inside)]);
+        frame(&mut h, vec![pointer::release(inside)]);
+        frame(&mut h, vec![pointer::press(inside)]);
+        for reach in [between, TransformReach::Box] {
+            h.config.borrow_mut().reach = reach;
+            frame(&mut h, Vec::new());
+        }
+        frame(&mut h, vec![pointer::release(inside)]);
+        frame(&mut h, Vec::new());
+        assert_eq!(h.host.borrow().applied, applied, "{between:?} for a pass");
+    }
+}
+
 /// A secondary click on the session's box opens the mode menu (its rows are on the page) and is the box's alone: the
 /// tool host under it asks for no menu of its own. With the menu closed again, a secondary click away from the box
 /// opens none.
@@ -2156,6 +2176,7 @@ fn a_drag_ends_with_one_commit_when_the_reach_changes_under_it() {
         ("a strip, then shown", NEAR, turns, TransformReach::Shown),
         ("a strip that moves, then the strips that turn", NEAR, strips, turns),
         ("a strip that turns, then the strips that move", NEAR, turns, strips),
+        ("a strip, then narrower strips", NEAR, strips, TransformReach::MoveOnly { points: 2.0 }),
     ] {
         let (kept, expected) = reach_changes(from, before, before, false);
         assert_eq!(kept, [Seen::Begin, Seen::Commit], "{name}: the drag with the reach kept");

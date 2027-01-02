@@ -1537,7 +1537,8 @@ fn a_key_acts_on_the_anchor_picked_before_it_in_the_same_frame() {
     let toggled = |st: &State, knot: usize| st.changes == [PathEdit::toggle_curvature(1, kr(knot))];
     let inserted = |st: &State, knot: usize| st.inserts == [(1, kr(knot), 0.5)];
     let (direct, curvature) = (BezierTool::Direct, BezierTool::Curvature);
-    let cases: [Case<'_>; 13] = [
+    let both = |st: &State| st.deletes == [AnchorDelete::new(1, vec![kr(0), kr(1)], true)];
+    let cases: [Case<'_>; 18] = [
         (direct, &[Key::PageDown, Key::ArrowRight], &|st| moved(st, &[1])),
         (direct, &[Key::ArrowRight, Key::PageDown], &|st| moved(st, &[0])),
         (direct, &[Key::A, Key::ArrowRight], &|st| moved(st, &[0, 1, 2, 3])),
@@ -1546,6 +1547,12 @@ fn a_key_acts_on_the_anchor_picked_before_it_in_the_same_frame() {
         (direct, &[Key::PageDown, Key::Delete], &|st| deleted(st, 1)),
         (direct, &[Key::Delete, Key::PageDown], &|st| deleted(st, 0)),
         (direct, &[Key::PageDown, Key::Backspace], &|st| deleted(st, 1)),
+        (direct, &[Key::Delete, Key::PageDown, Key::Backspace], &both),
+        (direct, &[Key::Backspace, Key::PageDown, Key::Delete], &both),
+        (direct, &[Key::Delete, Key::PageDown, Key::Delete], &both),
+        (direct, &[Key::Delete, Key::Backspace], &|st| deleted(st, 0)),
+        // End picks an anchor of path 2, and the report names one path.
+        (direct, &[Key::Delete, Key::End, Key::Delete], &|st| deleted(st, 0)),
         (direct, &[Key::PageDown, Key::Insert], &|st| inserted(st, 1)),
         (direct, &[Key::Insert, Key::PageDown], &|st| inserted(st, 0)),
         (direct, &[Key::End, Key::Delete], &|st| st.deletes == [AnchorDelete::new(2, vec![KnotRef::new(1, 1)], true)]),
@@ -1569,6 +1576,42 @@ fn a_key_acts_on_the_anchor_picked_before_it_in_the_same_frame() {
     }
 }
 
+/// Each picking key of a frame starts from the part and the selection that the one before it left.
+#[trial]
+fn picking_keys_of_one_frame_start_from_what_the_one_before_left() {
+    use egui::{Key, Modifiers};
+    let all = (Key::A, Modifiers::COMMAND);
+    let (next, extend, last) = ((Key::PageDown, Modifiers::NONE), (Key::PageDown, Modifiers::SHIFT), (Key::End, Modifiers::NONE));
+    let second: Vec<KnotRef> = path_b().knot_refs().collect();
+    // The two keys, then the path and the anchors they leave selected.
+    let cases = [
+        ([all, extend], 1, vec![kr(0), kr(1), kr(2), kr(3)]),
+        ([extend, extend], 1, vec![kr(0), kr(1), kr(2)]),
+        ([next, extend], 1, vec![kr(1), kr(2)]),
+        ([last, all], 2, second),
+    ];
+    for (keys, path, anchors) in cases {
+        let mut h = two_paths();
+        for key in [Key::Tab, Key::Tab, Key::Home] {
+            h.fixture.key(key, Modifiers::NONE);
+        }
+        h.fixture.settle();
+        assert_eq!(h.state.borrow().selection.anchors, [kr(0)], "{keys:?}: the first anchor is selected");
+        h.fixture.frame(keys.map(|(key, mods)| key_press(key, mods)).to_vec()).settle();
+        let st = h.state.borrow();
+        assert_eq!((st.selection.path, &st.selection.anchors), (Some(path), &anchors), "{keys:?}");
+    }
+
+    // Select All shows every subpath, and Home after it keeps them shown.
+    let mut h = harness(vec![path_b()]);
+    h.update(|st| st.selection = sel(2, &[(0, 1)]).shown(Some(vec![0])));
+    h.fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(h.state.borrow().selection.shown, Some(vec![0]), "one subpath shows at first");
+    h.fixture.frame([all, (Key::Home, Modifiers::NONE)].map(|(key, mods)| key_press(key, mods)).to_vec()).settle();
+    let st = h.state.borrow();
+    assert_eq!((&st.selection.anchors, &st.selection.shown), (&vec![kr(0)], &Some(vec![0, 1])));
+}
+
 /// A Delete pressed while no anchor is selected is not the overlay's, also when a later key of the frame selects one: the
 /// next Delete deletes that anchor.
 #[trial]
@@ -1579,7 +1622,7 @@ fn a_delete_before_the_first_picked_anchor_is_left() {
     h.update(|st| st.selection = PathSelection::default());
     h.fixture.settle();
     assert!(h.state.borrow().selection.anchors.is_empty(), "nothing is selected");
-    h.fixture.frame([Key::Delete, Key::Home, Key::Delete].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+    h.fixture.frame([Key::Delete, Key::Home, Key::Delete, Key::PageDown].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
     assert_eq!(h.state.borrow().deletes, [AnchorDelete::new(1, vec![kr(0)], true)]);
 }
 

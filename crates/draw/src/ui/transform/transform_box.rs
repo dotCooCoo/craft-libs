@@ -691,6 +691,8 @@ struct Grip {
     part: BoxPart,
     /// The pressed part, as it was declared.
     reference: PartRef,
+    /// What of the box took the pointer at the press.
+    reach: TransformReach,
     /// The box the drag works from: the box at the press, its reference point moved by an Alt press.
     start: BoxState,
     /// The press in document space.
@@ -714,6 +716,7 @@ impl Default for Grip {
         Grip {
             part: BoxPart::Inside,
             reference: BOX.at(BoxPart::Inside.index()),
+            reach: TransformReach::Box,
             start: none,
             from: Point::ZERO,
             began: false,
@@ -1497,10 +1500,10 @@ impl<'a> TransformBox<'a> {
         let mut parts = self.pointer_parts();
         // The open press still reads the part it is on when the box no longer offers it, or offers it for another action
         // (the strips, which move or turn): a drag that began is followed to its release, and a press that did not begin
-        // one does nothing more.
+        // one does nothing more, also when only the width of the strips changed.
         let withdrawn = held.filter(|grip| {
             let offered = |&(reference, part): &(PartRef, BoxPart)| reference == grip.reference && (grip.moves_pivot || part == grip.part);
-            !parts.iter().any(offered)
+            !parts.iter().any(offered) || (!grip.began && grip.reach != self.reach)
         });
         if let Some(grip) = withdrawn {
             if grip.began {
@@ -1553,6 +1556,7 @@ impl<'a> TransformBox<'a> {
                     held = Some(Grip {
                         part,
                         reference,
+                        reach: self.reach,
                         start: begin,
                         from,
                         began: false,
@@ -1595,11 +1599,14 @@ impl<'a> TransformBox<'a> {
                 }
                 PressPhase::Release { start, click, .. } => {
                     // The release pass still reports the press's box and value; the slot ends with the press.
-                    if let Some(at_press) = cx.press_slot::<AtPress>().take() {
-                        self.report.at_press = Some(at_press);
+                    let at_press = cx.press_slot::<AtPress>().take();
+                    // The box saw this press and let it go when its reach changed.
+                    let let_go = at_press.is_some() && held.is_none();
+                    if at_press.is_some() {
+                        self.report.at_press = at_press;
                     }
-                    // A double click inside applies, whether or not the first press of the release was seen.
-                    let whole_box = withdrawn.is_none() && self.move_only().is_none();
+                    // A double click inside applies, also when its last press and release come in one pass.
+                    let whole_box = !let_go && withdrawn.is_none() && self.move_only().is_none();
                     if click && start.clicks >= 2 && start.button == PointerButton::Primary && part == BoxPart::Inside && whole_box {
                         self.report.apply = Some(ApplyBy::DoubleClick);
                     }

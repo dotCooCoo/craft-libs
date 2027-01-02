@@ -17,7 +17,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the app got no closing event. An app that keeps the reach for the whole press sees no change.
 - `BezierOverlay`: an arrow, Delete, Backspace, Insert or Enter acts on the anchor or handle that a key before it in the
   same frame picked. Before, it acted on the one picked earlier. Select All and the picking keys count in the order they
-  were pressed.
+  were pressed, and each starts from what the one before it left. Several Delete keys of one frame report the anchors of
+  all of them on one path. Before, only one of them was reported.
 - The compass and the angle guide of `RotateViewTool` are painted at every zoom. Before, they were missing at the lowest
   zoom on a display at 300 %. The angle guide's label keeps the `space.gap.section` token's distance from the centre: 12
   points in the compact size as before, 16 in the comfortable one.

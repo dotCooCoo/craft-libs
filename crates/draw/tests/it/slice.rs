@@ -1110,6 +1110,17 @@ fn a_held_gesture_ends_once_when_the_app_changes_the_slices() {
     // No slice is added or removed: the two last ones change numbers, or the pressed one gets a number of its own.
     let swap: Change = |slices| (slices[3].number, slices[4].number) = (5, 4);
     let renumber: Change = |slices| slices[3].number = 9;
+    // As many slices as before, but slice 1 made room for a new one: number 4 is slice 5 now.
+    let replace: Change = |slices| {
+        slices.retain(|slice| slice.id != Some(1));
+        slices.iter_mut().for_each(|slice| slice.number -= 1);
+        slices.push(SliceItem::new(5, Some(6), Rect::new(300.0, 20.0, 380.0, 60.0), SliceOrigin::User));
+    };
+    // Slice 5 shows in two pieces, the first with the pressed number.
+    let split: Change = |slices| {
+        (slices[3].number, slices[4].number) = (5, 4);
+        slices.push(SliceItem::new(6, Some(5), Rect::new(300.0, 210.0, 380.0, 240.0), SliceOrigin::User));
+    };
     let (middle, corner) = ((200.0, 165.0), (240.0, 200.0));
     for (name, (x, y), change, commits) in [
         ("a move, removed", middle, remove, false),
@@ -1120,6 +1131,10 @@ fn a_held_gesture_ends_once_when_the_app_changes_the_slices() {
         ("a resize, numbers swapped", corner, swap, true),
         ("a move, no slice has the number", middle, renumber, true),
         ("a resize, no slice has the number", corner, renumber, true),
+        ("a move, a slice replaced", middle, replace, false),
+        ("a resize, a slice replaced", corner, replace, false),
+        ("a move, another slice in pieces", middle, split, true),
+        ("a resize, another slice in pieces", corner, split, true),
     ] {
         let mut slices = items();
         slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));

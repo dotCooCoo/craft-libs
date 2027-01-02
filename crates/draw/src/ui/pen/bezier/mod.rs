@@ -36,6 +36,7 @@ use craft_ui::style::DataColor;
 use craft_ui::style::{Flags, StyleCx};
 use egui::{Pos2, Rect, Response};
 use kurbo::ParamCurve as _;
+use std::collections::BTreeSet;
 
 use hit_test::{Shown, nearest_on_screen, other_handles, shown_handles};
 pub use mark::{AnchorsShown, HitMark, SegmentMark};
@@ -674,7 +675,9 @@ fn outlines(paths: &[EditPath], view: &ObjectView) -> Vec<Vec<PaintShape>> {
 ///   the selected anchors or the picked handle (⌥ alone); Delete and Backspace report
 ///   [`delete`](BezierOutput::delete) under the tools that delete anchors (Direct, DirectConvert, Convert, Curvature,
 ///   Add Anchor, Delete Anchor), Insert [`insert`](BezierOutput::insert) halfway along the segment leaving the picked
-///   anchor; Escape leaves the selection and goes to the window.
+///   anchor; Escape leaves the selection and goes to the window. Keys of one frame act in the order they were pressed:
+///   each starts from the part and the selection that the picking keys before it left, among the parts shown when the
+///   frame began.
 /// - The anchor tools ([`BezierTool::AddAnchor`], [`BezierTool::DeleteAnchor`], [`BezierTool::AutoAddDelete`]) and
 ///   [`BezierTool::Curvature`] take only a press that hits what they edit, and draw the [`HitMark`] of what a press
 ///   would take under the pointer. [`segment_mark`](Self::segment_mark), [`anchors`](Self::anchors) and
@@ -1106,7 +1109,12 @@ impl<'a> BezierOverlay<'a> {
     /// The selection of `anchors` and `segment` of `path`. On the selection's path it keeps the subpaths shown and
     /// adds those of the selected anchors and segment, so a selected anchor always shows.
     fn selecting(&self, path: u64, anchors: Vec<KnotRef>, segment: Option<KnotRef>) -> PathSelection {
-        let shown = self.selection.shown.as_ref().filter(|_| self.selection.path == Some(path)).map(|shown| {
+        Self::selecting_from(self.selection, path, anchors, segment)
+    }
+
+    /// As [`selecting`](Self::selecting), with `before` in place of the host's selection.
+    fn selecting_from(before: &PathSelection, path: u64, anchors: Vec<KnotRef>, segment: Option<KnotRef>) -> PathSelection {
+        let shown = before.shown.as_ref().filter(|_| before.path == Some(path)).map(|shown| {
             let mut shown = shown.clone();
             for subpath in anchors.iter().chain(&segment).map(|k| k.subpath) {
                 if !shown.contains(&subpath) {
@@ -1807,23 +1815,24 @@ impl<'a> BezierOverlay<'a> {
             _ => false,
         };
         while let Some((intent, place)) = cx.intents().take_where_placed(picks) {
+            let (focused, before) = acting.at(place);
+            let before = before.clone();
             let (mv, mods) = match intent {
                 Intent::Move(mv, mods) => (mv, mods),
                 Intent::Edit(EditCommand::SelectAll) if keyed => {
-                    if let Some(path) = self.focused_path(paths, current) {
-                        self.report.select = Some(self.selecting(path.key, path.knot_refs().collect(), None));
-                        let item = acting.at(place).0;
-                        acting.picks.push(Picked { place, item, select: self.report.select.clone() });
+                    if let Some(path) = Self::focused_path(before.path, paths, focused) {
+                        self.report.select = Some(Self::selecting_from(&before, path.key, path.knot_refs().collect(), None));
+                        acting.picks.push(Picked { place, item: focused, select: self.report.select.clone() });
                     }
                     continue;
                 }
                 _ => continue,
             };
-            let here = current.and_then(|c| keyboard.iter().position(|item| item.part() == c.part()));
+            let here = focused.and_then(|c| keyboard.iter().position(|item| item.part() == c.part()));
             let picked: Option<&Item> = match mv {
                 NavMove::PageDown | NavMove::PageUp if mods.extend => {
                     let anchors: Vec<&Item> = keyboard.iter().copied().filter(|item| item.kind == Kind::Anchor).collect();
-                    let at = current.and_then(|c| anchors.iter().position(|a| a.path == c.path && a.knot == c.knot));
+                    let at = focused.and_then(|c| anchors.iter().position(|a| a.path == c.path && a.knot == c.knot));
                     step(anchors.len(), at, mv == NavMove::PageDown).and_then(|i| anchors.get(i).copied())
                 }
                 NavMove::PageDown | NavMove::PageUp => step(keyboard.len(), here, mv == NavMove::PageDown).and_then(|i| keyboard.get(i).copied()),
@@ -1834,11 +1843,11 @@ impl<'a> BezierOverlay<'a> {
             let Some(item) = picked else { continue };
             cx.focus_part(item.part());
             if item.kind == Kind::Anchor {
-                let mut anchors = if mods.extend && self.selection.path == Some(item.key) { self.selection.anchors.clone() } else { Vec::new() };
+                let mut anchors = if mods.extend && before.path == Some(item.key) { before.anchors.clone() } else { Vec::new() };
                 if !anchors.contains(&item.knot) {
                     anchors.push(item.knot);
                 }
-                self.report.select = Some(self.selecting(item.key, anchors, None));
+                self.report.select = Some(Self::selecting_from(&before, item.key, anchors, None));
             }
             acting.picks.push(Picked { place, item: Some(item), select: self.report.select.clone() });
         }
@@ -1886,19 +1895,26 @@ impl<'a> BezierOverlay<'a> {
         // Delete is the overlay's only under the tools that delete anchors, and only with anchors selected when it is
         // pressed: under Anchors and Auto Add/Delete it is left for the pen draft.
         if self.tool.deletes() {
-            for key in [true, false].map(|forward| Intent::delete(forward, Granularity::Unit)) {
-                let taken = cx.intents().take_where_at(|intent, place| *intent == key && acting.anchors(place).is_some());
-                if let Some((path, anchors)) = taken.and_then(|(_, place)| acting.anchors(place)) {
-                    self.report.delete = Some(AnchorDelete::new(path, anchors.to_vec(), true));
+            let deletes = [true, false].map(|forward| Intent::delete(forward, Granularity::Unit));
+            let mut pressed: Option<AnchorDelete> = None;
+            while let Some((_, place)) = cx.intents().take_where_at(|intent, place| deletes.contains(intent) && acting.anchors(place).is_some()) {
+                let Some((path, anchors)) = acting.anchors(place) else { continue };
+                // The report names one path, the first key's.
+                let delete = pressed.get_or_insert_with(|| AnchorDelete::new(path, Vec::new(), true));
+                if delete.path == path {
+                    let reported: BTreeSet<KnotRef> = delete.anchors.iter().copied().collect();
+                    delete.anchors.extend(anchors.iter().filter(|knot| !reported.contains(*knot)));
                 }
+            }
+            if pressed.is_some() {
+                self.report.delete = pressed;
             }
         }
     }
 
-    /// The path ⌘A selects: the selection's, else the picked part's, else the only one.
-    fn focused_path<'p>(&self, paths: &'p [EditPath], part: Option<&Item>) -> Option<&'p EditPath> {
-        self.selection
-            .path
+    /// The path ⌘A selects: `selected`, the selection's, else the picked part's, else the only one.
+    fn focused_path<'p>(selected: Option<u64>, paths: &'p [EditPath], part: Option<&Item>) -> Option<&'p EditPath> {
+        selected
             .and_then(|key| Self::path(paths, key))
             .or_else(|| part.and_then(|item| paths.get(item.path)))
             .or_else(|| if paths.len() == 1 { paths.first() } else { None })
@@ -1991,7 +2007,9 @@ pub struct BezierOutput {
     pub insert: Option<(u64, KnotRef, f64)>,
     /// Delete or Backspace with anchors selected under a tool that deletes (Direct, Convert, Curvature, Add Anchor,
     /// Delete Anchor): remove these anchors of a path (Delete Anchor Point), `segments` true; a Delete Anchor click
-    /// on an anchor reports that one anchor with `segments` false.
+    /// on an anchor reports that one anchor with `segments` false. Several Delete keys of one frame report the anchors
+    /// of all of them, without those of another path than the first one's. The knots are those of the paths the overlay
+    /// was given, also when the pass reports an [`insert`](Self::insert) too.
     pub delete: Option<AnchorDelete>,
     /// A press landed on empty canvas, outside every path, under Direct Selection (the press of its marquee), Add
     /// Anchor (which also deselects the anchors, [`select`](Self::select)) or Delete Anchor. Under the other tools the

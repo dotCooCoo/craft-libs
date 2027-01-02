@@ -204,12 +204,12 @@ impl Outcome for SliceOverlayOutput {
 }
 
 /// A user slice as it was at a press, to tell in a later pass whether its number still names it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct PressedSlice {
     number: usize,
     id: Option<u32>,
-    /// How many stored slices there were.
-    stored: usize,
+    /// The ids of the stored slices there were ([`stored`]).
+    stored: Vec<u32>,
 }
 
 impl PressedSlice {
@@ -229,9 +229,12 @@ impl PressedSlice {
     }
 }
 
-/// The number of stored slices in `items`.
-fn stored(items: &[SliceItem]) -> usize {
-    items.iter().filter(|item| item.id.is_some()).count()
+/// The ids of the stored slices in `items`, in ascending order, each once however many pieces the slice has.
+fn stored(items: &[SliceItem]) -> Vec<u32> {
+    let mut ids: Vec<u32> = items.iter().filter_map(|item| item.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 /// What a press took, kept from its press to its release.

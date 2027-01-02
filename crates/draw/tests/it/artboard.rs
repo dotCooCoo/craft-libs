@@ -396,18 +396,35 @@ fn a_second_label_drag_right_after_the_first_moves_the_board_again() {
 }
 
 /// A label drag whose label hides before the release (the board renamed to nothing, as zooming out hides it) still
-/// ends: the release reaches the held label and commits the move.
+/// ends: the release reaches the held label and commits the move of a board with a key. Without a key the name tells
+/// the boards apart, so the move ends in one cancel.
 #[trial]
 fn a_label_drag_ends_when_the_label_hides_during_it() {
-    let mut rig = overlay();
-    let label =
-        rig.fixture.fixture().part_rect(rig.id.get().expect("the overlay's id"), craft_behavior::PartKey::new("label").at(0)).expect("a label area");
-    let by = Vec2::new(30.0, 20.0);
-    rig.fixture.press_at(label.center()).move_to(label.center() + by * 0.5);
-    rig.items.borrow_mut()[0].name.clear();
-    rig.fixture.move_to(label.center() + by).release_at(label.center() + by);
-    let events: Vec<ArtboardEvent> = rig.log.borrow_mut().drain(..).collect();
-    assert!(moved_by(&events).is_some_and(|offset| offset.x > 0.0 && offset.y > 0.0), "the move commits on the release: {events:?}");
+    for key in [Some(1), None] {
+        let mut rig = overlay();
+        rig.items.borrow_mut()[0].key = key;
+        let label = rig
+            .fixture
+            .fixture()
+            .part_rect(rig.id.get().expect("the overlay's id"), craft_behavior::PartKey::new("label").at(0))
+            .expect("a label area");
+        let by = Vec2::new(30.0, 20.0);
+        rig.fixture.press_at(label.center()).move_to(label.center() + by * 0.5);
+        rig.items.borrow_mut()[0].name.clear();
+        rig.fixture.move_to(label.center() + by).release_at(label.center() + by);
+        let events: Vec<ArtboardEvent> = rig.log.borrow_mut().drain(..).collect();
+        let cancels = events
+            .iter()
+            .filter(|event| matches!(event, ArtboardEvent::Move { event: EditEvent::Cancel { reason: CancelReason::HostChanged, .. }, .. }))
+            .count();
+        if key.is_some() {
+            assert!(moved_by(&events).is_some_and(|offset| offset.x > 0.0 && offset.y > 0.0), "the move commits on the release: {events:?}");
+            assert_eq!(cancels, 0, "{events:?}");
+        } else {
+            assert!(moved_by(&events).is_none(), "{events:?}");
+            assert_eq!(cancels, 1, "the move ends in one cancel: {events:?}");
+        }
+    }
 }
 
 /// With the labels alone, as an app's move tool shows the overlay: the label shows the given cursor and a press on it
