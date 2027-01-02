@@ -472,6 +472,7 @@ impl<'a> WarpGrid<'a> {
                     Target::Split => {
                         if let Some(at) = mesh.split_at(self.preset, self.bounds, self.split, held.quick, view.to_doc(pos)) {
                             let edit = at.edit();
+                            cx.memory::<Slot>().selected_anchors.clear();
                             cx.set(self.apply(mesh, &edit));
                             self.report.note(edit);
                         }
@@ -546,18 +547,26 @@ impl<'a> WarpGrid<'a> {
     }
 
     /// The keys of the picked point: the arrows move it, Enter splits its patch under a split tool. With no split tool,
-    /// Enter toggles an anchor reached by keyboard; one picked by the pointer leaves it to the canvas's tool.
-    fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh) {
+    /// Enter toggles an anchor reached by keyboard; one picked by the pointer leaves it to the canvas's tool. `cut` is what a
+    /// split of this pass made of `mesh`: the keys act on it, where the picked point has another number.
+    fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh, cut: Option<&WarpMesh>) {
         let focused = cx.active_part().filter(|part| part.key == POINT).and_then(|part| part.index).map(|index| index as usize);
         let Some(index) = focused else { return };
         let slot = cx.memory::<Slot>();
-        slot.picked = Some(index);
         let by_pointer = slot.pressed.is_some_and(|(pressed, _)| pressed == index);
         slot.pressed = match slot.pressed {
             Some((pressed, _)) if pressed == index => Some((pressed, true)),
             Some((_, true)) => None,
             other => other,
         };
+        let (mesh, index) = match cut {
+            Some(cut) => {
+                let Some(index) = cut.index_from(mesh, index) else { return };
+                (cut, index)
+            }
+            None => (mesh, index),
+        };
+        slot.picked = Some(index);
         // A running drag keeps the Enter and the arrows pressed during it, and does nothing with them.
         let dragging = cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began);
         if self.split.is_none() && mesh.anchor_of(index) == Some(index) && (dragging || !by_pointer) && cx.intents().take(Intent::Submit) && !dragging
@@ -715,7 +724,10 @@ impl Component for WarpGrid<'_> {
             slot.knots = (mesh.us.clone(), mesh.vs.clone());
         }
         self.run_pointer(cx, &space, &mesh);
-        self.run_keys(cx, &space, &mesh);
+        let split = self.report.edits.iter().any(|edit| matches!(edit, WarpEdit::Split { .. }));
+        let cut = if split { cx.value().filter(|mesh| mesh.is_valid()).cloned() } else { None };
+        self.run_keys(cx, &space, &mesh, cut.as_ref());
+        let mesh = cut.unwrap_or(mesh);
         let picked = cx.memory::<Slot>().picked.filter(|&index| index < mesh.points.len() && mesh.anchor_of(index).is_some());
         cx.memory::<Slot>().picked = picked;
         self.report.picked = picked;

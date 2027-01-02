@@ -840,11 +840,10 @@ impl Strip<'_> {
             && crate::runtime::ime::marked_at(ctx, viewport, batch.place)
     }
 
-    /// Whether `text` is typed behind a key that can open a list (`opens_list`). The space that a press of Space types is
-    /// part of that press.
+    /// Whether `text` is typed behind a key that can open a list (`opens_list`). What the press right before it types is part
+    /// of that press: the space of Space, and the character of a claimed Alt+W.
     fn text_follows_opening(&self, batch: &Batch, text: &str) -> bool {
-        let of_space = text == " " && batch.presses.last().is_some_and(|press| press.key == Key::Space);
-        !of_space && self.opens_list(batch)
+        !batch.last_press.as_ref().is_some_and(|last| last.types(text)) && self.opens_list(batch)
     }
 
     /// Where the input behind a press of `key` with `mods` at `place` starts to wait for the next frame, when the press takes
@@ -964,10 +963,10 @@ impl Strip<'_> {
         }
     }
 
-    /// Whether a text field has the focus. A document editor reads the input method's edits and its keys in the order they
-    /// arrived, so it is none.
+    /// Whether a text field has the focus. An editor part reads the input method's edits and its keys in the order they
+    /// arrived (`KeyUse::reads_in_order`), so it is none.
     fn in_text_field(&self) -> bool {
-        self.stop_keys.is_some_and(|keys| keys.owner == OwnerClass::Text && !keys.is_document_editor())
+        self.stop_keys.is_some_and(|keys| keys.owner == OwnerClass::Text && !keys.reads_in_order)
     }
 
     /// Whether `event` waits for the next frame: an event before it split the pass there, or `ends` says that it ends the
