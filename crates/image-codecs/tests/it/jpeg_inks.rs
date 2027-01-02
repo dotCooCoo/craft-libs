@@ -198,18 +198,21 @@ fn matches_the_reference_reader() {
     assert!(seen > refused);
 }
 
-/// zune-jpeg 0.5 panics on some subsampled CMYK frames whose first component isn't the largest
-/// (here `jpeg-encoder`'s 2×2 K with C, M and Y at 1×1, progressive): an error, not a panic.
+/// A small progressive file whose K has more samples than C, M and Y (`jpeg-encoder` writes K at 2×2
+/// and the others at 1×1) is read with its inks.
 #[test]
-fn frames_zune_panics_on_are_errors() {
+fn a_small_file_with_k_sampled_largest_has_its_inks() {
     for (w, h) in [(1u16, 1u16), (3, 3)] {
         let mut out = Vec::new();
         let mut enc = jpeg_encoder::Encoder::new(&mut out, 70);
         enc.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
         enc.set_progressive(true);
-        enc.encode(&vec![9; usize::from(w * h) * 4], w, h, jpeg_encoder::ColorType::Cmyk).unwrap();
-        assert!(std::panic::catch_unwind(|| reference_inks(&out)).is_err(), "the reference reader panics on {w}x{h}");
-        assert!(matches!(decode_jpeg_inks(&out, &Limits::default()), Err(CodecError::Unsupported { .. })), "{w}x{h}");
+        enc.encode(&[20, 90, 160, 230].repeat(usize::from(w * h)), w, h, jpeg_encoder::ColorType::Cmyk).unwrap();
+        let read = decode_jpeg_inks(&out, &Limits::default()).unwrap();
+        assert_eq!(read.dimensions(), (u32::from(w), u32::from(h)));
+        for inks in read.data().as_chunks::<4>().0 {
+            assert!(inks.iter().zip([20u8, 90, 160, 230]).all(|(a, b)| a.abs_diff(b) <= 4), "{w}x{h}: {inks:?}");
+        }
         assert_eq!((jpeg_components(&out), jpeg_dimensions(&out)), (Some(4), Some((u32::from(w), u32::from(h)))));
     }
 }

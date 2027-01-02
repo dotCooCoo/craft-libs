@@ -85,8 +85,6 @@ pub fn decode_jpeg_inks(bytes: &[u8], limits: &Limits) -> Result<Image, CodecErr
         return Err(bad("the scan data is too short for the frame it declares"));
     }
     d.set_options(DecoderOptions::default().jpeg_set_out_colorspace(space));
-    // zune-jpeg 0.5 asserts on some subsampled four-component frames whose first component isn't
-    // the largest (a scratch row too short for its upsampler): that is an error here, not a panic.
     let mut data = decode_samples(&mut d, &file, |e| CodecError::unsupported(Format::Jpeg, format!("inks: {e}")))?
         .ok_or_else(|| CodecError::unsupported(Format::Jpeg, "inks: zune-jpeg failed on this file"))?;
     for p in data.as_chunks_mut::<4>().0 {

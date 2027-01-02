@@ -38,6 +38,7 @@ mod jp2_feature;
 #[cfg(feature = "jp2")]
 mod jp2_memory;
 mod jpeg_inks;
+mod jpeg_layouts;
 mod jpeg_photoshop;
 #[cfg(feature = "jpegls")]
 mod jpegls_oracle;

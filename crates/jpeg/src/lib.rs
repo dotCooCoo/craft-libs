@@ -207,13 +207,12 @@ pub fn frame(b: &[u8]) -> Option<FrameKind> {
 }
 
 /// Whether `bytes` are a progressive JPEG whose frame samples some component more finely (across
-/// or down) than its first. zune-jpeg 0.5.15, the decoder behind `image`, asserts in its upsampler
-/// on such a frame (etemesi254/zune-image#236; fixed there by 36007420, unreleased as of
-/// 0.5.16-rc3), and in the browser a panic aborts the page. Until the fix ships, such a JPEG is
-/// refused from its header: the decoder refuses the larger ones itself, so nothing that decoded is
-/// lost. Baseline frames of the same shape decode and are left to it.
-/// shortcut: remove this check (and its callers' early return) once `Cargo.lock` has zune-jpeg
-/// 0.5.16 or later.
+/// or down) than its first. zune-jpeg up to 0.5.15, the decoder behind `image`, asserts in its
+/// upsampler on such a frame (etemesi254/zune-image#236), and in the browser a panic aborts the page.
+/// A program built with one of those versions refuses such a JPEG from its header: the decoder
+/// refuses the larger ones itself, so nothing that decoded is lost. Baseline frames of the same shape
+/// decode and are left to it. zune-jpeg 0.5.17 and later decode these frames.
+/// shortcut: remove this check once no caller's `Cargo.lock` has a zune-jpeg before 0.5.17.
 pub fn finer_than_first(bytes: &[u8]) -> bool {
     [0, 1].into_iter().filter_map(|extra| zune_frame_segment(bytes, extra)).any(|(marker, seg)| marker == 0xC2 && later_is_finer(seg))
 }

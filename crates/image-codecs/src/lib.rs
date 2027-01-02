@@ -374,8 +374,9 @@ pub struct JpegInfo {
     /// Bytes of DCT coefficients [`decode`] holds at once beside its output when it can't turn
     /// the frame into rows as it reads: an 8-bit progressive frame (SOF2), whose scans refine
     /// every block in turn, or an 8-bit Huffman one (SOF0, SOF1) whose first scan lacks some of
-    /// its components. Every block of every component at its own sampling, 64 16-bit values
-    /// each; 0 for the frames it decodes a line of MCUs at a time.
+    /// its components. That is every block of every component at its own sampling: 136 bytes for
+    /// each in a progressive frame, 256 in a sequential one. 0 for the frames it decodes a line of
+    /// MCUs at a time.
     pub held_coefficients: u64,
 }
 

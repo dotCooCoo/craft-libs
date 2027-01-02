@@ -48,6 +48,27 @@ fn linear_light_is_written_into_one_buffer() {
     });
 }
 
+/// `JpegInfo::held_coefficients` is what a decode holds beside its samples, for a file with a scan for
+/// each component and for a progressive one.
+#[test]
+fn a_jpeg_decode_holds_the_coefficients_that_its_header_reports() {
+    peak_memory::isolated("decode_peak_memory::a_jpeg_decode_holds_the_coefficients_that_its_header_reports", || {
+        let samples: Vec<u8> = (0..1024 * 1024 * 3).map(|i| (i / 24 % 251) as u8).collect();
+        for (name, progressive) in [("a scan for each component", false), ("progressive", true)] {
+            let mut file = Vec::new();
+            let mut encoder = jpeg_encoder::Encoder::new(&mut file, 75);
+            encoder.set_progressive(progressive);
+            encoder.set_optimized_huffman_tables(true);
+            encoder.encode(&samples, 1024, 1024, jpeg_encoder::ColorType::Rgb).unwrap();
+            let held = jpeg_info(&file).unwrap().held_coefficients;
+            let (image, grown) = peak_memory::growth(|| decode(&file).unwrap());
+            let size = image.data().len() as u64;
+            assert!(held > 0 && grown > held, "{name}: {held} bytes reported, and the peak rose by {grown}");
+            stays_below(name, size, grown - held, 3);
+        }
+    });
+}
+
 #[cfg(feature = "jpegls")]
 #[test]
 fn a_jpeg_ls_decode_holds_its_samples_once() {
