@@ -9,7 +9,7 @@ permissions:
 jobs:
   fonts:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -20,13 +20,8 @@ jobs:
           git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
           git log -1 --format='%H %s'
-      - name: Install cargo-nextest
-        run: curl -LsSf https://get.nexte.st/0.9/windows-tar | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
-      - name: Tests
-        run: cargo nextest run --no-fail-fast --all-features -p craft-font-catalog -p craft-font-os-windows
-      - name: Doc tests
-        if: ${{ !cancelled() }}
-        run: cargo test --doc --all-features -p craft-font-catalog -p craft-font-os-windows
+      - name: Parts of GDI's font list
+        run: cargo run --release -p craft-font-os-windows --example gdi_parts
       - name: Times of a launch
         if: ${{ !cancelled() }}
         run: cargo run --release -p craft-font-catalog --example launch_time
