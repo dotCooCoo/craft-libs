@@ -73,23 +73,27 @@ fn arrow_keys_back_to_the_preset_in_one_pass_keep_the_stored_color() {
     assert_eq!(*steps.borrow(), [(Some(start), next), (Some(next), start)], "one edit for each key");
 }
 
-/// A preset that assistive technology picks in the pass of a drag on Density names the density from before the drag, so
-/// undoing the pick does not bring back a density that the drag only proposed.
+/// A preset that assistive technology picks in the pass in which a drag on Density moves names the value that the pass
+/// started with, and not the density that the drag proposes in it. A second pick in a later pass names the first one.
 #[trial]
-fn a_preset_picked_during_a_density_drag_names_the_density_from_before_the_drag() {
+fn a_preset_picked_during_a_density_drag_names_the_value_that_its_pass_started_with() {
     let start = PhotoFilter::default();
     let (mut fixture, held, steps) = step_rig(start);
     let (list, slider) = (fixture.by_role(Role::COMBO_BOX)[0], fixture.by_role(Role::SLIDER)[0]);
     let (from, by) = (slider.center(), vec2(30.0, 0.0));
     fixture.drag_hold_at(from, by);
-    let proposed = held.borrow().density;
-    assert!((proposed - start.density).abs() > 1.0, "the dragged density applies at once: {proposed}");
-    let at = PhotoFilterPreset::ALL.iter().position(|preset| *preset == PhotoFilterPreset::Warming81).expect("the preset is listed");
-    let pick = access_request_on(AccessActionKind::SetValue(at as f64), &list);
-    fixture.frame(vec![pointer::moved(from + by * 1.5), pick]);
+    let mut named = Vec::new();
+    for (reach, preset) in [(1.5, PhotoFilterPreset::Warming81), (2.0, PhotoFilterPreset::Cooling80)] {
+        let now = *held.borrow();
+        assert!((now.density - start.density).abs() > 1.0, "the dragged density applies at once: {}", now.density);
+        named.push((Some(now), preset.color()));
+        let at = PhotoFilterPreset::ALL.iter().position(|each| *each == preset).expect("the preset is listed");
+        let pick = access_request_on(AccessActionKind::SetValue(at as f64), &list);
+        fixture.frame(vec![pointer::moved(from + by * reach), pick]);
+    }
     let picks: Vec<_> = steps.borrow().iter().map(|(before, after)| (*before, after.color)).collect();
-    assert_eq!(picks, [(Some(start), PhotoFilterPreset::Warming81.color())]);
-    fixture.release_at(from + by * 1.5).settle();
+    assert_eq!(picks, named);
+    fixture.release_at(from + by * 2.0).settle();
 }
 
 /// The node of `role` named `name`.
