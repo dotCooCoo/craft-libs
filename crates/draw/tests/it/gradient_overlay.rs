@@ -753,6 +753,33 @@ fn focus_line(s: &mut Shown) {
     s.fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
 }
 
+/// Arrows that bring the line or the elliptical ratio back in one frame are no edit, also where a step on and back gives
+/// another number, and an arrow alone is one.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_leave_the_gradient_as_it_was() {
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let tap = |key| [press(key, Modifiers::NONE), release(key, Modifiers::NONE)];
+    for ratio in [false, true] {
+        let mut s = shown_styled(false, GradientStyle::Radial, true);
+        {
+            let mut value = s.value.borrow_mut();
+            value.line.start.x = 255.6;
+            value.aspect_ratio = 1.95;
+        }
+        focus_line(&mut s);
+        if ratio {
+            s.fixture.key(Key::End, Modifiers::NONE).settle();
+            let handle = s.fixture.by_label("Elliptical ratio").unwrap();
+            assert_eq!(s.fixture.tree().focused_key(), handle.node);
+        }
+        let before = s.value.borrow().clone();
+        s.fixture.frame([Key::ArrowRight, Key::ArrowLeft].into_iter().flat_map(tap).collect()).settle();
+        assert_eq!((&*s.value.borrow(), s.ended.borrow().0), (&before, 0), "ratio: {ratio}");
+        s.fixture.frame(tap(Key::ArrowRight).to_vec()).settle();
+        assert_eq!(s.ended.borrow().0, 1, "ratio: {ratio}");
+    }
+}
+
 /// Under `arrows_turn`, Right turns the line 1 degree clockwise about its start and Left back, Shift 15 times as far;
 /// each press is one edit reported as a turn.
 #[trial]

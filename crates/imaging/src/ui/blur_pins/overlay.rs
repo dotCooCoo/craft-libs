@@ -342,6 +342,10 @@ impl<'a> BlurPinsOverlay<'a> {
                 next.pins[index].y = y;
             }
         }
+        // Steps that cancel out can leave the pin a rounding error away from where it was.
+        if next.to_document(&next.pins[index]).distance(pins.to_document(&pins.pins[index])) <= 1e-9 {
+            next.pins[index] = pins.pins[index];
+        }
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));
         let backward = cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));
         if forward || backward {

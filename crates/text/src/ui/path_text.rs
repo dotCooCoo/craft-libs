@@ -430,7 +430,8 @@ impl<'a> PathTextMarkers<'a> {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
             next = moved(next, Some(grab), step * along.signum(), self.anchor, self.track.length(), self.track.closed());
         }
-        if next != *shown {
+        // Steps that cancel out can leave a mark a rounding error away from where it was.
+        if (next.start - shown.start).abs() > 1e-9 || (next.end - shown.end).abs() > 1e-9 {
             cx.set(next);
         }
     }

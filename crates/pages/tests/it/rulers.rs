@@ -202,11 +202,18 @@ fn a_row_grip_drag_reports_one_gesture_with_alt_free_and_the_arrow_nudges() {
     rows.set([0.0, 150.0]);
     fixture.idle(2);
     seen.borrow_mut().clear();
-    let taps = [Key::ArrowUp, Key::ArrowDown].into_iter();
-    fixture.frame(taps.flat_map(|key| [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)]).collect()).idle(2);
+    let taps = |keys: [Key; 2]| keys.into_iter().flat_map(|key| [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)]).collect();
+    fixture.frame(taps([Key::ArrowUp, Key::ArrowDown])).idle(2);
     let stepped: Vec<f32> = seen.borrow().iter().map(|row| row.position).collect();
     let [stepped] = stepped[..] else { panic!("the arrows of one frame are one Commit: {stepped:?}") };
     assert!((stepped - (nudge.position - 100.0)).abs() < 0.01, "one step down from the top: {stepped}");
+
+    // Down and Up in one frame are no edit, also where a step on and back from 127.9 gives another number.
+    rows.set([127.9, 150.0]);
+    fixture.idle(2);
+    seen.borrow_mut().clear();
+    fixture.frame(taps([Key::ArrowDown, Key::ArrowUp])).idle(2);
+    assert!(seen.borrow().is_empty(), "{:?}", seen.borrow());
     rows.set([100.0, 150.0]);
     fixture.idle(2);
 

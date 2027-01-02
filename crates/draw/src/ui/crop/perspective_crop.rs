@@ -597,8 +597,9 @@ impl PerspectiveCropQuad<'_> {
                 now = next;
             }
         }
-        // A nudge into the bounds' edge leaves the quad as it is and sets nothing.
-        if now != quad {
+        // A nudge into the bounds' edge leaves the quad as it is and sets nothing. Steps that cancel out can leave a corner
+        // a rounding error away from where it was.
+        if now.iter().zip(&quad).any(|(to, from)| to.distance(*from) > 1e-9) {
             cx.set(Some(now));
         }
     }

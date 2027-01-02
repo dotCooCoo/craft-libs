@@ -11,9 +11,10 @@ use craft_imaging::ui::blur_pins::{
 };
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, key_release};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use egui::{Modifiers, Pos2, Rect, pos2};
+use egui::{Key, Modifiers, Pos2, Rect, pos2};
 
 const BOUNDS: [f64; 4] = [0.0, 0.0, 1000.0, 800.0];
 
@@ -269,6 +270,24 @@ fn blur_pins_slow_press_turns_the_ring_and_selects_a_pin() {
     o.fixture.drag_slowly_at(other, by).settle();
     assert_eq!(o.pins.borrow().selected, Some(1), "a slow click selects the pin");
     assert_eq!(o.pins.borrow().pins[1].y, before.y, "and moves nothing");
+}
+
+/// Arrows that bring a pin back in one frame are no edit, also where a step on and back from 0.51 of the width gives
+/// another number, and an arrow alone is one.
+#[trial]
+fn blur_pins_arrows_that_cancel_out_in_one_frame_move_no_pin() {
+    let mut start = pins_of(BlurKind::Field, &[15.0]);
+    start.pins[0].x = 0.51;
+    let mut o = overlay(start.clone());
+    let centre = o.at(204.0, 150.0);
+    o.fixture.click_at(centre).settle();
+    o.edits.set(0);
+    let tap = |key| [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)];
+    o.fixture.frame([Key::ArrowRight, Key::ArrowLeft].into_iter().flat_map(tap).collect()).settle();
+    assert_eq!((&*o.pins.borrow(), o.edits.get()), (&start, 0));
+    o.fixture.frame(tap(Key::ArrowRight).to_vec()).settle();
+    assert!(o.pins.borrow().pins[0].x > 0.51);
+    assert_eq!(o.edits.get(), 1);
 }
 
 /// A slow click on an iris handle beside its middle leaves the shape as it is, still or with a drift smaller than slop: a

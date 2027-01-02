@@ -17,6 +17,8 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::env::{Overrides, with_env};
 use craft_ui::style::{Adjust, Stateful, StyleColor};
+use craft_ui::testing::focus::key_release;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 
@@ -618,6 +620,21 @@ fn a_slow_small_drag_moves_the_quad() {
     fixture.advance(1.0).drag_slowly_at(elsewhere, by).settle();
     let again = quad.borrow().expect("the quad");
     assert!((again[0] - moved[0]).hypot() < 0.01, "the quad moves by the drag alone: {again:?} and {moved:?}");
+}
+
+/// Arrows that bring the quad back in one frame are no edit, also where a step on and back from 255.6 gives another
+/// number, and an arrow alone is one.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_leave_the_quad_as_it_was() {
+    let start = [Point::new(120.0, 100.0), Point::new(255.6, 100.0), Point::new(255.6, 200.0), Point::new(120.0, 200.0)];
+    let (mut fixture, quad, edits) = bounded_counting(start);
+    let middle = screen(&fixture, 190.0, 130.0);
+    fixture.click_at(middle).settle();
+    let tap = |key| [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)];
+    fixture.frame([Key::ArrowRight, Key::ArrowLeft].into_iter().flat_map(tap).collect()).settle();
+    assert_eq!((*quad.borrow(), edits.get()), (Some(start), 0));
+    fixture.frame(tap(Key::ArrowRight).to_vec()).settle();
+    assert_eq!(edits.get(), 1);
 }
 
 #[trial]

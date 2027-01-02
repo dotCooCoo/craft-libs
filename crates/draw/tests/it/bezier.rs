@@ -2696,6 +2696,36 @@ fn arrows_of_one_frame_turn_the_opposite_handle_as_arrows_of_separate_frames_do(
     assert_eq!(replayed, together);
 }
 
+// Arrows that bring a handle back in one frame are no edit, also where a step on and back from 255.6 gives another
+// number. With Alt on one of them the handle comes back too, but the knot becomes a corner, which is an edit.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_leave_a_handle_as_it_was() {
+    let knots = vec![Knot::corner(p(60.0, 60.0)), Knot::smooth(p(160.0, 160.0), p(255.6, 160.0)), Knot::corner(p(300.0, 60.0))];
+    let path = EditPath::new(1, vec![EditSubpath::new(knots, false)]);
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    for (first, smooth, edits) in [(egui::Modifiers::NONE, true, 0), (egui::Modifiers::ALT, false, 1)] {
+        let mut h = harness(vec![path.clone()]);
+        h.update(|st| st.selection = sel(1, &[(0, 1)]));
+        let handle = h.screen(p(255.6, 160.0));
+        h.fixture.click_at(handle).settle();
+        h.update(|st| {
+            st.changes.clear();
+            st.seen.clear();
+        });
+        let taps = [(egui::Key::ArrowRight, first), (egui::Key::ArrowLeft, egui::Modifiers::NONE)];
+        h.fixture.frame(taps.into_iter().flat_map(|(key, mods)| [press(key, mods), release(key, mods)]).collect()).settle();
+        {
+            let st = h.state.borrow();
+            let knot = st.paths[0].subpaths[0].knots[1];
+            assert!(near(knot.out_ctrl, p(255.6, 160.0)) && knot.smooth == smooth, "{first:?}: {knot:?}");
+            assert_eq!((st.seen.len(), st.changes.len()), (edits, edits), "{first:?}: {:?}", st.changes);
+            assert!(edits > 0 || st.paths == [path.clone()], "{first:?}: {:?}", st.paths);
+        }
+        h.fixture.frame(vec![press(egui::Key::ArrowRight, egui::Modifiers::NONE), release(egui::Key::ArrowRight, egui::Modifiers::NONE)]).settle();
+        assert_eq!(h.state.borrow().changes.len(), edits + 1, "{first:?}: an arrow alone is an edit");
+    }
+}
+
 // Escape on a focused anchor leaves the anchor selection and the targeted path under Direct, Convert and Curvature; it
 // goes on to the window. A key still reaches the overlay afterwards.
 #[trial]

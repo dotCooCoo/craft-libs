@@ -62,6 +62,39 @@ fn a_drag_reports_its_change_on_the_commit_pass() {
     assert_eq!(reported, taken, "the reported change is the last move the targets took");
 }
 
+/// Arrows that bring a radius back in one frame are no edit, also where a step on and back from 0.1 gives another number,
+/// and an arrow alone is one.
+#[trial]
+fn arrows_that_cancel_out_in_one_frame_change_no_radius() {
+    let mut start = square();
+    for corner in &mut start.corners {
+        corner.radius = 0.1;
+    }
+    let (targets, reports) = (Rc::new(RefCell::new(vec![start.clone()])), Rc::new(Cell::new((0, 0))));
+    let (shown, count) = (Rc::clone(&targets), Rc::clone(&reports));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut targets = shown.borrow_mut();
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(210.0, 200.0), 1.0);
+        let canvas = Canvas::new("Document")
+            .view(view)
+            .show(ui, |ui, body| CornerWidgets::new("Corner radius", Bind::bound(&mut *targets)).show_at(ui, body.rect));
+        let Some(out) = canvas.inner else { return };
+        let (edits, changes) = count.get();
+        count.set((edits + out.edit.events.len(), changes + usize::from(out.change.is_some())));
+    });
+    fixture.settle();
+    let widget = fixture.by_label("Corner 1 of 4").expect("the first corner has a widget");
+    fixture.click(&widget).settle();
+    reports.set((0, 0));
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let tap = |key| [press(key, egui::Modifiers::NONE), release(key, egui::Modifiers::NONE)];
+    fixture.frame([egui::Key::ArrowUp, egui::Key::ArrowDown].into_iter().flat_map(tap).collect()).settle();
+    assert_eq!(*targets.borrow(), [start]);
+    assert_eq!(reports.get(), (0, 0));
+    fixture.frame(tap(egui::Key::ArrowUp).to_vec()).settle();
+    assert_eq!(reports.get(), (1, 1));
+}
+
 /// A triangle, apex first, its corners at `radius`.
 fn triangle(radius: f64) -> CornerTarget {
     let vertices = [Point::new(210.0, 150.0), Point::new(290.0, 250.0), Point::new(130.0, 250.0)];

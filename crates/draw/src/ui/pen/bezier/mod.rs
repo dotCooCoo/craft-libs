@@ -1406,6 +1406,16 @@ impl<'a> BezierOverlay<'a> {
         }
     }
 
+    /// [`set`](Self::set) for an `edit` that arrows made: steps that cancel out can leave a point a rounding error away
+    /// from where it was, which is no change.
+    fn set_nudged(&mut self, cx: &mut Cx<'_, Self>, paths: &[EditPath], edit: PathEdit) {
+        let mut next = paths.to_vec();
+        if edit.apply_all(&mut next) && knots_differ(paths, &next) {
+            cx.set(next);
+            self.report.change = Some(edit);
+        }
+    }
+
     /// Whether the tool is a Convert Point whose host opted into [`hidden_anchor_move`](Self::hidden_anchor_move).
     fn moves_hidden_anchors(&self) -> bool {
         self.tool == BezierTool::Convert && self.hidden_anchor_move
@@ -1840,7 +1850,7 @@ impl<'a> BezierOverlay<'a> {
                 });
                 let mut through: Vec<(Point, bool)> = places.collect();
                 if let Some((to, alone)) = through.pop() {
-                    self.set(cx, paths, PathEdit::MoveHandle { path: *key, knot: *knot, side: *side, through, to, alone });
+                    self.set_nudged(cx, paths, PathEdit::MoveHandle { path: *key, knot: *knot, side: *side, through, to, alone });
                 }
             }
             return;
@@ -1855,7 +1865,7 @@ impl<'a> BezierOverlay<'a> {
             } else {
                 PathEdit::MoveAnchors { path, anchors, by }
             };
-            self.set(cx, paths, edit);
+            self.set_nudged(cx, paths, edit);
         }
     }
 
@@ -1902,6 +1912,16 @@ fn step(len: usize, at: Option<usize>, forward: bool) -> Option<usize> {
         (None, true) => (len > 0).then_some(0),
         (None, false) => len.checked_sub(1),
     }
+}
+
+/// Whether a knot of `after` has an anchor or a handle more than a rounding error away from its place in `before`, or
+/// became smooth or a corner. Both have the same knots.
+fn knots_differ(before: &[EditPath], after: &[EditPath]) -> bool {
+    let knots = |paths: &[EditPath]| -> Vec<Knot> { paths.iter().flat_map(|path| &path.subpaths).flat_map(|sub| sub.knots.iter().copied()).collect() };
+    knots(before).iter().zip(&knots(after)).any(|(was, now)| {
+        let points = [(was.anchor, now.anchor), (was.in_ctrl, now.in_ctrl), (was.out_ctrl, now.out_ctrl)];
+        was.smooth != now.smooth || points.iter().any(|(from, to)| from.distance(*to) > 1e-9)
+    })
 }
 
 /// The move of an arrow nudge, in the paths' coordinates: `distance` document units along the screen direction

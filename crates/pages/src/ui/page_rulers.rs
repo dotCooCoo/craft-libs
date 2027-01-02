@@ -310,7 +310,8 @@ impl Component for VerticalRuler<'_> {
                 mods = nudge;
                 step_by(direction.y * size);
             }
-            if (to - position).abs() > 0.0 {
+            // Steps that cancel out can leave the border a rounding error away from where it was.
+            if (to - position).abs() > 1e-3 {
                 self.report = Some(RowDrag { phase: GesturePhase::Commit, index, position: to, mods });
             }
         }
