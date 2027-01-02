@@ -177,15 +177,27 @@ enum PaperChoice {
 #[derive(Clone, Default)]
 struct CustomSize(bool);
 
-/// The orientation that a click in the dialog turned the page to in this pass or the last one. The size and the margins do
-/// not always tell of a turn: another control can change them in the same frame, and equal margins look the same either way.
+/// The orientation, the width, the height and the margins as the dialog left them in the pass of its last click on an
+/// orientation. A swapped size does not tell whether the margins turned with the page where the margins look the same
+/// either way, or where another control changed one of them in the same frame.
 #[derive(Clone, Default, PartialEq)]
-struct Turned(Option<Orientation>);
+struct Turned(Option<(Orientation, f64, f64, Margins)>);
 
 impl Turned {
-    /// Whether the dialog's own orientation control turned the page to the orientation of `setup`.
+    /// The values of `setup` that a turn of the page changes.
+    fn of(setup: &PageSetup) -> Self {
+        Turned(Some((setup.orientation, setup.width, setup.height, setup.margins)))
+    }
+
+    /// Whether the dialog's own orientation control turned the page to the one of `setup`, which the app has not changed
+    /// since. Mirrored margins and the other values that a turn leaves alone do not count.
     fn gave(form: &mut FormCx<'_, '_>, setup: &PageSetup) -> bool {
-        form.memory::<Turned>().0 == Some(setup.orientation)
+        *form.memory::<Turned>() == Turned::of(setup)
+    }
+
+    /// Notes the size and the margins that a control of the dialog left in `setup` after [`gave`](Self::gave) was true.
+    fn goes_on(form: &mut FormCx<'_, '_>, setup: &PageSetup) {
+        *form.memory::<Turned>() = Turned::of(setup);
     }
 }
 
@@ -234,6 +246,9 @@ fn apply(form: &mut FormCx<'_, '_>, key: &'static str, setup: &mut PageSetup, fi
     let edited = form.memory_at::<EditedPart<PageSetup>>(key);
     let merged = |start: &PageSetup, left: &PageSetup, now: &PageSetup| merged(start, left, now, turned_here);
     edited.land_merged(&field.edit.events, field.empty_draft, setup, merged, write);
+    if turned_here {
+        Turned::goes_on(form, setup);
+    }
 }
 
 /// The setup that a cancel puts back after another control changed `left`, the setup of the running edit, to `now`: the
@@ -370,7 +385,7 @@ impl Rows<'_> {
             *form.memory::<Turned>() = match group.output.value().copied() {
                 Some(orientation) => {
                     setup.set_orientation(orientation);
-                    Turned(Some(orientation))
+                    Turned::of(setup)
                 }
                 None => Turned::default(),
             };
@@ -472,6 +487,9 @@ impl Rows<'_> {
             });
             if wrote {
                 (*setup, form.memory::<CustomSize>().0, _) = next;
+                if turned_here {
+                    Turned::goes_on(form, setup);
+                }
             }
         });
         let sides = MIN_PAGE_SIDE..=MAX_PAGE_SIDE;

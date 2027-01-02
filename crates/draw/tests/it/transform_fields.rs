@@ -1164,6 +1164,7 @@ fn escape_gives_the_box_back_to_an_app_that_rounds_it() {
         ("Width", "25", 1.0, whole, true, false),
         ("Width", "24.5", 2.0, whole, true, false),
         ("X position", "5", 1.0, between, true, true),
+        ("X position", "5", 2.0, between, true, true),
     ] {
         let first = TransformRow::new(start, 0.0);
         let row = Rc::new(RefCell::new(first));

@@ -431,9 +431,9 @@ impl Base {
     /// Whether `stored`, the app's row after the gesture's latest value, differs from that value by rounding alone.
     ///
     /// Rounding keeps every corner close. A coordinate that the value left as it was has been stored before, so rounding
-    /// changes it only to make it a whole number. The reference point can follow the corners as they round, but when all of
-    /// them move with it by the same amount and do not all land on a step of the app, the app moved the box. Such a step is a
-    /// whole unit or a fraction of one, and at least twice as long as the move.
+    /// changes it only to bring it to a step of the app, which is a whole unit or a fraction of one and at least twice as
+    /// long as the change. The reference point can follow the corners as they round, but when all of them move with it by the
+    /// same amount and do not all land on such a step, the app moved the box.
     fn is_rounded(&self, stored: &OpenRow) -> bool {
         let points = |row: &OpenRow| {
             let [a, b, c, d] = row.held.quad;
@@ -451,11 +451,15 @@ impl Base {
             let on_step = |at: usize, steps: f64| whole(stored[at] * steps) && !whole(sent[at] * steps);
             // The app changed a coordinate that the value left as it was.
             let changed = |at: usize| same_value(began[at], sent[at]) && !same_value(sent[at], stored[at]);
+            // Whether rounding to one step gives each corner that `counts`.
+            let rounds = |counts: &dyn Fn(usize) -> bool| {
+                let most = (0..4).filter(|at| counts(*at)).map(|at| (stored[at] - sent[at]).abs()).fold(0.0, f64::max);
+                let mut steps = (1..=MOST_STEPS).map(f64::from).take_while(|steps| *steps <= 1.0 || steps * most <= 0.5 + SAME_VALUE);
+                steps.any(|steps| (0..4).all(|at| !counts(at) || on_step(at, steps)))
+            };
             let by = stored[4] - sent[4];
-            let mut steps = (1..=MOST_STEPS).map(f64::from).take_while(|steps| *steps <= 1.0 || steps * by.abs() <= 0.5 + SAME_VALUE);
-            let moved =
-                changed(4) && (0..4).all(|at| same_value(sent[at] + by, stored[at])) && !steps.any(|steps| (0..4).all(|at| on_step(at, steps)));
-            !moved && (0..4).all(|at| !changed(at) || on_step(at, 1.0))
+            let together = changed(4) && (0..4).all(|at| same_value(sent[at] + by, stored[at]));
+            rounds(&changed) && (!together || rounds(&|_| true))
         })
     }
 }
